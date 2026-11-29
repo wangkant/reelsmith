@@ -640,7 +640,18 @@ def edit(project: str, ops: list[dict] | dict | str) -> str:
     trim_clip ({"id", "in"?, "out"?, "ripple"?}: a clip's in/out, in source seconds for video and audio). Every
     applied batch can be undone."""
     root = _project(project)
-    ok, issues, summary = _mod("ops").apply(root, _ops_arg(ops))
+    ops = _ops_arg(ops)
+    held = ""
+    if (root / "story.json").is_file():
+        try:
+            held = _mod("story").touched_story_tracks(
+                json.loads((root / PROJECT_FILE).read_text(encoding="utf-8-sig")), ops)
+        except (OSError, ValueError):
+            held = ""
+    if held:
+        return _fail(f"REFUSED: nothing changed. track {held} is compiled from story.json: change the story "
+                     '(story(p, "patch", ...)) instead')
+    ok, issues, summary = _mod("ops").apply(root, ops)
     if not ok:
         rows = ["REFUSED: nothing changed."] + [str(i) for i in issues] + ([summary] if summary else [])
         return _fail(_lines(rows))
@@ -694,6 +705,10 @@ def preview(project: str, times: list[float | str] | float | str = [],  # noqa: 
         times = []
     if not isinstance(times, list):
         times = [times]                     # one Time on its own
+    scenes_note = ""
+    if not times and not sweep and (root / "story.json").is_file():
+        times = _mod("story").preview_times(root)
+        scenes_note = "one still per story scene (its start + 0.6 s) and per shot" if times else ""
     res = R.preview(root, times, sweep=bool(sweep), progress=_progress_of_call())
     if not res.get("ok"):
         if res.get("stage") == "component":         # leads with "component X crashed at File.tsx:N"
@@ -709,7 +724,8 @@ def preview(project: str, times: list[float | str] | float | str = [],  # noqa: 
         if sw.get("sheets"):
             rows.append(f"every swept still, small, its second printed ({LOOK}): {', '.join(sw['sheets'])}")
         rows += [f"{p} (information, not a rule)" for p in sw.get("pictures") or []]
-    rows.append(f"{len(res['frames'])} still(s) of a {res['duration_s']} s film at {res['fps']:g} fps ({LOOK}):")
+    rows.append(f"{len(res['frames'])} still(s) of a {res['duration_s']} s film at {res['fps']:g} fps"
+                + (f", {scenes_note}" if scenes_note else "") + f" ({LOOK}):")
     rows += [f"- {f['t']:.2f}s (frame {f['frame']}): {f['png']}" for f in res["frames"]]
     if res.get("contact"):
         rows.append(f"contact sheet ({SHEET_KEY}; keep words out of the dark bands): {res['contact']}")
@@ -1044,7 +1060,13 @@ def speak(project: str, lines: list[str | dict], gap_s: float = 0.22) -> str:
     if not isinstance(lines, list) or not lines:
         raise ToolInputError('lines must be a non-empty list, e.g. ["First line.", {"text": "Second line.", '
                              '"pace": 0.95}]')
-    return _provider("speak", _project(project), lines=lines, gap_s=gap_s)
+    root = _project(project)
+    result = _provider("speak", root, lines=lines, gap_s=gap_s)
+    if result.ok and (root / "story.json").is_file():
+        rep, what = _mod("story").compile_project(root)
+        rows = [f"story.json follows the new narration: {what}"] + rep.rows()
+        result = ToolResult(f"{result}\n{_lines(rows)}", result.ok)
+    return result
 
 
 @tool
@@ -1293,8 +1315,196 @@ def transcribe(project: str, asset: str, language: str = "", prompt: str = "") -
                      prompt=prompt or None)
 
 
+# ------------------------------------------------------------------ the story document
+def _story_obj(value, what: str) -> dict:
+    value = _json_arg(value, what)
+    if not isinstance(value, dict):
+        raise ToolInputError(f"{what} must be one JSON object")
+    return value
+
+
+def _story_patch(data: dict, scene, cast, sets, props) -> list[str]:
+    done = []
+    if scene is not None:
+        scene = dict(_story_obj(scene, "scene"))
+        scenes = data.setdefault("scenes", [])
+        if not isinstance(scenes, list):
+            raise ToolInputError("story.json has no scenes list: write the whole story first")
+        sid, after, remove = scene.pop("id", None), scene.pop("after", None), scene.pop("remove", False)
+        for n, s in enumerate(scenes):
+            if isinstance(s, dict) and not s.get("id"):
+                scenes[n] = {**s, "id": f"s{n + 1}"}    # the name the tool's messages already use
+        ids = [s.get("id") if isinstance(s, dict) else None for s in scenes]
+        if remove:
+            if sid not in ids:
+                raise ToolInputError(f'no scene "{sid}" to remove; scenes: {", ".join(map(str, ids))}')
+            scenes.pop(ids.index(sid))
+            done.append(f"scene {sid} removed")
+        elif not sid:
+            raise ToolInputError('the scene needs an "id": the scene it replaces, or a new one')
+        elif sid in ids and after is None:
+            scenes[ids.index(sid)] = {"id": sid, **scene}
+            done.append(f"scene {sid} replaced")
+        else:
+            if sid in ids:
+                scenes.pop(ids.index(sid))
+                ids.remove(sid)
+            if after is not None and after not in ids:
+                raise ToolInputError(f'"after": no scene "{after}"; scenes: {", ".join(map(str, ids))}')
+            at = ids.index(after) + 1 if after is not None else len(scenes)
+            scenes.insert(at, {"id": sid, **scene})
+            done.append(f"scene {sid} {'placed after ' + after if after else 'added at the end'}")
+    for key, value in (("cast", cast), ("sets", sets), ("props", props)):
+        if value is None:
+            continue
+        part = data.setdefault(key, {})
+        for k, v in _story_obj(value, key).items():
+            if v is None:
+                part.pop(k, None)
+            else:
+                part[k] = v
+        done.append(f"{key} merged")
+    if not done:
+        raise ToolInputError('patch needs scene={...} (or {"id": "s4", "remove": true}), cast, sets or props')
+    return done
+
+
+def _story_result(rep, what: str, head: str) -> ToolResult:
+    ok = what.startswith("compiled")
+    rows = [f"{head}; {what}."] + rep.rows()
+    if ok:
+        long = [r for r in rep.plan[1:] if "(2." in r or "HOLD" in r]
+        if rep.todraw:
+            rows.append(f'to draw: {len(rep.missing)} picture(s) or sound(s); story(p, "plan") lists the calls')
+        if long:
+            rows.append(f"holds over 2 s: {len(long)} line(s); the plan marks them")
+    return ToolResult(_lines(rows, 80), ok)
+
+
+def _story_read(root: Path, data: dict) -> str:
+    S = _mod("story")
+    rows = [json.dumps(data, ensure_ascii=False, indent=1)]
+    try:
+        b = S.Build(root, data)
+        rep = b.run()
+    except Exception as exc:  # noqa: BLE001 - the file is shown even when it cannot be built
+        return "\n".join(rows + [f"(scenes cannot be laid out: {exc})"])
+    if not getattr(b, "scenes", None):
+        return "\n".join(rows + ["Problems:"] + rep.rows())
+    rows.append("Scenes:")
+    for out in b.scenes:
+        said = [ln for ln in b.lines if ln.t1 > out["at"] and ln.t0 < out["end"]]
+        rows.append(f"- {out['id']} {out['at']:.1f}-{out['end']:.1f} s: "
+                    + " ".join(f'{ln.i} "{ln.text}"' for ln in said))
+        for p in out["people"]:
+            poses = list(dict.fromkeys(bt["pose"] for bt in p["beats"]))
+            drawn = [x for x in poses if b.has(f"{p['cast']}_{x}")]
+            todo = [x for x in poses if x not in drawn]
+            rows.append(f"    {p['key']}: drawn {', '.join(drawn) or '-'}"
+                        + (f"; placeholders {', '.join(todo)}" if todo else ""))
+    if rep.errors or rep.todraw:
+        rows += ["Problems:"] + rep.rows()
+    return "\n".join(rows)
+
+
+@tool
+def story(project: str, action: str = "read", story: dict | str | None = None, scene: dict | str | None = None,
+          cast: dict | str | None = None, sets: dict | str | None = None, props: dict | str | None = None) -> str:
+    """Write the film as story.json: who stands where, which pose on which word, what things do, when the picture
+    cuts. Every write is checked and compiled into the timeline at once: fix each problem it reports.
+    action "read": the file, each scene's lines, which poses are drawn. "write": story = the whole file (none:
+    compile the saved file again).
+    "patch": scene = one scene, replacing the scene with its "id" (a new id goes at the end, or after "after";
+    {"id": "s4", "remove": true} removes one); cast, sets, props merge entries (null removes one).
+    "plan": a table per line, then the calls that draw what is missing. "schema": the JSON Schema.
+    Times are anchors, never frames: "4" line 4 starts, "4:never" when "never" is said in line 4, "4:cups#2" the
+    second "cups", "4.end" the line ends; add +0.3 or -0.2 seconds when needed.
+    Example: story(p, "patch", scene={"id": "s3", "start": "3", "set": "kitchen",
+    "people": {"ann": {"at": "left", "pose": "think"}}, "beats": [{"who": "ann", "pose": "shrug", "on": "3:never"}]})"""
+    S = _mod("story")
+    root = _project(project)
+    action = str(action or "read").strip().lower()
+    if action == "schema":
+        return json.dumps(S.schema(), ensure_ascii=False, indent=1)
+    if action == "write":
+        if story is None:
+            if not S.story_path(root).is_file():
+                raise ToolInputError('write needs story={...}: the whole file ({"story": 1, "cast": {...}, '
+                                     '"sets": {...}, "props": {...}, "scenes": [...]})')
+            rep, what = S.compile_project(root)
+            return _story_result(rep, what, f"{S.STORY_FILE} compiled again as it is")
+        data = _story_obj(story, "story")
+        S.save(root, data)
+        rep, what = S.compile_project(root, data)
+        return _story_result(rep, what, f"{S.STORY_FILE} saved")
+    data, why = S.read(root)
+    if action == "patch":
+        if data is None:
+            return _fail(f"{why}; patch changes an existing story")
+        done = _story_patch(data, scene, cast, sets, props)
+        S.save(root, data)
+        rep, what = S.compile_project(root, data)
+        return _story_result(rep, what, f"{S.STORY_FILE} saved ({', '.join(done)})")
+    if data is None:
+        return _fail(why)
+    if action == "read":
+        return _story_read(root, data)
+    if action == "plan":
+        rep = S.build(root, data)
+        rows = rep.plan or ["(no table: the story does not lay out yet)"]
+        rows += ["Problems:", *rep.rows()] if rep.errors or rep.warnings else []
+        if rep.todraw and not rep.errors:
+            rows.append(rep.r7())
+        elif not rep.todraw:
+            rows.append("Everything is drawn.")
+        return ToolResult(_lines(rows, 120), not rep.errors)
+    raise ToolInputError(f'action {action!r}: one of "read", "write", "patch", "plan", "schema"')
+
+
+STORY_DOC = ROOT / "docs" / "story.md"
+
+
+def _story_manual(project: str = "", part: str = "") -> str:
+    """How to make a drawn story film with the story tool: the steps in order, how times and places are written, and
+    what makes it good. Read it once before you start. part="editor" gives the full editor manual instead."""
+    if part and part.strip():
+        return manual(project, "" if part.strip().lower() == "editor" else part)
+    return STORY_DOC.read_text(encoding="utf-8")
+
+
+_story_manual.__name__ = _story_manual.__qualname__ = "manual"
+story_manual = tool(_story_manual)
+
+
 TOOLS = {f.__name__: f for f in (manual, describe, new_project, edit, undo, redo, check, library, preview, render,
                                  review, export_captions, speak, capture, draw, draw_many, animate, tween, parallax,
                                  sound, import_asset, assets, stock, take, keep,
                                  probe, frames, scenes, silences, transcribe, notes, note, typecheck, add_package,
-                                 run_script)}
+                                 run_script, story)}
+GROUPS = {"story": ("new_project", "manual", "notes", "note", "speak", "stock", "take", "draw_many", "story",
+                    "sound", "preview", "render", "check"),
+          "all": tuple(TOOLS)}
+GROUP_ENV = "REELSMITH_TOOLS"
+
+
+def group_name(name: str | None = None, ws=None) -> str:
+    """The tool group of a session: the host's argument, else REELSMITH_TOOLS, else the workspace's "tools", else
+    all."""
+    config = getattr(ws, "config", None)
+    for value in (name, os.environ.get(GROUP_ENV), config.get("tools") if isinstance(config, dict) else None):
+        if isinstance(value, str) and value.strip():
+            key = value.strip().lower()
+            if key not in GROUPS:
+                raise ValueError(f"tool group {value!r}: one of {', '.join(GROUPS)}")
+            return key
+    return "all"
+
+
+def tools_for(group: str = "all") -> dict:
+    """{name: function} of a group; a story session's manual is the story manual."""
+    if group not in GROUPS:
+        raise ValueError(f"tool group {group!r}: one of {', '.join(GROUPS)}")
+    picked = {name: TOOLS[name] for name in GROUPS[group]}
+    if group == "story":
+        picked["manual"] = story_manual
+    return picked

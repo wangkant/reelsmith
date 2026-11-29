@@ -282,9 +282,9 @@ toss(f, at, from: Pt, to: Pt, len = 18, height = 220, spin = 0) → Toss
 <ToonStar x, y, r = 48, rot = 0, at?, len = 20, spin = 6, color?: string>
 useLineStyle() → LineStyleValue
 useVoiceLevel() → (f: number) => number
-type Act = {i, pose: string, scale, sx, sy, rot, dy}
+type Act = {i, pose: string, scale, flip: boolean, sx, sy, rot, dy}
 type ActOptions = {antic?, anticSquash?, anticLean?, anticDip?, settle?, overSquash?, overRot?, overDecay?, overHz?, breath?, breathPeriod?, sway?, swayPeriod?, fps?}
-type Beat = {at, pose: string, dir?, scale?}
+type Beat = {at, pose: string, dir?, scale?, flip?: boolean}
 type FramingCut = {at, x, y, z}
 type LineStyleValue = {color: string, weight, paper: string, spark: string}
 type Mouth = 0 | 1 | 2
@@ -520,6 +520,8 @@ The stage kit (`renderer/src/kit/stage/`, exported from `@reelsmith/kit` by name
 which every narration line is acted out in code instead of laid over a still or a video. The picture is drawn
 animation: a character drawn in key poses on a set drawn in the same style ("Drawn-pose animation", next).
 `examples/performance/` is a complete film; the manual's "Performance films" section gives the track layout.
+The `StoryFilm` preset is this kit played from data: the `story` tool compiles story.json ([story.md](story.md))
+into its props, so a drawn film needs no component; `renderer/src/presets/StoryFilm.tsx` reads as a worked example.
 
 ### The form
 
@@ -685,7 +687,8 @@ centre, no easing; with `scene` [w, h] it is clamped so no edge shows (`framingA
 changes with the line; a close shot for a detail; never a picture slid to fake a camera; nothing held dead.
 
 - **Acting inside a hold**: a hold over 1.2 s needs something: a nod or a tilt through `nudge` on each stressed word
-  (`wob` as in the example), the same pose mirrored with `flip`, a second look through a twin.
+  (`wob` as in the example), the same pose mirrored (a beat's `flip: true` mirrors from that beat and keeps the
+  antic and settle; Performer's `flip` mirrors every beat), a second look through a twin.
 - **Prop hand-off**: a prop that moves as its own cut-out is not also drawn in the pose at that moment. On the frame
   it leaves the hand, switch to a pose or twin with the hand empty, and start the cut-out from the hand's position.
 - **Judge it on sheets**: pacing on a 6-a-second sheet, `frames(p, "build/draft.mp4", every=0.1667, start=2.4,

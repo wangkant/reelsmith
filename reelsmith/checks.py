@@ -698,8 +698,17 @@ def sources_issues(root: Path, meta: dict) -> list[Issue]:
 
 
 def check_project(project: str | Path) -> list[Issue]:
-    """document validation + the owner's hard rules (errors) + advice; errors first."""
+    """document validation + the owner's hard rules (errors) + advice + a story's rules; errors first."""
     root = project_root(project)
+    issues = _project_issues(root)
+    try:
+        issues += _mod("story").check_issues(root)
+    except Exception as exc:  # noqa: BLE001 - a broken story is reported, never a crash
+        issues.append(Issue("error", "story.json", f"cannot be checked: {type(exc).__name__}: {exc}"))
+    return sort_issues(issues)
+
+
+def _project_issues(root: Path) -> list[Issue]:
     try:
         ws = find_workspace(root)
     except WorkspaceError as exc:

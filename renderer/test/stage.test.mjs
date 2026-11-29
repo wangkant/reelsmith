@@ -434,6 +434,14 @@ test("actAt: the moving hold breathes and sways, never dead", () => {
   assert.throws(() => K.actAt([], 0), /beats is empty/);
 });
 
+test("actAt: a beat's flip mirrors from that beat and the snap still overshoots", () => {
+  const beats = [{ at: 0, pose: "a" }, { at: 20, pose: "a", flip: true, dir: -1 }];
+  const still = { breath: 0, sway: 0 };
+  assert.equal(K.actAt(beats, 19, still).flip, false);
+  const snap = K.actAt(beats, 20, still);
+  assert.ok(snap.flip === true && snap.i === 1 && snap.sy > 1.05, JSON.stringify(snap));
+});
+
 test("blinkAt: a deterministic blink every 2.5 to 5 s, len frames long", () => {
   const on = Array.from({ length: 900 }, (_, f) => K.blinkAt(f, "cat"));
   assert.deepEqual(on, Array.from({ length: 900 }, (_, f) => K.blinkAt(f, "cat")));

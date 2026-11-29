@@ -1,0 +1,47 @@
+{
+  "name": "StoryFilm",
+  "description": "A drawn story film: the scenes of story.json played on their sets, people acting their drawn poses on the narration's words, props that drop, fly and pile up, hard cuts, word cards, name tags and marks. Its props are written by the story tool (story(p, \"write\")) from story.json; do not write them by hand or place this component yourself: write story.json instead.",
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["story"],
+    "properties": {
+      "pics": {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "every drawn picture the story names, as \"<asset id>_asset\": \"<asset id>\""
+      },
+      "story": {
+        "type": "object",
+        "description": "the compiled story (scenes, people, props, shots, words and marks with their times and positions), written by the story tool"
+      }
+    }
+  },
+  "example": {
+    "pics": {},
+    "story": {
+      "v": 1,
+      "canvas": [1080, 1920],
+      "look": {
+        "paper": "paper", "line": {"color": "ink", "weight": 8}, "boil": {"amount": 2.5, "every": 3},
+        "accents": ["accent", "gold"], "words": {"font": "display", "frame": 5, "tilt": 3},
+        "tag": {"size": 76, "sub": 48, "fill": "accent"}, "stamp": {"size": 120, "color": "accent"},
+        "mouths": "shut", "floor": 1228.8, "figure": 844.8
+      },
+      "scenes": [{
+        "id": "s1", "at": 0, "end_at": 3, "component": null,
+        "set": {"plate": "kitchen_plate", "plate_drawn": false, "front": [], "flip": false,
+                "furniture": [{"kind": "table", "x0": 475, "x1": 821, "y": 1018, "rows": 1, "rows_y": []}]},
+        "people": [], "items": [],
+        "shots": [{"at": 0, "x": 540, "y": 960, "z": 1}],
+        "words": [{"kind": "card", "text": "Never again", "sub": "", "at": 0.5, "until_at": 3, "x": 540, "y": 307,
+                   "w": 520, "h": 107, "size": 84, "font": "display", "style": "plain", "row": 0, "id": null, "of": null,
+                   "side": "top"}],
+        "marks": [{"mark": "sparkles", "at": 1, "until_at": null, "every_s": null, "x": 540, "y": 875, "r": 152,
+                   "area": false}]
+      }],
+      "undrawn": ["kitchen_plate"],
+      "voice": []
+    }
+  }
+}

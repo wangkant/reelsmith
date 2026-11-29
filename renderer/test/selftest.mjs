@@ -692,6 +692,37 @@ console.log("arguments");
   check(r8.code === 2 && /601 frames asked; at most 600 per call/.test(r8.result?.error ?? ""), "more than 600 stills a call are refused");
 }
 
+console.log("story film: the StoryFilm preset plays a compiled story (story/story.resolved.json)");
+{
+  // compiled from tests/test_story.py's story, with Bob walking in and an undrawn coin dropped in scene 2
+  const dir = path.join(HERE, "story");
+  const frames = [12, 18, 30, 86, 100, 120, 150, 230, 262];
+  const r = run(["inspect", path.join(dir, "story.resolved.json"), dir, path.join(OUT, "story"), ...frames.map(String)]);
+  console.log(`  (${r.s} s)`);
+  check(r.code === 0 && r.result?.ok === true && JSON.stringify(r.result?.components) === '["StoryFilm"]',
+    `the story film renders by the preset's name alone (${r.result?.error ?? ""})`);
+  check((r.result?.browserErrors ?? []).length === 0, `no browser errors ${JSON.stringify(r.result?.browserErrors ?? [])}`);
+  const file = path.join(OUT, "story", "inspect.json");
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { frames: [] };
+  const texts = (f) => (data.frames.find((x) => x.frame === f)?.items ?? []).filter((i) => i.kind === "text").map((i) => i.text);
+  const png = (f) => path.join(OUT, "story", `still_${String(f).padStart(5, "0")}.png`);
+  check(texts(18).includes("Ann") && texts(18).includes("Bob") && texts(18).includes("the baker"), `name tags at a first appearance (${texts(18)})`);
+  check(texts(86).includes("Huge cake") && !texts(30).includes("Huge cake"), "a word card lands on its word");
+  check(texts(230).includes("NEVER"), "a stamp lands on its word");
+  check(!data.frames.some((fr) => fr.items.some((i) => i.text === "coin")), "a placeholder's label is not film text");
+  // Ann stands at x 324 in scene 1 and at 540 in scene 3, feet on 1229, about 845 tall
+  const ann = (f, x) => pixels(png(f), x - 170, 380, 340, 850);
+  const held = diff(ann(12, 324), ann(18, 324)), snapped = diff(ann(18, 324), ann(30, 324));
+  check(snapped > 3 * held && snapped > 0.5, `a beat changes the pose (think to shrug: ${snapped.toFixed(2)}; held: ${held.toFixed(2)})`);
+  const mirrored = diff(ann(230, 540), ann(262, 540));
+  check(mirrored > 3 * held, `a mirrored beat flips the drawing (${mirrored.toFixed(2)})`);
+  // right of the middle, between the shock lines over Bob's head and the table top
+  const right = (f) => Math.round(darkest(pixels(png(f), 740, 560, 340, 440)));
+  check(right(100) < 80 && right(120) > 150, `Bob walks in from the right and stands at the middle (${right(100)}, ${right(120)})`);
+  check(darkest(pixels(png(150), 270, 1125, 108, 100)) < 120, "an undrawn prop plays as a dashed box where it landed");
+  check(diff(pixels(png(86), 0, 0, 1080, 1920), pixels(png(30), 0, 0, 1080, 1920)) > 5, "a close shot cuts in on its word");
+}
+
 console.log("live player");
 {
   const build = (out, lib) => {

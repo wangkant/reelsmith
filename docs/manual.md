@@ -432,7 +432,8 @@ shows. A component that crashes shows a red box in previews and is reported firs
 
 ## Performance films
 
-Every line is acted out in code with the stage kit ([docs/kit.md](kit.md)); example: `examples/performance/`.
+Every line is acted out in code with the stage kit ([docs/kit.md](kit.md)); example: `examples/performance/`. Without
+code, `story` writes it as data (story.json, played by `StoryFilm`; [docs/story.md](story.md), tool group `story`).
 - **Drawn-pose animation** makes the picture (kit.md, same title): one model sheet per character; key poses drawn as
   cut-outs with `style_ref_asset` = the sheet, each with `twin_of` twins (mouth shut, a blink), played by
   `Performer`, which anticipates, snaps, overshoots and settles; a set drawn in layers in the same style; cut-out

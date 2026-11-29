@@ -143,6 +143,18 @@ def _check_rules(rules: dict) -> None:
             and target[0] <= target[1]):
         raise WorkspaceError("rules.json: advice.target_s must be [min, max] seconds, or true for the profile's "
                              "target")
+    story = rules.get("story", {})
+    if not isinstance(story, dict):
+        raise WorkspaceError("rules.json: \"story\" must be an object (hold_max_s, pose_reuse_max, cut_every_lines, "
+                             "quiet_max_s)")
+    for key in ("hold_max_s", "quiet_max_s"):
+        v = story.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+            raise WorkspaceError(f"rules.json: story.{key} must be a positive number of seconds (got {v!r})")
+    for key in ("pose_reuse_max", "cut_every_lines"):
+        v = story.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            raise WorkspaceError(f"rules.json: story.{key} must be a whole number >= 1 (got {v!r})")
 
 
 def default_rules() -> dict:

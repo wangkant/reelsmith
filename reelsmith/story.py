@@ -1,0 +1,2462 @@
+"""story.json: a drawn story film written as data. The agent names who stands where, which pose they take on which
+word, what objects do, when the picture cuts; this module checks every rule at once, says what to write instead, and
+compiles the story into the project's tracks (story, story_extra, story_title, story_sfx, story_music,
+story_captions), played by the StoryFilm component.
+
+Every time in a story is an anchor on the narration ("4", "4.end", "4:word", "4:word#2", each +/- seconds). The
+compiled props carry Times as "line:N+s" strings under `at` / `*_at` keys, so resolve turns them into frames.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import random
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from . import document as D
+from .issues import Issue
+from .profiles import REFERENCE_SIDE
+from .timeexpr import TAIL_S
+from .workspace import profile_for, rules_for
+
+STORY_FILE = "story.json"
+PREFIX = "story"
+COMPONENT = "StoryFilm"
+FILM_CLIP = "story_film"
+MAX_ROWS = 30
+MAX_OFFSET_S = 3.0
+EVERY_S = (0.02, 10.0)
+SCENE_MIN_S = 0.8
+EARLY_S = 0.25                  # an anchor this much before its scene starts is moved onto the start
+NOD_HOLD_S = 1.2
+WORD_POP_MAX = 1.04             # StoryFilm's words never pop wider than this
+LIMITS = {"hold_max_s": 3.0, "pose_reuse_max": 4, "cut_every_lines": 2, "quiet_max_s": 2.0}
+OFF = {"off_left": -0.18, "off_right": 1.18}
+LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in range(1, 7)), "hand")
+MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
+         "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
+AREA_MARKS = ("confetti", "rain", "snow", "petals", "bubbles")
+MOVE_S = {"toss": 0.5, "drop": 0.35, "hand": 0.45, "tip": 0.3, "leave": 0.3, "enter": 0.35}
+STAGE: dict = {
+    "floor": 0.64, "figure": 0.44,
+    "slots": {"far_left": 0.2, "left": 0.3, "middle": 0.5, "right": 0.7, "far_right": 0.8},
+    "levels": {"waist": 0.24, "head": 0.42, "wall": 0.36, "table": 0.11, "shelf_gap": 0.12},
+    "shots": {"wide": 1.0, "mid": 1.35, "close": 1.8},
+    "lead": {"pose": 0.13, "shot": 0.07, "scene": 0.07, "word": 0, "mark": -0.1},
+    "line": {"color": "ink", "weight": 8}, "boil": {"amount": 2.5, "every": 3},
+    "paper": "paper", "accents": ["accent", "gold"],
+    "words": {"zone": [0.13, 0.25], "font": "display", "size": 84, "min": 64, "frame": 5, "tilt": 3},
+    "tag": {"size": 76, "sub": 48, "fill": "accent"}, "stamp": {"size": 120, "color": "accent"},
+    "note": {"size": 32}, "title": {"size": 110},
+    "name_tags": True, "tag_for": 2.0, "nods": True, "mouths": "shut",
+}
+_NO_SPACE = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+                       r"\uf900-\ufaff\uff66-\uff9f]")
+_NS = _NO_SPACE.pattern
+# a word edge: not a letter or digit, though a Han character next to a Latin word is one
+_WB, _WE = rf"(?:(?<!\w)|(?<={_NS}))", rf"(?:(?!\w)|(?={_NS}))"
+_LATIN_RUN = re.compile(rf"(?:(?!{_NS})[^\W_])+")
+_ANCHOR = re.compile(r"^\s*(\d+)\s*(?:(\.end)|:(.+?))?\s*(?:([+-])\s*(\d+(?:\.\d+)?|\.\d+))?\s*$", re.S)
+_CLAUSE = set(",，:：;；、—–")
+_HAN_GLUE = set("的了是在把就说给和也都着个这那被从让得地过又还很")
+_EDGE = "\"'“”‘’.,!?;:，。！？；：、()（）[]【】「」『』《》〈〉«»…—-"
+
+
+def _fold(text: str) -> str:
+    """Full-width ASCII as ASCII, one character for one, so positions stay."""
+    return "".join(chr(ord(c) - 0xFEE0) if "！" <= c <= "～" else " " if c == "　" else c for c in str(text))
+_FEET = re.compile(r"\(feet (\d(?:\.\d+)?)\)")
+ID = r"^[a-z][a-z0-9]{0,15}$"
+GRAMMAR = 'write "4", "4.end", "4:words", "4:words#2", each optionally +/- seconds'
+
+
+# ------------------------------------------------------------------ the document
+class _M(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+
+Anchor = Union[str, float, int]
+Place = Union[str, float]
+
+
+class Person(_M):
+    name: Optional[str] = None
+    role: str = ""
+    who: str = Field(min_length=8, max_length=400)
+    poses: list[str] = Field(min_length=1, max_length=40)
+    walk: list[str] = Field(default_factory=list, max_length=2)
+    size: float = Field(1.0, ge=0.6, le=1.4)
+    facing: Literal["right", "left"] = "right"
+    hands: dict[str, list[float]] = Field(default_factory=dict)
+
+
+class Furniture(_M):
+    kind: Literal["table", "shelf", "counter", "board"]
+    from_: Place = Field(alias="from")
+    to: Place
+    rows: int = Field(1, ge=1, le=6)
+    top: Optional[float] = Field(None, ge=0, le=1)
+
+
+class StorySet(_M):
+    plate: Optional[str] = None
+    front: list[str] = Field(default_factory=list)
+    flip: bool = False
+    furniture: list[Furniture] = Field(default_factory=list)
+
+
+class Prop(_M):
+    asset: Optional[str] = None
+    w: float = Field(0.2, gt=0.02, le=1)
+
+
+class Title(_M):
+    text: str = Field(min_length=1, max_length=80)
+    until: Anchor
+
+
+class Music(_M):
+    sound: str
+    volume: float = Field(0.2, ge=0, le=1)
+
+
+class Enter(_M):
+    by: Literal["walk", "drop", "pop"] = "walk"
+    on: Optional[Anchor] = None
+    from_: Optional[Literal["off_left", "off_right"]] = Field(None, alias="from")
+
+
+class Exit(_M):
+    by: Literal["walk", "pop", "poof", "cut"] = "walk"
+    on: Anchor
+    to: Optional[Literal["off_left", "off_right"]] = None
+
+
+class OnStage(_M):
+    at: Place
+    pose: str
+    mirror: bool = False
+    size: float = Field(1.0, ge=0.5, le=2)
+    idle: Literal["breathe", "still", "sway", "bob", "shiver"] = "breathe"
+    enter: Optional[Enter] = None
+    exit: Optional[Exit] = None
+    tag: Optional[bool] = None
+
+
+class Beat(_M):
+    who: str
+    pose: Optional[str] = None
+    on: Optional[Anchor] = None
+    mirror: Optional[bool] = None
+    nod: Optional[Anchor] = None
+    walk: Optional[Place] = None
+
+    @model_validator(mode="after")
+    def _one_action(self):
+        if self.nod is not None and (self.on is not None or self.pose or self.walk is not None):
+            raise ValueError('a nod beat is {"who", "nod": "<anchor>"} alone; a pose change is another beat')
+        if self.nod is None and self.on is None:
+            raise ValueError('needs "on": the anchor of the change (or "nod": "<anchor>" for a nod)')
+        if self.nod is None and not self.pose and self.walk is None and self.mirror is None:
+            raise ValueError('says nothing to do: give "pose", "walk" or "mirror"')
+        return self
+
+
+class Thing(_M):
+    prop: str
+    do: Literal["appear", "toss", "hand", "drop", "pile", "leave", "tip"]
+    on: Anchor
+    at: Optional[Place] = None
+    level: Optional[str] = None
+    by: Optional[str] = None
+    to: Optional[Place] = None
+    from_: Optional[str] = Field(None, alias="from")
+    n: int = Field(1, ge=1, le=60)
+    arrange: Literal["stack", "row", "shelves", "scatter", "grid"] = "stack"
+    every: Optional[float] = None
+
+
+class Shot(_M):
+    shot: Literal["wide", "mid", "close"]
+    on: Anchor
+    of: Optional[str] = None
+    at: Optional[Place] = None
+    zoom: Optional[float] = Field(None, ge=1, le=4)
+
+
+class Words(_M):
+    kind: Literal["card", "stamp", "tag", "label", "note", "strike"] = "card"
+    text: Optional[str] = Field(None, max_length=120)
+    on: Anchor
+    until: Optional[Anchor] = None
+    of: Optional[str] = None
+    side: Literal["left", "right", "top", "on"] = "top"
+    style: Literal["plain", "accent"] = "plain"
+    font: Optional[str] = None
+    size: Optional[float] = Field(None, gt=8, le=400)
+    id: Optional[str] = None
+    sub: Optional[str] = None
+
+
+class Mark(_M):
+    mark: str
+    on: Anchor
+    until: Optional[Anchor] = None
+    of: Optional[str] = None
+    at: Optional[Place] = None
+    level: Optional[str] = None
+    every: Optional[float] = None
+
+
+class Sound(_M):
+    sound: str
+    on: Anchor
+    volume: float = Field(0.45, ge=0, le=2)
+
+
+class Extra(_M):
+    component: str = Field(min_length=1)
+    on: Optional[Anchor] = None
+    until: Optional[Anchor] = None
+    props: dict[str, Any] = Field(default_factory=dict)
+
+
+class Scene(_M):
+    id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_]{1,24}$")
+    start: Anchor
+    set: Optional[str] = None
+    component: Optional[str] = None
+    props: dict[str, Any] = Field(default_factory=dict)
+    people: dict[str, OnStage] = Field(default_factory=dict)
+    beats: list[Beat] = Field(default_factory=list)
+    things: list[Thing] = Field(default_factory=list)
+    shots: list[Shot] = Field(default_factory=list)
+    words: list[Words] = Field(default_factory=list)
+    marks: list[Mark] = Field(default_factory=list)
+    sounds: list[Sound] = Field(default_factory=list)
+    extra: list[Extra] = Field(default_factory=list)
+    nods: bool = True
+
+    @model_validator(mode="after")
+    def _set_or_component(self):
+        if (self.set is None) == (self.component is None):
+            raise ValueError('give "set" (where it happens) or "component" (a library component plays it), not both')
+        if self.component and (self.people or self.beats or self.things):
+            raise ValueError("a component scene has no people, beats or things: the component draws it")
+        return self
+
+
+class Story(_M):
+    story: Literal[1] = 1
+    look: dict[str, Any] = Field(default_factory=dict)
+    cast: dict[str, Person] = Field(default_factory=dict)
+    sets: dict[str, StorySet] = Field(default_factory=dict)
+    props: dict[str, Prop] = Field(default_factory=dict)
+    title: Optional[Title] = None
+    music: Optional[Music] = None
+    scenes: list[Scene] = Field(min_length=1)
+
+
+def schema() -> dict:
+    return Story.model_json_schema(by_alias=True)
+
+
+# ------------------------------------------------------------------ schema errors as sentences
+_PLURAL = {"beats": "beat", "things": "thing", "shots": "shot", "words": "words", "marks": "mark", "sounds": "sound",
+           "extra": "extra", "furniture": "furniture", "scenes": "scene"}
+
+
+def _scene_name(data, n: int) -> str:
+    try:
+        sid = data["scenes"][n].get("id")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        sid = None
+    return f"scene {sid}" if isinstance(sid, str) and sid else f"scene s{n + 1}"
+
+
+def _loc_text(data, loc: tuple) -> tuple[str, str]:
+    """(place, field) of a pydantic error location."""
+    parts, key, i = [], "", 0
+    while i < len(loc):
+        part = loc[i]
+        if part == "scenes" and i + 1 < len(loc) and isinstance(loc[i + 1], int):
+            parts.append(_scene_name(data, loc[i + 1]))
+            i += 2
+            continue
+        if isinstance(part, str) and part in _PLURAL and i + 1 < len(loc) and isinstance(loc[i + 1], int):
+            parts.append(f"{_PLURAL[part]} {loc[i + 1] + 1}")
+            i += 2
+            continue
+        if isinstance(part, str) and part in ("cast", "sets", "props", "people") and i + 1 < len(loc):
+            parts.append(f"{part}.{loc[i + 1]}")
+            i += 2
+            continue
+        key = str(part)
+        i += 1
+        if i < len(loc) and not isinstance(loc[i], int):
+            parts.append(key)
+            key = ""
+    return " ".join(parts) or "story", key
+
+
+def _model_at(loc: tuple):
+    model = Story
+    fields = {"cast": Person, "sets": StorySet, "props": Prop, "title": Title, "music": Music, "scenes": Scene,
+              "people": OnStage, "beats": Beat, "things": Thing, "shots": Shot, "words": Words, "marks": Mark,
+              "sounds": Sound, "extra": Extra, "furniture": Furniture, "enter": Enter, "exit": Exit}
+    for part in loc[:-1]:
+        if isinstance(part, str) and part in fields:
+            model = fields[part]
+    return model
+
+
+def _allowed(model) -> str:
+    return ", ".join(f.alias or k for k, f in model.model_fields.items())
+
+
+def schema_errors(exc: ValidationError, data) -> list[str]:
+    rows = []
+    for err in exc.errors():
+        loc = tuple(err.get("loc") or ())
+        loc = tuple(p for p in loc if not (isinstance(p, str) and ("[" in p or p.startswith("function-"))))
+        place, key = _loc_text(data, loc)
+        kind = err.get("type", "")
+        if kind == "extra_forbidden":
+            rows.append(f'{place}: unknown key "{loc[-1]}"; allowed: {_allowed(_model_at(loc))}')
+        elif kind == "missing":
+            rows.append(f'{place}: "{loc[-1]}" is missing; it is required')
+        elif kind == "literal_error":
+            rows.append(f'{place} "{key}": {json.dumps(err.get("input"), ensure_ascii=False)} is not allowed; '
+                        f'{err.get("msg", "").replace("Input should be ", "write ")}')
+        elif kind == "value_error":
+            rows.append(f"{place}: {err.get('msg', '').removeprefix('Value error, ')}")
+        else:
+            what = f' "{key}"' if key else ""
+            rows.append(f"{place}{what}: {err.get('msg', 'invalid')} (got "
+                        f"{json.dumps(err.get('input'), ensure_ascii=False, default=str)[:60]})")
+    return list(dict.fromkeys(rows))
+
+
+# ------------------------------------------------------------------ narration
+@dataclass
+class Line:
+    i: int
+    text: str           # markup stripped, as the kit's cues read it
+    t0: float
+    t1: float
+
+    @property
+    def n(self) -> int:
+        return max(1, len(self.text))
+
+    def at_char(self, idx: int) -> float:
+        return self.t0 + (self.t1 - self.t0) * idx / self.n
+
+
+def plain(text: str) -> str:
+    return "".join(part for part, _ in D.markup_runs(str(text or "")))
+
+
+def occurrences(text: str, words: str) -> list[int]:
+    """Where `words` starts in `text`: a substring in scripts without spaces, else whole words, case-insensitive,
+    punctuation ignored at the edges."""
+    text, words = _fold(text), _fold(words).strip()
+    if not words:
+        return []
+    if _NO_SPACE.search(words):
+        words = words.strip(_EDGE + " ")
+        return [m.start() for m in re.finditer(re.escape(words), text, re.I)] if words else []
+    parts = [p.strip(_EDGE) for p in words.split()]
+    parts = [p for p in parts if p]
+    if not parts:
+        return []
+    pattern = _WB + r"[\W_]+".join(map(re.escape, parts)) + _WE
+    return [m.start() for m in re.finditer(pattern, text, re.I)]
+
+
+def _times_word(n: int) -> str:
+    return {1: "once", 2: "twice"}.get(n, f"{n} times")
+
+
+def voice_lines(root: Path, doc: dict) -> tuple[list[Line], str]:
+    ref = doc.get("voice") if isinstance(doc.get("voice"), str) else None
+    if not ref:
+        return [], "the project has no narration yet: speak the lines first (speak(p, lines))"
+    voice, issues = D.load_voice(root, ref)
+    if voice is None:
+        return [], "; ".join(i.msg for i in issues) or "the narration cannot be read: speak again"
+    return [Line(ln.i, plain(ln.text), ln.t0, ln.t1) for ln in voice.lines], ""
+
+
+def voice_stamp(lines: list[Line]) -> list[str]:
+    return [hashlib.sha1(ln.text.encode("utf-8")).hexdigest()[:10] for ln in lines]
+
+
+# ------------------------------------------------------------------ results
+@dataclass
+class Report:
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    todraw: list[str] = field(default_factory=list)         # R7's lines, grouped into calls
+    missing: list[str] = field(default_factory=list)        # asset ids not there yet
+    compiled: dict | None = None
+    tracks: list[dict] = field(default_factory=list)
+    plan: list[str] = field(default_factory=list)
+    summary: str = ""
+
+    def rows(self) -> list[str]:
+        out = [f"error: {e}" for e in self.errors] + ([self.r7()] if self.todraw else []) + \
+            [f"warning: {w}" for w in self.warnings]
+        if len(out) > MAX_ROWS:
+            out = out[:MAX_ROWS] + [f"... and {len(out) - MAX_ROWS} more"]
+        return out
+
+    def r7(self) -> str:
+        return ("Not drawn yet (placeholders play; check and render refuse until they exist). One call per group:\n"
+                + "\n".join(f"  {r}" for r in self.todraw))
+
+
+def _r(x: float, nd: int = 1) -> float:
+    return round(float(x), nd)
+
+
+def _s(t: float) -> str:
+    return f"{t:.1f}"
+
+
+# ------------------------------------------------------------------ the build
+class Build:
+    """One pass over a story: anchors, positions, rules, the compiled props and the tracks."""
+
+    def __init__(self, root: Path, data: dict, doc: dict | None = None):
+        self.root = Path(root)
+        self.data = data
+        self.doc = doc if doc is not None else D.read_raw(self.root)
+        self.rep = Report()
+        self.profile = profile_for(self.root)
+        p = self.profile
+        self.W, self.H, self.fps = p.width, p.height, p.fps
+        self.u = min(p.width, p.height) / REFERENCE_SIDE
+        self.assets = self.doc.get("assets") if isinstance(self.doc.get("assets"), dict) else {}
+        self.lines, self.voice_problem = voice_lines(self.root, self.doc)
+        rules = rules_for(self.root)
+        self.limits = {**LIMITS, **(rules.get("story") if isinstance(rules.get("story"), dict) else {})}
+        self.stock_look = _stock_look(self.root)
+        self.used_assets: set[str] = set()
+
+    # ---------------------------------------------------------- reporting
+    def err(self, text: str) -> None:
+        if text not in self.rep.errors:
+            self.rep.errors.append(text)
+
+    def warn(self, text: str) -> None:
+        if text not in self.rep.warnings:
+            self.rep.warnings.append(text)
+
+    # ---------------------------------------------------------- anchors
+    def anchor(self, value, kind: str, place: str) -> float | None:
+        """Seconds of an anchor (the look's lead for `kind` when no offset is written); None and an error if it is
+        wrong."""
+        if isinstance(value, bool) or not isinstance(value, str):
+            self.err(f'{place} {json.dumps(value, ensure_ascii=False)}: not an anchor; anchors are strings: {GRAMMAR}.')
+            return None
+        m = _ANCHOR.match(_fold(value))
+        if not m:
+            hint = " (no \"line:\": just the number)" if value.strip().lower().startswith("line:") else ""
+            self.err(f'{place} "{value}" is not an anchor{hint}: {GRAMMAR}.')
+            return None
+        n, end, words, sign, off = m.groups()
+        n = int(n)
+        if not self.lines:
+            return None
+        if not 1 <= n <= len(self.lines):
+            self.err(f"{place}: line {n} does not exist; the narration has lines 1-{len(self.lines)}. Write \"N\", "
+                     f"\"N.end\" or \"N:words\" with N from 1 to {len(self.lines)}.")
+            return None
+        if words is not None and sign:
+            # "covid-19" is a word of the line, not "covid" 19 s early
+            tail = _fold(value).split(":", 1)[1].strip()
+            if occurrences(self.lines[n - 1].text, re.sub(r"#\d+$", "", tail)):
+                words, sign, off = tail, None, None
+        offset = float(off) * (-1 if sign == "-" else 1) if off else None
+        if offset is not None and abs(offset) > MAX_OFFSET_S:
+            self.err(f'{place} "{value}": an offset of {abs(offset):g} s is more than {MAX_OFFSET_S:g} s; offsets are '
+                     f"seconds, not frames ({abs(offset):g} frames is {abs(offset) / self.fps:.2f}). Anchor on a nearer "
+                     "word instead.")
+            return None
+        line = self.lines[n - 1]
+        if end:
+            t = line.t1
+        elif words is not None:
+            nth = 1
+            hm = re.match(r"^(.*?)#(\d+)$", words.strip(), re.S)
+            if hm:
+                words, nth = hm.group(1), int(hm.group(2))
+            words = words.strip()
+            found = occurrences(line.text, words)
+            if not found:
+                msg = (f'{place} "{value}": "{words}" is not in line {n}: "{line.text}". Quote the words exactly as '
+                       "written there.")
+                elsewhere = [ln.i for ln in self.lines if ln.i != n and occurrences(ln.text, words)]
+                if elsewhere:
+                    msg += f' It is in line {elsewhere[0]}: write "{elsewhere[0]}:{words}".'
+                self.err(msg)
+                return None
+            if nth < 1 or nth > len(found):
+                self.err(f'{place} "{value}": line {n} says "{words}" {_times_word(len(found))}. Remove "#{nth}", or '
+                         "anchor on a word after it.")
+                return None
+            t = line.at_char(found[nth - 1])
+        else:
+            t = line.t0
+        lead = float((self.stage.get("lead") or {}).get(kind, 0) or 0) if offset is None else 0.0
+        return max(0.0, t + (offset or 0.0) - lead)
+
+    def seconds(self, value, place: str, what: str = "every") -> float | None:
+        if value is None:
+            return None
+        lo, hi = EVERY_S
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            self.err(f'{place} "{what}": {json.dumps(value)} is not seconds; give a number of seconds ({lo:g}-{hi:g}).')
+            return None
+        if value > hi:
+            self.err(f'{place} "{what}": {value:g} looks like frames; give seconds ({lo:g}-{hi:g}), e.g. '
+                     f"{value / self.fps:.2f}.")
+            return None
+        if value < lo:
+            self.err(f'{place} "{what}": {value:g} s is too short; give seconds ({lo:g}-{hi:g}).')
+            return None
+        return float(value)
+
+    def tstr(self, t: float) -> str:
+        """A film second as "line:N+s" on the last line that starts at or before it."""
+        t = max(0.0, t)
+        line = self.lines[0]
+        for ln in self.lines:
+            if ln.t0 <= t + 1e-9:
+                line = ln
+        rel = round(t - line.t0, 3)
+        if rel == 0:
+            return f"line:{line.i}"
+        return f"line:{line.i}{'+' if rel > 0 else '-'}{abs(rel):g}"
+
+    def line_at(self, t: float) -> Line:
+        best = self.lines[0]
+        for ln in self.lines:
+            if ln.t0 <= t + 1e-9:
+                best = ln
+        return best
+
+    def word_near(self, t: float) -> str:
+        """An anchor a person can write for about second `t`."""
+        ln = self.line_at(t)
+        text = ln.text
+        if not text:
+            return str(ln.i)
+        idx = int(round((min(max(t, ln.t0), ln.t1) - ln.t0) / max(1e-6, ln.t1 - ln.t0) * ln.n))
+        if not _NO_SPACE.search(text):
+            toks = [m for m in re.finditer(r"\w[\w'’]*", text) if len(m.group()) >= 3] or \
+                list(re.finditer(r"\w+", text))
+            if not toks:
+                return str(ln.i)
+            tok = min(toks, key=lambda m: abs(m.start() - idx))
+            word, at = tok.group(), tok.start()
+        else:
+            # a Latin word or a number is one token; Han characters go in pairs
+            spots = [(m.start(), m.group(), True) for m in _LATIN_RUN.finditer(text)]
+            spots += [(j, text[j:j + 2], False) for j in range(len(text) - 1)
+                      if _NO_SPACE.match(text[j]) and _NO_SPACE.match(text[j + 1])]
+            spots = [s for s in spots if s[0] in occurrences(text, s[1])]
+            if not spots:
+                return str(ln.i)
+
+            # with no word breaks, prefer a pair that starts and ends where a word likely does
+            def edge(j: int) -> bool:
+                return j < 0 or j >= len(text) or not text[j].isalnum() or text[j] in _HAN_GLUE
+
+            def score(s: tuple) -> float:
+                j, w, whole = s
+                if whole:
+                    return abs(j - idx) / 3 - 2
+                glued = w[0] in _HAN_GLUE or w[1] in _HAN_GLUE
+                return abs(j - idx) / 3 - edge(j - 1) - edge(j + 2) + 2 * glued
+            at, word, _ = min(spots, key=score)
+        hits = occurrences(text, word)
+        nth = hits.index(at) + 1 if at in hits else 1
+        return f"{ln.i}:{word}" + (f"#{nth}" if nth > 1 else "")
+
+    # ---------------------------------------------------------- places
+    def slot_x(self, value, place: str, offstage: bool = False) -> float | None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if not 0 <= value <= 1:
+                self.err(f'{place}: "at" {value:g} is a share of the width, 0-1 (0.5 is the middle).')
+                return None
+            return float(value) * self.W
+        slots = self.stage["slots"]
+        if offstage and value in OFF:
+            return OFF[value] * self.W
+        if isinstance(value, str) and value in slots:
+            return float(slots[value]) * self.W
+        names = list(slots) + (list(OFF) if offstage else [])
+        self.err(f'{place}: "{value}" is not a slot; slots: {", ".join(names)} (or a number 0-1).')
+        return None
+
+    def slot_name(self, x: float) -> str:
+        slots = self.stage["slots"]
+        return min(slots, key=lambda k: abs(slots[k] * self.W - x))
+
+    def furniture_of(self, scene) -> list[dict]:
+        return (self._sets.get(scene.set) or {}).get("furniture") or [] if scene.set else []
+
+    def level_y(self, level: str | None, x: float, scene, place: str, holder: dict | None = None) -> float | None:
+        lv = self.stage["levels"]
+        level = level or "floor"
+        if level == "floor":
+            return self.floor
+        if level in ("waist", "head", "wall"):
+            return self.floor - float(lv[level]) * self.H
+        if level == "hand":
+            if holder is None:
+                self.err(f'{place}: level "hand" needs a person ("from") whose hand holds it.')
+                return None
+            return holder["hand"][1]
+        if level in ("table",) or re.fullmatch(r"shelf[1-6]", level or ""):
+            pieces = [f for f in self.furniture_of(scene) if f["x0"] - 1 <= x <= f["x1"] + 1]
+            if level == "table":
+                for f in pieces:
+                    if f["kind"] in ("table", "counter"):
+                        return f["y"]
+                fallback = self.floor - float(lv["table"]) * self.H
+            else:
+                k = int(level[5:])
+                for f in pieces:
+                    if f["kind"] == "shelf" and k <= len(f["rows_y"]):
+                        return f["rows_y"][k - 1]
+                fallback = self.floor - k * float(lv["shelf_gap"]) * self.H
+            if scene.extra or scene.set is None:
+                return fallback             # a component may draw what it stands on
+            self.err(self._no_furniture(level, x, scene, place))
+            return None
+        self.err(f'{place}: "{level}" is not a level; levels: {", ".join(LEVEL_NAMES)}.')
+        return None
+
+    def _no_furniture(self, level: str, x: float, scene, place: str) -> str:
+        kinds = ("table", "counter") if level == "table" else ("shelf",)
+        have = [f for f in self.furniture_of(scene) if f["kind"] in kinds]
+        pad = 0.06 * self.W
+        spans = ", ".join(f'{f["kind"]} {self.slot_name(f["x0"] + pad)}-{self.slot_name(f["x1"] - pad)}'
+                          + (f' ({f["rows"]} rows)' if f["kind"] == "shelf" else "") for f in have)
+        slot = self.slot_name(x)
+        where = slot if abs(self.stage["slots"][slot] * self.W - x) < 2 else f"{x / self.W:.2f}"
+        what = "a table or counter" if level == "table" else f"a shelf with {level[5:]} rows or more"
+        return (f'{place}: level "{level}" needs {what} under {where} in set {scene.set} '
+                f'({spans or "it has no " + " or ".join(kinds)}): add furniture to sets.{scene.set}, move the thing '
+                'over it, or use floor, waist or head.')
+
+    # ---------------------------------------------------------- pictures
+    def picture(self, aid: str) -> dict | None:
+        entry = self.assets.get(aid)
+        if not isinstance(entry, dict) or entry.get("kind") != "image":
+            return None
+        from .resolve import image_inset, image_size
+        path = self.root / str(entry.get("path") or "")
+        size = (entry.get("width"), entry.get("height"))
+        if not all(isinstance(v, int) and v > 0 for v in size):
+            size = image_size(path) if path.is_file() else None
+        if not size:
+            return None
+        inset = image_inset(path) if path.is_file() else None
+        m = _FEET.search(str(entry.get("note") or ""))
+        return {"w": size[0], "h": size[1], "feet": float(m.group(1)) if m else 0.5, "inset": inset,
+                "bands": image_bands(path) if path.is_file() else None}
+
+    def has(self, aid: str, kind: str = "image") -> bool:
+        entry = self.assets.get(aid)
+        return isinstance(entry, dict) and entry.get("kind") == kind
+
+    def figure(self, cast: str, pose: str, x: float, flip: bool, size: float) -> dict:
+        """Where a person stands in a pose: footprint, head and hand, canvas px."""
+        person = self.story.cast[cast]
+        h = self.fig_h * person.size * size
+        pic = self.picture(f"{cast}_{pose}") or {"w": 2, "h": 3, "feet": 0.5, "inset": None}
+        s = h / pic["h"]
+        w = pic["w"] * s
+        feet = 1 - pic["feet"] if flip else pic["feet"]
+        left = x - feet * w
+        top_pad, bottom_pad = pic["inset"] if pic["inset"] else (0.02 * max(pic["w"], pic["h"]), 0)
+        top = self.floor - (pic["h"] - bottom_pad) * s
+        head = top + top_pad * s
+        hx, hy = (person.hands.get(pose) or [0.72, 0.45])[:2]
+        if (person.facing == "left") != flip:
+            hx = 1 - hx
+        mid = left + w / 2
+        foot = (mid - 0.4 * w, mid + 0.4 * w)
+        bands = pic.get("bands")
+        if bands:
+            band_h = pic["h"] * s / len(bands)
+            rows = [(top + i * band_h, top + (i + 1) * band_h,
+                     left + (1 - b[1] if flip else b[0]) * w, left + (1 - b[0] if flip else b[1]) * w)
+                    for i, b in enumerate(bands) if b is not None]
+        else:
+            rows = [(head, self.floor, *foot)]
+        return {"w": w, "h": h, "left": left, "right": left + w, "foot": foot, "rows": rows,
+                "head": head, "top": top, "hand": (left + hx * w, top + hy * h), "x": x}
+
+    # ---------------------------------------------------------- the whole pass
+    def run(self) -> Report:
+        rep = self.rep
+        try:
+            self.story = Story.model_validate(self.data)
+        except ValidationError as exc:
+            rep.errors += schema_errors(exc, self.data)
+            return rep
+        if self.voice_problem:
+            self.err(self.voice_problem)
+            return rep
+        self.stage = _stage(self.root, self.story.look)
+        st = self.stage
+        cap = self.profile.captions
+        self.floor = min(float(st["floor"]) * self.H, cap.y - 0.015 * self.H)
+        self.fig_h = float(st["figure"]) * self.H
+        self.film_end = max(ln.t1 for ln in self.lines) + TAIL_S
+        self._check_ids()
+        self._sets = {sid: self._set(sid, s) for sid, s in self.story.sets.items()}
+        spans = self._scenes()
+        if spans is None:
+            return rep
+        self.spans = spans
+        scenes = [self._scene(n, sc) for n, sc in enumerate(self.story.scenes)]
+        self.scenes = scenes
+        self.title_t = None
+        if self.story.title:
+            self.title_t = self.anchor(self.story.title.until, "word", "title until")
+        self._auto_tags()
+        self._words_room()
+        self._rules()
+        self._to_draw()
+        if not rep.errors:
+            self._compile()
+        self._plan()
+        return rep
+
+    # ---------------------------------------------------------- ids (R6) and the parts
+    def _check_ids(self) -> None:
+        s = self.story
+        for cid, person in s.cast.items():
+            if not re.match(ID, cid):
+                self.err(f'cast "{cid}": a cast id is 1-16 lowercase letters or digits, starting with a letter.')
+            for p in person.poses:
+                if not re.match(r"^[a-z0-9][a-z0-9_]{0,31}$", p):
+                    self.err(f'cast.{cid} pose "{p}": a pose id is lowercase letters, digits and _.')
+            for p in person.walk:
+                if p not in person.poses:
+                    self.err(f'cast.{cid} walk "{p}" is not in cast.{cid}.poses ({", ".join(person.poses)}): add it '
+                             "there, then draw it.")
+            for p, pt in person.hands.items():
+                if p not in person.poses or len(pt) != 2 or not all(0 <= v <= 1 for v in pt):
+                    self.err(f'cast.{cid} hands "{p}": give a pose of cast.{cid}.poses and [x, y], shares 0-1 of '
+                             "the pose picture.")
+            if person.name is None and self.stage.get("name_tags"):
+                self.err(f'cast.{cid} has no "name": this look shows a name tag when someone first appears. Give '
+                         '"name" (and "role"), or "name": "" for someone the film never names.')
+        for pid, prop in s.props.items():
+            if not re.match(r"^[a-z0-9][a-z0-9_]{0,31}$", pid):
+                self.err(f'props "{pid}": a prop id is lowercase letters, digits and _.')
+
+    def _set(self, sid: str, s: StorySet) -> dict:
+        plate = s.plate or f"{sid}_plate"
+        furniture = []
+        for n, f in enumerate(s.furniture, 1):
+            place = f"sets.{sid} furniture {n}"
+            a, b = self.slot_x(f.from_, place), self.slot_x(f.to, place)
+            if a is None or b is None:
+                continue
+            x0, x1 = min(a, b) - 0.06 * self.W, max(a, b) + 0.06 * self.W
+            lv = self.stage["levels"]
+            if f.kind == "shelf":
+                top = f.top * self.H if f.top is not None else self.floor - f.rows * float(lv["shelf_gap"]) * self.H
+                rows_y = [self.floor - (r + 1) * (self.floor - top) / f.rows for r in range(f.rows)]
+                y = top
+            else:
+                high = {"table": lv["table"], "counter": lv["waist"] * 0.8, "board": lv["wall"]}[f.kind]
+                y = f.top * self.H if f.top is not None else self.floor - float(high) * self.H
+                rows_y = []
+            furniture.append({"kind": f.kind, "x0": _r(x0), "x1": _r(x1), "y": _r(y), "rows": f.rows,
+                              "rows_y": [_r(v) for v in rows_y]})
+        return {"plate": plate, "front": list(s.front), "flip": s.flip, "furniture": furniture}
+
+    # ---------------------------------------------------------- scenes (R4)
+    def _scenes(self) -> list[tuple[float, float]] | None:
+        starts = []
+        for n, sc in enumerate(self.story.scenes):
+            name = _scene_name(self.data, n)
+            sc.id = sc.id or f"s{n + 1}"
+            t = self.anchor(sc.start, "scene", f"{name} start")
+            starts.append(t)
+        ids = [sc.id for sc in self.story.scenes]
+        for sid in {i for i in ids if ids.count(i) > 1}:
+            self.err(f'two scenes are called "{sid}": give each scene its own id.')
+        if any(t is None for t in starts):
+            return None
+        first = self.story.scenes[0]
+        m = _ANCHOR.match(_fold(first.start)) if isinstance(first.start, str) else None
+        if not (m and m.group(1) == "1" and not m.group(2) and m.group(3) is None and not m.group(5)):
+            self.err(f'scene {first.id} must start at "1" (it starts at "{first.start}").')
+        starts[0] = 0.0
+        ok = True
+        for n in range(1, len(starts)):
+            a, b = self.story.scenes[n - 1], self.story.scenes[n]
+            if starts[n] < starts[n - 1]:
+                self.err(f'scene {b.id} (starts {_s(starts[n])} s at "{b.start}") starts before scene {a.id} '
+                         f'({_s(starts[n - 1])} s at "{a.start}"): scenes play in order; move one start.')
+                ok = False
+        if not ok:
+            return None
+        spans = [(starts[n], starts[n + 1] if n + 1 < len(starts) else self.film_end) for n in range(len(starts))]
+        for sc, (a, b) in zip(self.story.scenes, spans):
+            if b - a < SCENE_MIN_S:
+                self.err(f"scene {sc.id} is {b - a:.1f} s long; a scene needs {SCENE_MIN_S:g} s: merge it or move a "
+                         "start.")
+        return spans
+
+    def inside(self, t: float | None, n: int, place: str, value, until: bool = False) -> float | None:
+        """t held to scene n (R5)."""
+        if t is None:
+            return None
+        a, b = self.spans[n]
+        sc = self.story.scenes[n]
+        if t < a - EARLY_S:
+            self.err(f'{place} "{value}" is at {_s(t)} s, before scene {sc.id} starts ({_s(a)} s at "{sc.start}"): '
+                     f"move it to the scene that holds it, or move {sc.id}'s start.")
+            return None
+        if (t > b + EARLY_S) if until else (t >= b):
+            nxt = self.story.scenes[n + 1] if n + 1 < len(self.story.scenes) else None
+            where = f', where {nxt.id} starts at "{nxt.start}"' if nxt else ""
+            line = self.line_at(t).i
+            fix = f"move it to the scene that holds line {line}, or move {nxt.id}'s start" if nxt else \
+                "move it earlier"
+            self.err(f'{place} "{value}" is at {_s(t)} s, after scene {sc.id} ends ({_s(b)} s{where}): {fix}.')
+            return None
+        return min(max(t, a), b)
+
+    # ---------------------------------------------------------- one scene
+    def _scene(self, n: int, sc: Scene) -> dict:
+        a, b = self.spans[n]
+        name = f"scene {sc.id}"
+        out = {"id": sc.id, "at": a, "end": b, "set": None, "component": sc.component, "props": sc.props,
+               "people": [], "items": [], "shots": [], "words": [], "marks": [], "sounds": [], "extra": [],
+               "nods": sc.nods}
+        if sc.set is not None:
+            if sc.set not in self._sets:
+                self.err(f'{name}: "{sc.set}" is not in sets ({", ".join(self.story.sets) or "none yet"}). Add it to '
+                         "sets or use one of these.")
+            else:
+                out["set"] = self._sets[sc.set]
+        self.cur = out
+        people = {}
+        for key, on in sc.people.items():
+            person = self._person(n, sc, key, on)
+            if person:
+                people[key] = person
+        out["people"] = list(people.values())
+        self._beats(n, sc, people)
+        self._things(n, sc, people)
+        self._shots(n, sc, people)
+        self._words(n, sc, people)
+        self._marks(n, sc, people)
+        for k, snd in enumerate(sc.sounds, 1):
+            t = self.inside(self.anchor(snd.on, "word", f"{name} sound {k}"), n, f"{name} sound {k}", snd.on)
+            if t is not None:
+                out["sounds"].append({"sound": snd.sound, "t": t, "volume": snd.volume})
+        for k, ex in enumerate(sc.extra, 1):
+            place = f"{name} extra {k}"
+            t0 = self.inside(self.anchor(ex.on, "word", place), n, place, ex.on) if ex.on is not None else a
+            t1 = self.inside(self.anchor(ex.until, "word", place), n, place, ex.until, until=True) \
+                if ex.until is not None else b
+            props = self._component_props(ex.props, place)
+            if t0 is not None and t1 is not None and props is not None:
+                out["extra"].append({"component": ex.component, "t0": t0, "t1": max(t1, t0 + 1 / self.fps),
+                                     "props": props, "place": place})
+        if sc.component:
+            out["props"] = self._component_props(sc.props, name) or {}
+        return out
+
+    def _component_props(self, props: dict, place: str) -> dict | None:
+        """A component's props as the timeline reads them: "at" / "*_at" keys are anchors, "asset" / "*_asset" keys
+        asset ids."""
+        out, ok = dict(props), True
+        for k, v in props.items():
+            if k == "at" or k.endswith("_at"):
+                if not isinstance(v, str) or not _ANCHOR.match(_fold(v)):
+                    self.err(f'{place} props "{k}": {json.dumps(v, ensure_ascii=False)} is read as a time, because a '
+                             f'key named "at" or ending in "_at" holds one: {GRAMMAR}; for a place, name the key '
+                             f'otherwise, e.g. "slot".')
+                    ok = False
+                    continue
+                t = self.anchor(v, "word", f"{place} props {k}")
+                if t is None:
+                    ok = False
+                else:
+                    out[k] = self.tstr(t)
+            elif (k == "asset" or k.endswith("_asset")) and not (isinstance(v, str) and v in self.assets):
+                self.err(f'{place} props "{k}": {json.dumps(v, ensure_ascii=False)} is read as an asset id, because a '
+                         f'key named "asset" or ending in "_asset" holds one, and the project has no such picture; '
+                         f'name the key otherwise or give an asset id.')
+                ok = False
+        return out if ok else None
+
+    def _person(self, n: int, sc: Scene, key: str, on: OnStage) -> dict | None:
+        name = f"scene {sc.id}"
+        cast = key.split("#", 1)[0]
+        if cast not in self.story.cast:
+            self.err(f'{name}: "{cast}" is not in cast ({", ".join(self.story.cast) or "none yet"}). Add it to cast '
+                     "or use one of these.")
+            return None
+        if "#" in key and not re.fullmatch(r"\d{1,2}", key.split("#", 1)[1]):
+            self.err(f'{name} people "{key}": a second instance is written "{cast}#2".')
+            return None
+        person = self.story.cast[cast]
+        x = self.slot_x(on.at, f"{name} {key}")
+        if x is None:
+            return None
+        self.pose_ok(cast, on.pose, f"{name} {key}")
+        a, b = self.spans[n]
+        p = {"key": key, "cast": cast, "x": x, "size": on.size, "mirror": on.mirror, "idle": on.idle,
+             "beats": [], "nods": [], "walks": [], "on": a, "off": None, "enter": None, "exit": None,
+             "tag": on.tag, "slot": on.at, "enter_on": on.enter.on if on.enter else None,
+             "exit_on": on.exit.on if on.exit else None}
+        flip = on.mirror
+        if on.enter:
+            place = f"{name} {key} enter"
+            t = a if on.enter.on is None else self.inside(self.anchor(on.enter.on, "pose", place), n, place, on.enter.on)
+            if t is not None:
+                p["on"], p["enter"] = t, on.enter.by
+                if on.enter.by == "walk":
+                    side = on.enter.from_ or ("off_left" if x < self.W / 2 else "off_right")
+                    x0 = OFF[side] * self.W
+                    d = self.walk_s(x0, x, self.fig_h * person.size * on.size)
+                    p["walks"].append({"kind": "enter", "t0": t, "t1": t + d, "x0": x0, "x1": x})
+                    landed = t + d
+                else:
+                    landed = t + (MOVE_S["enter"] if on.enter.by == "drop" else 0)
+                p["beats"].append({"t": landed, "pose": on.pose, "flip": flip, "start": True})
+        else:
+            p["beats"].append({"t": a, "pose": on.pose, "flip": flip, "start": True})
+        if on.exit:
+            place = f"{name} {key} exit"
+            t = self.inside(self.anchor(on.exit.on, "pose", place), n, place, on.exit.on)
+            if t is not None and t <= p["on"] + 1e-6:
+                came = f'enters at {_s(p["on"])} s on "{on.enter.on}"' if on.enter and on.enter.on is not None else \
+                    f"is on stage from the scene's start ({_s(p['on'])} s)"
+                self.err(f'{place} "{on.exit.on}" is at {_s(t)} s, but {key} {came}: anchor the exit on a later word, '
+                         "or the enter on an earlier one.")
+                t = None
+            if t is not None:
+                p["exit"] = on.exit.by
+                if on.exit.by == "walk":
+                    side = on.exit.to or ("off_left" if x < self.W / 2 else "off_right")
+                    p["exit_t"], p["exit_to"] = t, OFF[side] * self.W
+                else:
+                    p["off"] = t
+        return p
+
+    def on_stage(self, p: dict, t: float, place: str) -> bool:
+        """Whether person p is on stage at t; an error naming their enter and exit words when not."""
+        off = p["off"] if p["off"] is not None else p.get("exit_t", math.inf)
+        if p["on"] - 1e-6 <= t < off:
+            return True
+        enter = f'enters on "{p["enter_on"]}" ({_s(p["on"])} s)' if p["enter_on"] is not None else \
+            f"is there from {_s(p['on'])} s"
+        leave = f', leaves on "{p["exit_on"]}" ({_s(off)} s)' if p["exit_on"] is not None and off < math.inf else ""
+        self.err(f'{place} is at {_s(t)} s, when {p["key"]} is not on stage ({p["key"]} {enter}{leave}): anchor it '
+                 f"while {p['key']} is there, or move the enter or exit.")
+        return False
+
+    def pose_ok(self, cast: str, pose: str | None, place: str) -> bool:
+        if pose is None:
+            return True
+        poses = self.story.cast[cast].poses
+        if pose not in poses:
+            shown = ", ".join(poses[:8]) + (", ..." if len(poses) > 8 else "")
+            self.err(f'{place}: {cast} pose "{pose}" is not in cast.{cast}.poses ({shown}): add it there, then draw it.')
+            return False
+        return True
+
+    def walk_s(self, x0: float, x1: float, h: float) -> float:
+        stride, step = 0.28 * h, 6
+        frames = max(step, math.ceil(abs(x1 - x0) / max(1.0, stride)) * step)
+        return frames / self.fps
+
+    def _beats(self, n: int, sc: Scene, people: dict) -> None:
+        name = f"scene {sc.id}"
+        for k, bt in enumerate(sc.beats, 1):
+            place = f"{name} beat {k}"
+            if bt.who not in sc.people:
+                self.err(f'{place}: "{bt.who}" is not in this scene\'s people ({", ".join(sc.people) or "none"}): add '
+                         "it to people or use one of these.")
+                continue
+            p = people.get(bt.who)
+            if p is None:
+                continue
+            if bt.nod is not None:
+                t = self.inside(self.anchor(bt.nod, "pose", place), n, place, bt.nod)
+                if t is not None and self.on_stage(p, t, f'{place} "{bt.nod}"'):
+                    p["nods"].append({"t": t, "auto": False})
+                continue
+            if not self.pose_ok(p["cast"], bt.pose, place):
+                continue
+            t = self.inside(self.anchor(bt.on, "pose", place), n, place, bt.on)
+            if t is None or not self.on_stage(p, t, f'{place} "{bt.on}"'):
+                continue
+            last = self._state(p, t)
+            flip = bt.mirror if bt.mirror is not None else last["flip"]
+            pose = bt.pose or last["pose"]
+            if bt.walk is not None:
+                x1 = self.slot_x(bt.walk, place)
+                if x1 is None:
+                    continue
+                x0 = self.x_at(p, t)
+                h = self.fig_h * self.story.cast[p["cast"]].size * p["size"]
+                d = self.walk_s(x0, x1, h)
+                p["walks"].append({"kind": "walk", "t0": t, "t1": t + d, "x0": x0, "x1": x1, "place": place,
+                                   "target": bt.walk})
+                p["beats"].append({"t": t + d, "pose": pose, "flip": flip, "walk": True})
+            else:
+                p["beats"].append({"t": t, "pose": pose, "flip": flip})
+            p["beats"].sort(key=lambda b: b["t"])
+
+    def _state(self, p: dict, t: float) -> dict:
+        cur = p["beats"][0] if p["beats"] else {"pose": "", "flip": False}
+        for b in p["beats"]:
+            if b["t"] <= t + 1e-9:
+                cur = b
+        return cur
+
+    def x_at(self, p: dict, t: float) -> float:
+        x = p["x"]
+        for w in sorted(p["walks"], key=lambda w: w["t0"]):
+            if w["kind"] == "enter":
+                x = w["x1"] if t >= w["t0"] else w["x0"]
+            elif t >= w["t1"]:
+                x = w["x1"]
+            elif t >= w["t0"]:
+                k = (t - w["t0"]) / max(1e-6, w["t1"] - w["t0"])
+                return w["x0"] + (w["x1"] - w["x0"]) * k
+        return x
+
+    def fig_at(self, p: dict, t: float) -> dict:
+        b = self._state(p, t)
+        return self.figure(p["cast"], b["pose"], self.x_at(p, t), b["flip"], p["size"])
+
+    # ---------------------------------------------------------- things
+    def _things(self, n: int, sc: Scene, people: dict) -> None:
+        name = f"scene {sc.id}"
+        items: list[dict] = self.cur["items"]
+        for k, th in enumerate(sc.things, 1):
+            place = f"{name} thing {k}"
+            if th.prop not in self.story.props:
+                self.err(f'{place}: "{th.prop}" is not in props ({", ".join(self.story.props) or "none yet"}). Add it '
+                         "to props or use one of these.")
+                continue
+            t = self.inside(self.anchor(th.on, "word", place), n, place, th.on)
+            if t is None:
+                continue
+            every = self.seconds(th.every, place) if th.every is not None else None
+            if th.every is not None and every is None:
+                continue
+            prop = self.story.props[th.prop]
+            aid = prop.asset or th.prop
+            pic = self.picture(aid)
+            w = prop.w * self.W
+            aspect = pic["h"] / pic["w"] if pic else 1.0
+            shelves = [f for f in self.furniture_of(sc) if f["kind"] == "shelf" and f["rows_y"]]
+            if th.do == "pile" and th.arrange == "shelves" and shelves:
+                # n copies are shrunk to fit the shelves: per row across, and under the board above
+                per = math.ceil(th.n / sum(len(f["rows_y"]) for f in shelves))
+                across = min((f["x1"] - f["x0"]) / (per * 1.05) for f in shelves)
+                gaps = [abs(b - a) for f in shelves for a, b in zip(f["rows_y"], f["rows_y"][1:])]
+                tall = 0.9 * (min(gaps) if gaps else float(self.stage["levels"]["shelf_gap"]) * self.H)
+                w = min(w, across, tall / aspect)
+            h = w * aspect
+            live = [it for it in items if it["prop"] == th.prop and (it["leave"] is None or it["leave"] > t)
+                    and it["t"] <= t + 1e-9]
+            holder = None
+            if th.from_ is not None:
+                if th.from_ not in people:
+                    self.err(f'{place}: "from" "{th.from_}" is not in this scene\'s people '
+                             f'({", ".join(people) or "none"}).')
+                    continue
+                if not self.on_stage(people[th.from_], t, f'{place} "from" {th.from_} on "{th.on}"'):
+                    continue
+                holder = self.fig_at(people[th.from_], t)
+            byset = {"appear": ("pop", "drop", "grow", "none"), "drop": ("drop",), "pile": ("pop", "drop", "grow"),
+                     "leave": ("poof", "shrink", "cut", "off_left", "off_right")}
+            if th.by is not None and th.do in byset and th.by not in byset[th.do]:
+                self.err(f'{place} "by": "{th.by}" is not allowed for {th.do}; write one of '
+                         f'{", ".join(byset[th.do])}.')
+                continue
+            if th.do in ("appear", "drop", "pile"):
+                x = self.slot_x(th.at if th.at is not None else "middle", place)
+                if x is None:
+                    continue
+                if holder is not None and th.level is None:
+                    x, y = holder["hand"]
+                else:
+                    y = self.level_y(th.level, x, sc, place, holder)
+                if y is None:
+                    continue
+                by = th.by or ("drop" if th.do == "drop" else "pop")
+                spots = self._spots(th, x, y, w, h, sc, items, t) if th.do == "pile" else \
+                    [self._on_stack(items, th.prop, x, y, h, t)]
+                step = every if every is not None else (0.12 if th.do == "pile" else 0)
+                end = self.spans[n][1]
+                last = t + (len(spots) - 1) * step
+                if len(spots) > 1 and last >= end - 1e-6:
+                    fits = (end - t) / (len(spots) - 1) * 0.95
+                    many = int((end - t) / step - 1e-9) + 1 if step > 0 else len(spots)
+                    fix = f'"every" at most {math.floor(fits * 100) / 100:g}' if fits >= EVERY_S[0] else ""
+                    fix += (" or " if fix else "") + f'"n" at most {many}' if many >= 1 else ""
+                    self.err(f'{place}: the last of {len(spots)} copies lands at {_s(last)} s, after scene {sc.id} '
+                             f"ends ({_s(end)} s), so it never shows: give {fix}, or start the pile on an earlier "
+                             "word.")
+                    continue
+                level = "shelf" if th.do == "pile" and th.arrange == "shelves" else th.level or "floor"
+                for j, (sx, sy) in enumerate(spots):
+                    it = self._item(th.prop, aid, w, h, sx, sy, t + j * step, by, level, len(items))
+                    it["pile"] = th.arrange if th.do == "pile" else None
+                    it["place"] = place
+                    items.append(it)
+            elif th.do in ("toss", "hand"):
+                if th.do == "hand":
+                    if th.to is None or th.to not in people or (th.from_ is None and not live):
+                        self.err(f'{place}: "hand" goes to a person: give "to" (one of this scene\'s people: '
+                                 f'{", ".join(people) or "none"}) and "from" when the prop is not on stage yet.')
+                        continue
+                    if not self.on_stage(people[th.to], t + MOVE_S["hand"], f'{place} "to" {th.to} on "{th.on}"'):
+                        continue
+                    end = self.fig_at(people[th.to], t + MOVE_S["hand"])["hand"]
+                    level = "hand"
+                else:
+                    tx = self.slot_x(th.to if th.to is not None else "middle", place)
+                    if tx is None:
+                        continue
+                    ty = self.level_y(th.level, tx, sc, place)
+                    if ty is None:
+                        continue
+                    end = self._on_stack(items, th.prop, tx, ty, h, t)
+                    level = th.level or "floor"
+                if live:
+                    it = live[-1]
+                    start = self.pos_at(it, t)
+                elif holder is not None:
+                    start = holder["hand"]
+                    it = self._item(th.prop, aid, w, h, start[0], start[1], t, "none", "hand", len(items))
+                    items.append(it)
+                else:
+                    self.err(f'{place}: "{th.prop}" is not on stage yet: "appear" it first, or {th.do} it "from" a '
+                             "person.")
+                    continue
+                it.setdefault("place", place)
+                it["moves"].append({"do": th.do, "t0": t, "t1": t + MOVE_S[th.do], "from": list(start),
+                                    "to": list(end), "place": place})
+                it["level"] = level
+            elif th.do in ("leave", "tip"):
+                if not live:
+                    self.err(f'{place}: no "{th.prop}" is on stage at {_s(t)} s to {th.do}: "appear" it first.')
+                    continue
+                if th.do == "tip":
+                    it = live[-1]
+                    p0 = self.pos_at(it, t)
+                    it["moves"].append({"do": "tip", "t0": t, "t1": t + MOVE_S["tip"], "from": list(p0),
+                                        "to": list(p0)})
+                else:
+                    by = th.by or "poof"
+                    for j, it in enumerate(reversed(live)):
+                        it["leave"] = t + (j * every if every else 0)
+                        it["leave_by"] = by
+        for it in items:
+            it["moves"].sort(key=lambda m: m["t0"])
+
+    def _item(self, prop, aid, w, h, x, y, t, by, level, k) -> dict:
+        return {"id": f"{prop}_{k + 1}", "prop": prop, "asset": aid, "w": w, "h": h, "x": x, "y": y, "t": t,
+                "by": by, "level": level, "moves": [], "leave": None, "leave_by": None, "pile": None}
+
+    def pos_at(self, it: dict, t: float) -> tuple[float, float]:
+        pos = (it["x"], it["y"])
+        for m in it["moves"]:
+            if t >= m["t1"]:
+                pos = tuple(m["to"])
+        return pos
+
+    def _on_stack(self, items, prop, x, y, h, t) -> tuple[float, float]:
+        below = [it for it in items if it["prop"] == prop and abs(self.pos_at(it, t)[0] - x) < 2
+                 and (it["leave"] is None or it["leave"] > t)]
+        return x, y - 0.92 * h * len(below)
+
+    def _spots(self, th: Thing, x, y, w, h, sc, items, t) -> list[tuple[float, float]]:
+        n = th.n
+        if th.arrange == "stack":
+            x0, y0 = self._on_stack(items, th.prop, x, y, h, t)
+            return [(x0, y0 - 0.92 * h * j) for j in range(n)]
+        if th.arrange == "row":
+            gap = 1.05 * w
+            return [(x + (j - (n - 1) / 2) * gap, y) for j in range(n)]
+        if th.arrange == "scatter":
+            rng = random.Random(f"{sc.id}:{th.prop}:{n}")
+            return [(x + rng.uniform(-1.6, 1.6) * w, y - rng.uniform(0, 0.25) * h) for _ in range(n)]
+        shelves = [f for f in self.furniture_of(sc) if f["kind"] == "shelf"]
+        if th.arrange == "shelves" and shelves:
+            out = []
+            for f in shelves:
+                per = max(1, int((f["x1"] - f["x0"]) // (1.05 * w)))
+                for ry in f["rows_y"]:
+                    for c in range(per):
+                        if len(out) < n:
+                            out.append((f["x0"] + (c + 0.5) * (f["x1"] - f["x0"]) / per, ry))
+            while len(out) < n:
+                out.append(out[-1] if out else (x, y))
+            return out
+        cols = max(1, math.ceil(math.sqrt(n)))
+        return [(x + ((j % cols) - (cols - 1) / 2) * 1.05 * w, y - (j // cols) * 0.95 * h) for j in range(n)]
+
+    # ---------------------------------------------------------- shots
+    def _shots(self, n: int, sc: Scene, people: dict) -> None:
+        name = f"scene {sc.id}"
+        a, _ = self.spans[n]
+        cuts = [{"t": a, "x": self.W / 2, "y": self.H / 2, "z": 1.0, "kind": "wide", "start": True}]
+        z_of = self.stage["shots"]
+        for k, sh in enumerate(sc.shots, 1):
+            place = f"{name} shot {k}"
+            t = self.inside(self.anchor(sh.on, "shot", place), n, place, sh.on)
+            if t is None:
+                continue
+            z = float(sh.zoom or z_of.get(sh.shot, 1.0))
+            x, y = self.W / 2, self.H / 2
+            if sh.shot != "wide" or sh.zoom:
+                if sh.of is not None:
+                    got = self._point_of(sh.of, t, people, place, shot=sh.shot)
+                    if got is None:
+                        continue
+                    x, y = got
+                elif sh.at is not None:
+                    sx = self.slot_x(sh.at, place)
+                    if sx is None:
+                        continue
+                    x, y = sx, self.floor - 0.5 * self.fig_h
+                else:
+                    self.err(f'{place}: a {sh.shot} shot needs "of" (a person or a prop of the scene) or "at" (a slot).')
+                    continue
+            if sh.shot == "wide" and not sh.zoom:
+                z = 1.0
+            x, y = self._fit(x, y, z)
+            cuts.append({"t": t, "x": x, "y": y, "z": z, "kind": sh.shot, "of": sh.of})
+        cuts.sort(key=lambda c: c["t"])
+        self.cur["shots"] = cuts
+
+    def _fit(self, x: float, y: float, z: float) -> tuple[float, float]:
+        hw, hh = self.W / (2 * z), self.H / (2 * z)
+        return min(max(x, hw), self.W - hw), min(max(y, hh), self.H - hh)
+
+    def _point_of(self, of: str, t: float, people: dict, place: str, shot: str = "") -> tuple[float, float] | None:
+        if of in people:
+            if not self.on_stage(people[of], t, f'{place} of {of}'):
+                return None
+            f = self.fig_at(people[of], t)
+            down = 0.12 if shot == "close" else 0.32
+            return f["x"], f["head"] + down * f["h"]
+        items = [it for it in self.cur["items"] if it["prop"] == of and it["t"] <= t + 0.6
+                 and (it["leave"] is None or it["leave"] > t)]
+        if items:
+            it = items[-1]
+            px, py = self.pos_at(it, t)
+            return px, py - it["h"] / 2
+        names = list(people) + sorted({it["prop"] for it in self.cur["items"]})
+        self.err(f'{place}: "{of}" is not a person of this scene nor a prop on stage then '
+                 f'({", ".join(names) or "nothing on stage"}).')
+        return None
+
+    # ---------------------------------------------------------- words
+    def _words(self, n: int, sc: Scene, people: dict) -> None:
+        name = f"scene {sc.id}"
+        a, b = self.spans[n]
+        st = self.stage
+        out = self.cur["words"]
+        for k, wd in enumerate(sc.words, 1):
+            place = f"{name} {wd.kind} {k}"
+            t = self.inside(self.anchor(wd.on, "word", place), n, place, wd.on)
+            if t is None:
+                continue
+            until = None
+            if wd.until is not None:
+                until = self.inside(self.anchor(wd.until, "word", place), n, place, wd.until, until=True)
+                if until is None:
+                    continue
+                if until <= t:
+                    self.err(f'{place}: "until" "{wd.until}" ({_s(until)} s) is not after "on" ({_s(t)} s).')
+                    continue
+            text, sub = wd.text, wd.sub
+            if wd.kind in ("tag", "label") and wd.of is None:
+                self.err(f'{place}: a {wd.kind} needs "of": the person or prop it names.')
+                continue
+            if wd.kind == "tag":
+                if wd.of not in people:
+                    self.err(f'{place}: tag "of" "{wd.of}" is not in this scene\'s people ({", ".join(people)}).')
+                    continue
+                person = self.story.cast[people[wd.of]["cast"]]
+                text = text if text is not None else (person.name or "")
+                sub = sub if sub is not None else person.role
+            if wd.kind == "strike":
+                if not wd.of:
+                    self.err(f'{place}: a strike needs "of": the "id" of the card it crosses out.')
+                    continue
+                text = text or ""
+            elif not text:
+                self.err(f'{place}: give "text": the words to show.')
+                continue
+            row = {"kind": wd.kind, "text": text, "sub": sub or "", "t": t, "until": until, "of": wd.of,
+                   "side": wd.side, "style": wd.style, "font": wd.font or st["words"]["font"], "id": wd.id,
+                   "place": place, "size": wd.size}
+            out.append(row)
+        for row in sorted(out, key=lambda r: r["kind"] == "strike"):
+            self._place_word(row, a, b, people, out)
+            if row["kind"] == "label" and "x" in row:
+                self._label_in_shot(row, b)
+        out.sort(key=lambda r: r["t"])
+
+    def _label_in_shot(self, row: dict, end: float) -> None:
+        """A label follows its thing through the cuts: it ends at the first cut that pushes it out of the safe area,
+        and one that starts out of it is refused."""
+        safe = self.profile.safe
+        cuts = sorted(self.cur["shots"], key=lambda c: c["t"])
+        until = row["until"] if row["until"] is not None else end
+        for j, c in enumerate(cuts):
+            c_end = cuts[j + 1]["t"] if j + 1 < len(cuts) else end
+            if c_end <= row["t"] or c["t"] >= until:
+                continue
+            z = c["z"]
+            x, y = self.W / 2 + (row["x"] - c["x"]) * z, self.H / 2 + (row["y"] - c["y"]) * z
+            hw, hh = row["w"] * z / 2, row["h"] * z / 2
+            if x - hw >= safe.x - 1 and x + hw <= safe.x + safe.w + 1 and y - hh >= safe.y - 1 \
+                    and y + hh <= safe.y + safe.h + 1:
+                continue
+            if c["t"] <= row["t"] + 1e-6:
+                self.err(f'{row["place"]} "{row["text"]}": the shot at {_s(c["t"])} s puts it outside the safe area: '
+                         f'give it another "side", or put it after that shot.')
+            else:
+                row["until"] = c["t"]
+            return
+
+    def _place_word(self, row: dict, a: float, b: float, people: dict, rows: list) -> None:
+        st, u = self.stage, self.u
+        safe = self.profile.safe
+        kind = row["kind"]
+        if row["until"] is None:
+            if kind == "tag":
+                row["until"] = min(b, row["t"] + float(st["tag_for"]))
+            elif kind in ("card", "stamp"):
+                later = [r["t"] for r in rows if r["kind"] == kind and r["t"] > row["t"]]
+                row["until"] = min(later) if later else b
+            elif kind == "strike":
+                card = next((r for r in rows if r["kind"] == "card" and r["id"] == row["of"]), None)
+                row["until"] = card["until"] if card and card["until"] else b
+            else:
+                row["until"] = b
+        base = {"card": st["words"]["size"], "stamp": st["stamp"]["size"], "tag": st["tag"]["size"],
+                "label": st["words"]["min"] * 0.75, "note": st["note"]["size"], "strike": st["words"]["size"]}[kind]
+        size = float(row["size"] or base) * u
+        lo = float(st["words"]["min"]) * u if kind == "card" else size * 0.8
+        frame = float(st["words"]["frame"]) * u
+        room = safe.w / WORD_POP_MAX - (0.12 * size if kind == "card" else 0)   # the pop and the tilt
+        width = text_width(row["text"], size) + (2 * frame + 0.8 * size if kind in ("card", "tag") else 0)
+        if kind == "card" and width > room and not row["size"]:
+            while size > lo and width > room:
+                size = max(lo, size - 2 * u)
+                width = text_width(row["text"], size) + 2 * frame + 0.8 * size
+        if kind != "strike" and width > room:
+            smallest = text_width(row["text"], lo) + (2 * frame + 0.8 * lo if kind in ("card", "tag") else 0)
+            longest = max(row["text"].split("\n"), key=len)
+            keep = max(1, int(len(longest) * room / max(1.0, smallest)))
+            self.err(f'{row["place"]} "{row["text"]}": about {smallest:,.0f} px wide at the smallest size '
+                     f"({lo:.0f} px); words have {room:,.0f} px across the safe area. Cut it to {keep} characters or split it "
+                     'with "\\n".')
+        row["size"], row["w"] = _r(size), _r(width)
+        lines = row["text"].count("\n") + 1
+        row["h"] = _r(size * 1.15 * lines + 2 * frame)
+        cx = safe.x + safe.w / 2
+        if kind == "card":
+            row["x"], row["y"] = cx, None           # the zone row is set by _words_room
+        elif kind == "stamp":
+            z0, z1 = st["words"]["zone"]
+            row["x"], row["y"] = cx, (z1 * self.H + self.floor - self.fig_h * 0.6) / 2
+        elif kind == "note":
+            row["x"], row["y"] = cx, self.profile.captions.y - size * 1.2
+        elif kind == "tag":
+            if not self.on_stage(people[row["of"]], row["t"], f'{row["place"]} of {row["of"]}'):
+                return
+            f = self.fig_at(people[row["of"]], row["t"])
+            row["x"], row["y"] = f["x"], max(safe.y + row["h"] / 2, f["head"] - row["h"] * 0.8)
+        elif kind == "label":
+            got = self._label_point(row, people)
+            if got is None:
+                return
+            row["x"], row["y"] = got
+        elif kind == "strike":
+            card = next((r for r in rows if r["kind"] == "card" and r["id"] == row["of"]), None)
+            if card is None:
+                ids = [r["id"] for r in rows if r["kind"] == "card" and r["id"]]
+                self.err(f'{row["place"]}: no card of this scene has "id": "{row["of"]}" (cards with an id: '
+                         f'{", ".join(ids) or "none"}).')
+                return
+            row["card"] = card
+
+    def _label_point(self, row: dict, people: dict) -> tuple[float, float] | None:
+        of, t = row["of"], row["t"]
+        if of in people:
+            if not self.on_stage(people[of], t, f'{row["place"]} of {of}'):
+                return None
+            f = self.fig_at(people[of], t)
+            box = (f["left"], f["top"], f["right"], self.floor)
+        else:
+            items = [it for it in self.cur["items"] if it["prop"] == of and it["t"] <= t + 0.6
+                     and (it["leave"] is None or it["leave"] > t)]
+            if not items:
+                self.err(f'{row["place"]}: "{of}" is not a person of this scene nor a prop on stage then.')
+                return None
+            it = items[-1]
+            px, py = self.pos_at(it, t)
+            box = (px - it["w"] / 2, py - it["h"], px + it["w"] / 2, py)
+        gap = row["size"] * 0.4
+        if row["side"] == "on":
+            return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        if row["side"] == "left":
+            return box[0] - gap - row["w"] / 2, (box[1] + box[3]) / 2
+        if row["side"] == "right":
+            return box[2] + gap + row["w"] / 2, (box[1] + box[3]) / 2
+        return (box[0] + box[2]) / 2, box[1] - gap - row["h"] / 2
+
+    def _auto_tags(self) -> None:
+        if not self.stage.get("name_tags"):
+            return
+        seen = set()
+        for sc, out in zip(self.story.scenes, self.scenes):
+            for p in out["people"]:
+                cast = p["cast"]
+                if cast in seen:
+                    continue
+                seen.add(cast)
+                person = self.story.cast[cast]
+                own = any(w["kind"] == "tag" and w["of"] and w["of"].split("#")[0] == cast for w in out["words"])
+                if not person.name or own or p["tag"] is False:
+                    continue
+                t = p["on"] + 0.07
+                title_t = getattr(self, "title_t", None) if self.story.title else None
+                if title_t is not None and t < title_t < out["end"] - 1.0:
+                    t = title_t                     # the title holds the words zone until then
+                row = {"kind": "tag", "text": person.name, "sub": person.role, "t": t, "until": None, "of": p["key"],
+                       "side": "top", "style": "plain", "font": self.stage["words"]["font"], "id": None,
+                       "place": f"scene {sc.id} name tag of {cast}", "size": None, "auto": True}
+                self._place_word(row, out["at"], out["end"], {x["key"]: x for x in out["people"]}, out["words"])
+                out["words"].append(row)
+            out["words"].sort(key=lambda r: r["t"])
+
+    def _words_room(self) -> None:
+        """R16: cards take the lowest free row of the words zone."""
+        st = self.stage
+        z0, z1 = st["words"]["zone"]
+        for out in self.scenes:
+            cards = [r for r in out["words"] if r["kind"] == "card"]
+            for s in (r for r in out["words"] if r["kind"] == "stamp"):
+                # a stamp takes the words zone while no card is up, else it waits under it
+                s_end = s["until"] or out["end"]
+                if not any(c["t"] < s_end and s["t"] < (c["until"] or out["end"]) for c in cards):
+                    s["y"] = max(self.profile.safe.y, z0 * self.H) + s["h"] / 2
+            if not cards:
+                continue
+            row_h = max(r["h"] for r in cards) + 8 * self.u
+            rows = max(1, int((z1 - z0) * self.H // row_h))
+            taken: list[tuple[float, float, int]] = []
+            for c in sorted(cards, key=lambda r: r["t"]):
+                busy = {r for (a, b, r) in taken if a <= c["t"] < b}
+                free = [r for r in range(rows) if r not in busy]
+                if not free:
+                    up = [x for x in cards if x["t"] <= c["t"] < (x["until"] or out["end"])]
+                    count = {2: "two", 3: "three", 4: "four"}.get(len(up), str(len(up)))
+                    holds = {1: "one", 2: "two", 3: "three"}.get(rows, str(rows))
+                    self.err(f'{count} cards are up at {_s(c["t"])} s in the words zone, which holds {holds}: give '
+                             f'"{up[0]["text"]}" an "until", or make one a label.')
+                    c["row"], c["y"] = rows - 1, z0 * self.H + (rows - 0.5) * row_h
+                    continue
+                r = free[0]
+                taken.append((c["t"], c["until"] or out["end"], r))
+                c["row"], c["y"] = r, z0 * self.H + (r + 0.5) * row_h
+
+    # ---------------------------------------------------------- marks
+    def _marks(self, n: int, sc: Scene, people: dict) -> None:
+        name = f"scene {sc.id}"
+        out = self.cur["marks"]
+        for k, mk in enumerate(sc.marks, 1):
+            place = f"{name} mark {k}"
+            if mk.mark not in MARKS + AREA_MARKS:
+                self.err(f'{place}: "{mk.mark}" is not a mark; marks: {", ".join(MARKS + AREA_MARKS)}.')
+                continue
+            t = self.inside(self.anchor(mk.on, "mark", place), n, place, mk.on)
+            if t is None:
+                continue
+            until = None
+            if mk.until is not None:
+                until = self.inside(self.anchor(mk.until, "word", place), n, place, mk.until, until=True)
+                if until is None:
+                    continue
+            every = self.seconds(mk.every, place) if mk.every is not None else None
+            if mk.every is not None and every is None:
+                continue
+            if every is not None and until is None:
+                until = self.spans[n][1]
+            area = mk.mark in AREA_MARKS
+            x, y = self.W / 2, self.H / 2
+            if not area:
+                if mk.of is not None:
+                    if mk.of in people:
+                        if not self.on_stage(people[mk.of], t, f'{place} of {mk.of}'):
+                            continue
+                        f = self.fig_at(people[mk.of], t)
+                        b = self._state(people[mk.of], t)
+                        facing = (self.story.cast[people[mk.of]["cast"]].facing == "right") != b["flip"]
+                        x, y = f["x"] + (0.12 if facing else -0.12) * f["h"], f["head"] + 0.04 * f["h"]
+                    else:
+                        got = self._point_of(mk.of, t, people, place)
+                        if got is None:
+                            continue
+                        items = [it for it in self.cur["items"] if it["prop"] == mk.of]
+                        x, y = got[0], got[1] - (items[-1]["h"] * 0.6 if items else 0)
+                elif mk.at is not None:
+                    x = self.slot_x(mk.at, place)
+                    if x is None:
+                        continue
+                    y = self.level_y(mk.level, x, sc, place)
+                    if y is None:
+                        continue
+                    if mk.level in (None, "floor"):
+                        y -= 0.06 * self.H
+                else:
+                    self.err(f'{place}: "{mk.mark}" needs "of" (a person or prop) or "at" (a slot, with "level").')
+                    continue
+            out.append({"mark": mk.mark, "t": t, "until": until, "every": every, "x": x, "y": y, "area": area,
+                        "r": 0.18 * self.fig_h})
+
+    # ---------------------------------------------------------- the rules over the whole film
+    def _rules(self) -> None:
+        self._r8_r9_r10()
+        self._r11()
+        self._r13_r14()
+        self._things_edges()
+        self._r17()
+        self._w1()
+
+    def _changes(self, p: dict) -> list[dict]:
+        out, last = [], None
+        for b in p["beats"]:
+            key = (b["pose"], b["flip"])
+            if key != last:
+                out.append(b)
+            last = key
+        return out
+
+    def _r8_r9_r10(self) -> None:
+        limit = float(self.limits["hold_max_s"])
+        reuse_max = int(self.limits["pose_reuse_max"])
+        events: list[float] = []
+        shown: dict[tuple, list[str]] = {}
+        self.holds: list[dict] = []
+        for sc, out in zip(self.story.scenes, self.scenes):
+            for p in out["people"]:
+                changes = self._changes(p)
+                events += [b["t"] for b in changes] + [w["t0"] for w in p["walks"]]
+                for b in changes:
+                    shown.setdefault((p["cast"], b["pose"], b["flip"]), []).append(out["id"])
+                end = p["off"] if p["off"] is not None else p.get("exit_t", out["end"])
+                for j, b in enumerate(changes):
+                    t1 = changes[j + 1]["t"] if j + 1 < len(changes) else end
+                    walking = sum(max(0.0, min(w["t1"], t1) - max(w["t0"], b["t"])) for w in p["walks"])
+                    held = t1 - b["t"] - walking
+                    self.holds.append({"who": p["key"], "pose": b["pose"], "t0": b["t"], "t1": t1, "s": held,
+                                       "scene": out["id"]})
+                    if held > limit + 1e-6:
+                        lines = sorted({ln.i for ln in self.lines if ln.t0 < t1 and ln.t1 > b["t"]})
+                        span = f"line {lines[0]}" if len(lines) == 1 else f"lines {lines[0]}-{lines[-1]}" \
+                            if lines else "no line"
+                        one, two = (self.word_near(b["t"] + (t1 - b["t"]) * f) for f in (1 / 3, 2 / 3))
+                        sug = f'"{one}"' + (f' or "{two}"' if two != one else "")
+                        shown_s = f"{held:.1f}" if round(held, 1) > limit else f"{held:.2f}"
+                        self.err(f'{p["key"]} holds "{b["pose"]}" {shown_s} s ({_s(b["t"])}-{_s(t1)} s, {span}, '
+                                 f"scene {out['id']}); the limit is {limit:g} s (rules.json story.hold_max_s). Add a "
+                                 f"pose change in between, e.g. on {sug}; the same pose mirrored counts.")
+                for nod in self._auto_nods(sc, out, p, changes, end):
+                    p["nods"].append({"t": nod, "auto": True})
+                p["nods"].sort(key=lambda x: x["t"])
+        for (cast, pose, flip), scenes in shown.items():
+            if len(scenes) > reuse_max:
+                names = list(dict.fromkeys(scenes))
+                listed = ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+                counts = {p: sum(len(v) for (c, q, _), v in shown.items() if c == cast and q == p)
+                          for p in self.story.cast[cast].poses if p != pose and p not in self.walk_drawings(cast)}
+                others = sorted(counts, key=lambda p: counts[p])[:2]
+                way = "mirrored" if flip else "the same way round"
+                turn = 'Show some of them unmirrored ("mirror": false)' if flip else \
+                    'Mirror some of them ("mirror": true)'
+                self.err(f'{cast} "{pose}" is shown {len(scenes)} times {way} (scenes {listed}); the limit is '
+                         f'{reuse_max}. {turn} or use another pose'
+                         + (f": {', '.join(others)}." if others else "."))
+        self.pose_events = sorted(events)
+        for ln in self.lines:
+            if self._component_covers(ln):
+                continue
+            if not any(ln.t0 - 0.3 <= t < ln.t1 for t in events):
+                self.err(f'line {ln.i} has no pose change: "{ln.text}". Give someone a new pose on one of its words, '
+                         f'e.g. "{self.word_near((ln.t0 + ln.t1) / 2)}".')
+
+    def _component_covers(self, ln: Line) -> bool:
+        return any(out["component"] and out["at"] <= ln.t0 and ln.t1 <= out["end"] + 1e-6 for out in self.scenes)
+
+    def _auto_nods(self, sc: Scene, out: dict, p: dict, changes: list[dict], end: float) -> list[float]:
+        if not (sc.nods and self.stage.get("nods")):
+            return []
+        nods = []
+        for ln in self.lines:
+            for j, ch in enumerate(ln.text[:-1]):
+                if ch not in _CLAUSE and not (ch == "-" and ln.text[j - 1:j] == " "):
+                    continue
+                t = ln.at_char(j + 1)
+                if not out["at"] <= t < end:
+                    continue
+                for k, b in enumerate(changes):
+                    t1 = changes[k + 1]["t"] if k + 1 < len(changes) else end
+                    if b["t"] <= t < t1 and t1 - b["t"] > NOD_HOLD_S and t - b["t"] > 0.3 and t1 - t > 0.3 \
+                            and not any(w["t0"] <= t < w["t1"] for w in p["walks"]):
+                        nods.append(t)
+        return nods
+
+    def _r11(self) -> None:
+        limit = int(self.limits["cut_every_lines"])
+        cuts = [out["at"] for out in self.scenes] + \
+            [c["t"] for out in self.scenes for c in out["shots"] if not c.get("start")]
+        run: list[Line] = []
+        runs = []
+        for ln in self.lines:
+            if any(ln.t0 - 0.15 <= t < ln.t1 for t in cuts) or self._component_covers(ln):
+                if len(run) > limit:
+                    runs.append(run)
+                run = []
+            else:
+                run.append(ln)
+        if len(run) > limit:
+            runs.append(run)
+        for run in runs:
+            mid = run[len(run) // 2]
+            t = (mid.t0 + mid.t1) / 2
+            out = next((o for o in self.scenes if o["at"] <= t < o["end"]), self.scenes[-1])
+            props = [it["prop"] for it in out["items"] if it["t"] <= t]
+            of = props[-1] if props else (out["people"][0]["key"] if out["people"] else None)
+            sug = {"shot": "close", **({"of": of} if of else {"at": "middle"}), "on": self.word_near(t)}
+            first, last = run[0], run[-1]
+            span = len(run)
+            self.err(f"lines {first.i}-{last.i} ({_s(first.t0)}-{_s(last.t1)} s) pass with no cut: no new scene or "
+                     f"shot over {span} lines; the limit is {limit}. Add a shot in line {mid.i}, e.g. "
+                     f"{json.dumps(sug, ensure_ascii=False)}.")
+
+    def _r13_r14(self) -> None:
+        safe = self.profile.safe
+        for sc, out in zip(self.story.scenes, self.scenes):
+            people = out["people"]
+            if not people:
+                continue
+            times = sorted({out["at"]} | {b["t"] for p in people for b in p["beats"]}
+                           | {w["t1"] for p in people for w in p["walks"]})
+            said = set()
+            for t in times:
+                if t >= out["end"]:
+                    continue
+                up = [p for p in people if p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t)
+                      and not any(w["t0"] <= t < w["t1"] for w in p["walks"])
+                      and t < p.get("exit_t", math.inf)]
+                figs = {p["key"]: self.fig_at(p, t) for p in up}
+                for p in up:
+                    f = figs[p["key"]]
+                    over = max(0.0, -f["foot"][0]), max(0.0, f["foot"][1] - self.W)
+                    if (over[0] > 1 or over[1] > 1) and (p["key"], "edge") not in said:
+                        said.add((p["key"], "edge"))
+                        side = "left" if over[0] > over[1] else "right"
+                        fix = self._fitting(p, f, t)
+                        walked = [w for w in p["walks"] if w["kind"] == "walk" and w["t1"] <= t + 1e-6]
+                        if walked:
+                            w = walked[-1]
+                            to = fix.replace('"at"', '"walk"')
+                            self.err(f'{w["place"]} "walk": {json.dumps(w["target"])} takes {p["key"]} '
+                                     f"{max(over):.0f} px past the {side} edge of the canvas: walk to {to} instead.")
+                        else:
+                            slot = p["slot"] if isinstance(p["slot"], str) else f"{p['slot']:g}"
+                            self.err(f"scene {out['id']}: {p['key']} at {slot} reaches {max(over):.0f} px past the "
+                                     f"{side} edge of the canvas while standing: use {fix}.")
+                    if f["head"] < safe.y and self.profile.ui and (p["key"], "head") not in said:
+                        said.add((p["key"], "head"))
+                        self.warn(f"scene {out['id']}: {p['key']}'s head sits under the platform's UI above the safe "
+                                  f"area ({safe.y - f['head']:.0f} px): give it a smaller \"size\".")
+                floor_items = []
+                for it in out["items"]:
+                    if it["level"] in ("floor", "waist") and it["t"] <= t and (it["leave"] is None or it["leave"] > t) \
+                            and not it["moves"] and it["pile"] in (None, "stack", "row", "scatter"):
+                        x, y = self.pos_at(it, t)
+                        floor_items.append((it["prop"], (x - 0.4 * it["w"], x + 0.4 * it["w"]), (y - it["h"], y)))
+                spots = [(p["key"], figs[p["key"]]["foot"], p, figs[p["key"]]) for p in up] + \
+                    [(k, s, None, ys) for k, s, ys in floor_items]
+                for i in range(len(spots)):
+                    for j in range(i + 1, len(spots)):
+                        (ka, sa, pa, ga), (kb, sb, pb, gb) = spots[i], spots[j]
+                        if pa is None and pb is None:
+                            continue
+                        share = _overlap(sa, ga, sb, gb)
+                        if share > 0.15 and (ka, kb) not in said:
+                            said.add((ka, kb))
+                            mk, ms, mp = (kb, sb, pb) if pb is not None else (ka, sa, pa)
+                            free = [n for n in self._free_slots([s for k, s, _, _ in spots if k != mk], ms[1] - ms[0])
+                                    if n != mp["slot"]]
+                            self.err(f"scene {out['id']} at {_s(t)} s: {ka} ({self._where(pa['slot'] if pa else None, sa)}"
+                                     f", {sa[0] / self.W:.2f}-{sa[1] / self.W:.2f} of the width) and {kb} "
+                                     f"({self._where(pb['slot'] if pb else None, sb)}, {sb[0] / self.W:.2f}-"
+                                     f"{sb[1] / self.W:.2f}) overlap by {share * 100:.0f} %: move {mk} to a free slot: "
+                                     f"{', '.join(free) or 'none (use a smaller size or fewer people)'}.")
+
+    def _things_edges(self) -> None:
+        """Every thing stays on the canvas: where it appears and where each move lands."""
+        for out in self.scenes:
+            worst: dict[str, tuple] = {}
+            for it in out["items"]:
+                spots = [(it.get("place"), it["x"], it["y"], it)] + \
+                    [(m.get("place"), m["to"][0], m["to"][1], None) for m in it["moves"]]
+                for place, x, y, made in spots:
+                    over = {"left": -(x - it["w"] / 2), "right": x + it["w"] / 2 - self.W, "top": -(y - it["h"]),
+                            "bottom": y - self.H}
+                    side = max(over, key=over.get)
+                    if place and over[side] > 2 and over[side] > worst.get(place, (0,))[0]:
+                        worst[place] = (over[side], side, it, made is None)
+            for place, (px, side, it, moved) in worst.items():
+                th = [x for x in out["items"] if x.get("place") == place]
+                prop, n, pile = it["prop"], len(th), it["pile"]
+                if moved:
+                    fix = 'send it "to" a slot nearer the middle'
+                elif pile == "stack" and n > 1:
+                    fits = max(1, int(max(0.0, th[0]["y"]) / (0.92 * it["h"])))
+                    fix = f'use at most {fits} copies or a smaller "w" in props.{prop}'
+                elif pile in ("row", "grid", "scatter") and n > 1:
+                    fits = max(1, int(self.W / (1.05 * it["w"])))
+                    fix = (f'use fewer copies ({fits} fit across{" in a row" if pile == "row" else ""}), a smaller '
+                           f'"w" in props.{prop}, or put it at middle')
+                else:
+                    lo = it["w"] / 2 / self.W
+                    x = min(max(it["x"] / self.W, lo), 1 - lo)
+                    names = [k for k, v in self.stage["slots"].items() if lo <= v <= 1 - lo]
+                    near = min(names, key=lambda k: abs(self.stage["slots"][k] - x)) if names else None
+                    fix = (f'put it at {near} or "at": {math.floor(x * 100) / 100:g}' if near else
+                           f'give props.{prop} a smaller "w"')
+                what = f"{n} copies of {prop} reach" if n > 1 and not moved else f"{prop} reaches"
+                self.err(f"{place}: {what} {px:.0f} px past the {side} edge of the canvas: {fix}.")
+
+    def _where(self, slot, span=None) -> str:
+        if isinstance(slot, str):
+            return slot
+        if isinstance(slot, (int, float)):
+            return f"at {slot:g}"
+        return self.slot_name((span[0] + span[1]) / 2) if span else "?"
+
+    def _free_slots(self, taken: list[tuple[float, float]], width: float) -> list[str]:
+        out = []
+        for name, v in self.stage["slots"].items():
+            x = v * self.W
+            a, b = x - width / 2, x + width / 2
+            if a >= 0 and b <= self.W and all(min(b, s[1]) - max(a, s[0]) <= 0.15 * width for s in taken):
+                out.append(name)
+        return out
+
+    def _fitting(self, p: dict, f: dict, t: float) -> str:
+        half = (f["foot"][1] - f["foot"][0]) / 2
+        shift = f["x"] - (f["foot"][0] + half)
+        lo, hi = (half + shift) / self.W, (self.W - half + shift) / self.W
+        names = [n for n, v in self.stage["slots"].items() if lo <= v <= hi]
+        x = min(max(f["x"] / self.W, lo), hi)
+        near = min(names, key=lambda n: abs(self.stage["slots"][n] - x)) if names else None
+        return (f'{near} or "at": {math.floor(x * 100) / 100:g}' if near else
+                f'"at": {math.floor(x * 100) / 100:g} or a smaller "size"')
+
+    def _r17(self) -> None:
+        from . import library
+        try:
+            comps = library.components(self.root)
+        except Exception:  # noqa: BLE001 - no library: only presets count
+            comps = {}
+        for out in self.scenes:
+            names = ([(out["component"], f"scene {out['id']}")] if out["component"] else []) + \
+                [(e["component"], f"scene {out['id']} extra") for e in out["extra"]]
+            for nm, place in names:
+                if nm not in comps:
+                    self.err(f'{place}: component "{nm}" is in neither library/components nor the presets. Write '
+                             f"library/components/{nm}.tsx first, or drop the entry.")
+
+    def _w1(self) -> None:
+        quiet = float(self.limits["quiet_max_s"])
+        ev = list(self.pose_events) + [out["at"] for out in self.scenes]
+        for out in self.scenes:
+            own = []
+            if out["component"]:
+                own += [out["at"] + k * 0.5 for k in range(int((out["end"] - out["at"]) / 0.5) + 1)]
+            own += [c["t"] for c in out["shots"]] + [w["t"] for w in out["words"]] + [m["t"] for m in out["marks"]]
+            own += [n["t"] for p in out["people"] for n in p["nods"] if not n["auto"]]
+            for it in out["items"]:
+                own += [it["t"]] + [m["t0"] for m in it["moves"]] + ([it["leave"]] if it["leave"] else [])
+            for m in out["marks"]:
+                if m["every"] and m["until"]:
+                    k = m["t"] + m["every"]
+                    while k < m["until"]:
+                        own.append(k)
+                        k += m["every"]
+            # what lands after the scene's cut is never seen
+            ev += [e for e in own if e is not None and out["at"] <= e < out["end"]]
+        voice_end = max(ln.t1 for ln in self.lines)
+        ev = sorted(e for e in ev if e is not None and e < voice_end)
+        for a, b in zip(ev, ev[1:] + [voice_end]):
+            if b - a > quiet + 1e-6:
+                out = next((o for o in self.scenes if o["at"] <= a < o["end"]), self.scenes[-1])
+                self.warn(f'nothing new lands from {_s(a)} to {_s(b)} s (scene {out["id"]}): add a mark, a nod or a '
+                          f'word on "{self.word_near((a + b) / 2)}".')
+
+    # ---------------------------------------------------------- R7, W2: what is drawn
+    def _to_draw(self) -> None:
+        rep = self.rep
+        used_poses: dict[str, list[str]] = {}
+        for out in self.scenes:
+            for p in out["people"]:
+                for b in p["beats"]:
+                    used_poses.setdefault(p["cast"], []).append(b["pose"])
+                if p["walks"]:
+                    used_poses.setdefault(p["cast"], []).extend(self.walk_drawings(p["cast"]))
+        look, _ = _look_of(self.root)
+        catalogue = _catalogue()
+        missing: list[str] = []
+        for cid, person in self.story.cast.items():
+            want = list(dict.fromkeys(person.poses))
+            absent = [p for p in want if not self.has(f"{cid}_{p}")]
+            if not absent:
+                continue
+            missing += [f"{cid}_{p}" for p in absent]
+            who = person.who.rstrip(".")
+            known = [p for p in absent if p in catalogue["pose"]]
+            other = [p for p in absent if p not in catalogue["pose"]]
+            if known:
+                rep.todraw.append(f'take(p, {json.dumps(["pose:" + p for p in known])}, cast="{cid}", '
+                                  f"who={json.dumps(who, ensure_ascii=False)})")
+            if other:
+                sheet = f"{cid}_sheet"
+                rows = []
+                for p in other:
+                    entry = {"id": p, "view": "front", "pose": p.replace("_", " ")}
+                    if look:
+                        from . import stock
+                        pics = stock.pictures_for("pose", entry, look, True, {"id": cid, "who": who})
+                    else:
+                        pics = [{"id": f"{cid}_{p}", "prompt": f"{who}, {p.replace('_', ' ')}, the whole figure "
+                                 "from head to feet, alone", "style_ref_asset": sheet, "cutout": True}]
+                    rows += pics
+                rep.todraw.append(f"draw_many(p, {json.dumps(rows, ensure_ascii=False)})")
+                if not self.has(sheet) and not known:
+                    rep.todraw.append(f'    {sheet} comes first: take(p, ["pose:neutral"], cast="{cid}", '
+                                      f"who={json.dumps(who, ensure_ascii=False)}) draws it, or draw it yourself")
+        take_sets, draw_sets = [], []
+        for sid, s in self._sets.items():
+            for aid in [s["plate"], *s["front"]]:
+                if self.has(aid):
+                    continue
+                missing.append(aid)
+                base = aid.rsplit("_", 1)[0] if "_" in aid else aid
+                if base in catalogue["set"] and f"set:{base}" not in take_sets:
+                    take_sets.append(f"set:{base}")
+                elif base not in catalogue["set"]:
+                    draw_sets.append({"id": aid, "prompt": f"{sid.replace('_', ' ')}, an empty place seen straight "
+                                      "on, the lower third clear floor" + (f". {look['set']}" if look else "")})
+        if take_sets:
+            rep.todraw.append(f"take(p, {json.dumps(take_sets)})")
+        if draw_sets:
+            rep.todraw.append(f"draw_many(p, {json.dumps(draw_sets, ensure_ascii=False)})")
+        take_props, draw_props = [], []
+        for pid, prop in self.story.props.items():
+            aid = prop.asset or pid
+            if self.has(aid):
+                continue
+            missing.append(aid)
+            if aid in catalogue["prop"]:
+                take_props.append(f"prop:{aid}")
+            else:
+                desc = re.sub(r"^prop_", "", aid).replace("_", " ")
+                draw_props.append({"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone"
+                                   + (f". {look['prop']}" if look else ""), "cutout": True})
+        if take_props:
+            rep.todraw.append(f"take(p, {json.dumps(take_props)})")
+        if draw_props:
+            rep.todraw.append(f"draw_many(p, {json.dumps(draw_props, ensure_ascii=False)})")
+        sounds = [(s["sound"], False) for out in self.scenes for s in out["sounds"]]
+        if self.story.music:
+            sounds.append((self.story.music.sound, True))
+        from .sound import KINDS as SOUND_KINDS
+        for sid, bed in dict.fromkeys(sounds):
+            entry = self.assets.get(sid)
+            if isinstance(entry, dict):
+                if entry.get("kind") != "audio":
+                    self.err(f'sound "{sid}" is a {entry.get("kind")} asset, not a sound: name an audio asset.')
+                continue
+            if sid in missing:
+                continue
+            missing.append(sid)
+            kind = re.sub(r"^(sfx|bed|snd|sound)_", "", sid)
+            kind = kind if kind in SOUND_KINDS else ("room" if bed else "pop")
+            secs = 30 if SOUND_KINDS[kind].bed else 0.8
+            rep.todraw.append(f'sound(p, "{sid}", "{kind}", {secs:g})')
+        for out in self.scenes:
+            for it in out["items"]:
+                self.used_assets.add(it["asset"])
+        rep.missing = missing
+        self.used_poses = used_poses
+        unused = []
+        for cid, person in self.story.cast.items():
+            seen = set(used_poses.get(cid, []))
+            unused += [f"{cid}_{p}" for p in person.poses if p not in seen and self.has(f"{cid}_{p}")]
+        unused += [prop.asset or pid for pid, prop in self.story.props.items()
+                   if (prop.asset or pid) not in self.used_assets and self.has(prop.asset or pid)]
+        if unused:
+            self.warn(f"drawn but never on screen: {', '.join(unused)}.")
+
+    def walk_drawings(self, cid: str) -> list[str]:
+        person = self.story.cast[cid]
+        if person.walk:
+            return list(person.walk)
+        return ["walk", "walk_pass"] if {"walk", "walk_pass"} <= set(person.poses) else []
+
+    # ---------------------------------------------------------- compile
+    def _compile(self) -> None:
+        pics: dict[str, str] = {}
+
+        def pic(aid: str | None) -> str | None:
+            if aid and self.has(aid):
+                pics[f"{aid}_asset"] = aid
+            return aid
+
+        st = self.stage
+        T = self.tstr
+        scenes = []
+        for out in self.scenes:
+            people = []
+            for p in out["people"]:
+                person = self.story.cast[p["cast"]]
+                poses = {}
+                for pose in dict.fromkeys([b["pose"] for b in p["beats"]] + self.walk_drawings(p["cast"])):
+                    aid = f"{p['cast']}_{pose}"
+                    info = self.picture(aid)
+                    twins = {k: pic(f"{aid}_{k}") for k in ("shut", "half", "blink", "blink_open")
+                             if self.has(f"{aid}_{k}")}
+                    poses[pose] = {"pic": pic(aid), **twins, "feet": _r(info["feet"], 3) if info else 0.5,
+                                   "drawn": self.has(aid)}
+                walks = [{"kind": w["kind"], "at": T(w["t0"]), "end_at": T(w["t1"]), "x0": _r(w["x0"]),
+                          "x1": _r(w["x1"])} for w in p["walks"]]
+                if "exit_t" in p:
+                    d = self.walk_s(self.x_at(p, p["exit_t"]), p["exit_to"], self.fig_h * person.size * p["size"])
+                    walks.append({"kind": "exit", "at": T(p["exit_t"]), "end_at": T(p["exit_t"] + d),
+                                  "x0": _r(self.x_at(p, p["exit_t"])), "x1": _r(p["exit_to"])})
+                people.append({
+                    "key": p["key"], "cast": p["cast"], "name": person.name or "", "role": person.role,
+                    "x": _r(p["x"]), "y": _r(self.floor), "h": _r(self.fig_h * person.size * p["size"]),
+                    "facing": person.facing, "idle": p["idle"], "poses": poses,
+                    "walk": self.walk_drawings(p["cast"]),
+                    "beats": [{"at": T(b["t"]), "pose": b["pose"], "flip": bool(b["flip"]),
+                               "dir": (1 if (person.facing == "right") != bool(b["flip"]) else -1)}
+                              for b in p["beats"]],
+                    "nods": [{"at": T(n["t"])} for n in p["nods"]], "walks": walks,
+                    "on_at": T(p["on"]), "enter": p["enter"] or "none",
+                    "off_at": T(p["off"]) if p["off"] is not None else None, "exit": p["exit"] or "none",
+                })
+            items = [{"id": it["id"], "prop": it["prop"], "pic": pic(it["asset"]), "drawn": self.has(it["asset"]),
+                      "w": _r(it["w"]), "h": _r(it["h"]), "x": _r(it["x"]), "y": _r(it["y"]), "at": T(it["t"]),
+                      "by": it["by"], "front": it["level"] in ("waist", "head", "hand"), "pile": it["pile"],
+                      "moves": [{"do": m["do"], "at": T(m["t0"]), "end_at": T(m["t1"]),
+                                 "from": [_r(v) for v in m["from"]], "to": [_r(v) for v in m["to"]]}
+                                for m in it["moves"]],
+                      "leave_at": T(it["leave"]) if it["leave"] is not None else None,
+                      "leave_by": it["leave_by"] or "none"} for it in out["items"]]
+            words = []
+            for w in out["words"]:
+                if "x" not in w:
+                    continue
+                row = {"kind": w["kind"], "text": w["text"], "sub": w["sub"], "at": T(w["t"]),
+                       "until_at": T(w["until"]), "x": _r(w["x"]), "y": _r(w["y"]), "w": w["w"], "h": w["h"],
+                       "size": w["size"], "font": w["font"], "style": w["style"], "row": w.get("row"),
+                       "id": w["id"], "of": w["of"], "side": w["side"]}
+                if w["kind"] == "strike" and w.get("card"):
+                    c = w["card"]
+                    row.update(x=_r(c["x"]), y=_r(c["y"]), w=c["w"], h=c["h"])
+                words.append(row)
+            sset = out["set"]
+            scene = {
+                "id": out["id"], "at": T(out["at"]), "end_at": T(out["end"]),
+                "component": out["component"],
+                "set": None if sset is None else {
+                    "plate": pic(sset["plate"]), "plate_drawn": self.has(sset["plate"]),
+                    "front": [pic(a) for a in sset["front"]], "flip": sset["flip"],
+                    "furniture": [{k: f[k] for k in ("kind", "x0", "x1", "y", "rows", "rows_y")}
+                                  for f in sset["furniture"]]},
+                "people": people, "items": items,
+                "shots": [{"at": T(c["t"]), "x": _r(c["x"]), "y": _r(c["y"]), "z": round(c["z"], 3)}
+                          for c in out["shots"]],
+                "words": words,
+                "marks": [{"mark": m["mark"], "at": T(m["t"]), "until_at": T(m["until"]) if m["until"] else None,
+                           "every_s": m["every"], "x": _r(m["x"]), "y": _r(m["y"]), "r": _r(m["r"]),
+                           "area": m["area"]} for m in out["marks"]],
+            }
+            scenes.append(scene)
+        look = {"paper": st["paper"], "line": st["line"], "boil": st["boil"], "accents": st["accents"],
+                "words": {k: st["words"][k] for k in ("font", "frame", "tilt")},
+                "tag": st["tag"], "stamp": st["stamp"], "mouths": st["mouths"],
+                "floor": _r(self.floor), "figure": _r(self.fig_h)}
+        self.rep.compiled = {"v": 1, "canvas": [self.W, self.H], "look": look, "scenes": scenes,
+                             "undrawn": list(self.rep.missing), "voice": voice_stamp(self.lines)}
+        self.rep.tracks = self._tracks(pics, scenes)
+        beats = sum(len(p["beats"]) for s in scenes for p in s["people"])
+        self.rep.summary = (f"{len(scenes)} scenes, {beats} beats, 0.0-{self.film_end:.1f} s")
+
+    def _tracks(self, pics: dict, scenes: list[dict]) -> list[dict]:
+        film = {"id": FILM_CLIP, "type": "component", "name": COMPONENT, "start": 0, "end": "end", "box": "full",
+                "props": {"pics": dict(sorted(pics.items())), "story": self.rep.compiled}}
+        tracks = [{"id": PREFIX, "kind": "visual", "clips": [film]}]
+        extra = []
+        for out, sc in zip(self.scenes, scenes):
+            rows = ([{"component": out["component"], "t0": out["at"], "t1": out["end"], "props": out["props"]}]
+                    if out["component"] else []) + out["extra"]
+            for e in rows:
+                props = copy.deepcopy(e["props"])
+                cuts = sorted(out["shots"], key=lambda c: c["t"])
+                was = [c for c in cuts if c["t"] <= e["t0"]][-1:]
+                props["story_shot"] = [{"at": self.tstr(max(c["t"], e["t0"])), "x": _r(c["x"]), "y": _r(c["y"]),
+                                        "z": round(c["z"], 3)} for c in was + [c for c in cuts if c["t"] > e["t0"]]]
+                props["story_places"] = self._places(out, e["t0"])
+                extra.append({"id": f"story_x{len(extra) + 1}", "type": "component", "name": e["component"],
+                              "start": self.tstr(e["t0"]), "end": self.tstr(e["t1"]), "box": "full", "props": props})
+        if extra:
+            tracks.append({"id": f"{PREFIX}_extra", "kind": "visual", "clips": extra})
+        st = self.stage
+        if self.story.title:
+            until = self.title_t
+            if until is not None and until > 0:
+                z0, z1 = st["words"]["zone"]
+                safe = self.profile.safe
+                tracks.append({"id": f"{PREFIX}_title", "kind": "visual", "clips": [{
+                    "id": "story_title_1", "type": "text", "text": self.story.title.text, "start": 0,
+                    "end": self.tstr(until), "box": {"x": safe.x, "y": round(max(safe.y, z0 * self.H)), "w": safe.w,
+                                                      "h": round((z1 - z0) * self.H * 1.15)},
+                    "style": {"font": st["words"]["font"], "size": "fit",
+                              "max_size": round(float(st["title"]["size"]) * self.u),
+                              "align": "center", "valign": "middle", "color": "ink", "accent": st["accents"][0],
+                              "bg": {"color": st["paper"], "radius": round(24 * self.u), "pad": round(20 * self.u)}},
+                    "exit": {"preset": "fade", "dur": 0.3}}]})
+        sfx = []
+        for out in self.scenes:
+            for s in out["sounds"]:
+                if not self.has(s["sound"], "audio"):
+                    continue
+                sfx.append({"id": f"story_sfx_{len(sfx) + 1}", "type": "audio", "asset": s["sound"],
+                            "start": self.tstr(s["t"]), "dur": self._sound_s(s["sound"]), "volume": s["volume"]})
+        if sfx:
+            tracks.append({"id": f"{PREFIX}_sfx", "kind": "audio", "clips": sfx})
+        m = self.story.music
+        if m and self.has(m.sound, "audio"):
+            tracks.append({"id": f"{PREFIX}_music", "kind": "audio", "clips": [{
+                "id": "story_music_1", "type": "audio", "asset": m.sound, "start": 0, "end": "end",
+                "volume": m.volume, "loop": True, "duck": {"under": "voice", "to": 0.5}}]})
+        own = [t for t in self.doc.get("tracks") or [] if isinstance(t, dict)
+               and not is_story_track(t.get("id"))]
+        if not any(t.get("kind") == "captions" for t in own):
+            tracks.append({"id": f"{PREFIX}_captions", "kind": "captions", "source": "voice"})
+        return tracks
+
+    def _sound_s(self, aid: str) -> float:
+        entry = self.assets.get(aid) or {}
+        m = re.search(r", (\d+(?:\.\d+)?) s\b", str(entry.get("note") or ""))
+        if m:
+            return float(m.group(1))
+        from .resolve import media_duration
+        d = media_duration(self.root / str(entry.get("path") or ""))
+        return round(d, 3) if d else 1.0
+
+    def _places(self, out: dict, t: float) -> dict:
+        slots = {k: _r(v * self.W) for k, v in self.stage["slots"].items()}
+        levels = {"floor": _r(self.floor), **{k: _r(self.floor - float(self.stage["levels"][k]) * self.H)
+                                              for k in ("waist", "head", "wall", "table")}}
+        props = {}
+        for it in out["items"]:
+            if it["t"] <= t + 1e-6 or not props.get(it["prop"]):
+                x, y = self.pos_at(it, t)
+                props.setdefault(it["prop"], []).append({"id": it["id"], "x": _r(x), "y": _r(y), "w": _r(it["w"]),
+                                                         "h": _r(it["h"])})
+        return {"slots": slots, "levels": levels, "props": props}
+
+    # ---------------------------------------------------------- the plan table
+    def _plan(self) -> None:
+        if not getattr(self, "scenes", None):
+            return
+        limit = float(self.limits["hold_max_s"])
+        cast_order = list(dict.fromkeys(p["key"] for out in self.scenes for p in out["people"]))[:4]
+        head = ["line", "time", "scene", "shot", *cast_order, "also"]
+        rows = [head]
+        holds = {(h["who"], round(h["t0"], 3)): h for h in getattr(self, "holds", [])}
+        for ln in self.lines:
+            here = [o for o in self.scenes if o["at"] < ln.t1 and o["end"] > ln.t0 - 1e-6]
+            shots = [c["kind"] for o in here for c in o["shots"] if ln.t0 - 0.15 <= c["t"] < ln.t1]
+            cells = []
+            for key in cast_order:
+                bits = []
+                for o in here:
+                    for p in o["people"]:
+                        if p["key"] != key:
+                            continue
+                        for b in self._changes(p):
+                            if ln.t0 - 0.15 <= b["t"] < ln.t1:
+                                h = holds.get((key, round(b["t"], 3)))
+                                flag = f" ({h['s']:.1f}{' HOLD' if h['s'] > limit else ''})" if h else ""
+                                bits.append(f"{b['pose']}{'~' if b['flip'] else ''} {b['t']:.1f}{flag}")
+                cells.append(" ".join(bits) or "-")
+            also = []
+            for o in here:
+                also += [f"{it['prop']} {it['by'] if it['by'] != 'none' else 'in hand'}" for it in o["items"]
+                         if ln.t0 <= it["t"] < ln.t1][:3]
+                also += [f'{w["kind"]} "{" / ".join(w["text"].splitlines())[:12]}"' if w["text"]
+                         else f'{w["kind"]} {w.get("of") or ""}'.rstrip() for w in o["words"] if ln.t0 <= w["t"] < ln.t1][:3]
+                also += [m["mark"] for m in o["marks"] if ln.t0 <= m["t"] < ln.t1][:3]
+            rows.append([str(ln.i), f"{ln.t0:.1f}-{ln.t1:.1f}", ",".join(o["id"] for o in here),
+                         ", ".join(dict.fromkeys(shots)) or "-", *cells, ", ".join(also) or "-"])
+        widths = [max(len(r[c]) for r in rows) for c in range(len(head))]
+        self.rep.plan = ["  ".join(cell.ljust(widths[c]) for c, cell in enumerate(r)).rstrip() for r in rows]
+
+
+_BANDS: dict = {}
+BANDS = 24
+
+
+def image_bands(path: Path) -> list | None:
+    """A see-through picture's opaque columns in BANDS horizontal bands, top first, as (left, right) shares of its
+    width (None for an empty band); None for a picture without alpha."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _BANDS:
+        _BANDS[key] = None
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                if "A" in im.getbands() or "transparency" in im.info:
+                    alpha = im.convert("RGBA").getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+                    w, h = alpha.size
+                    out = []
+                    for i in range(BANDS):
+                        y0 = h * i // BANDS
+                        box = alpha.crop((0, y0, w, max(y0 + 1, h * (i + 1) // BANDS))).getbbox()
+                        out.append((box[0] / w, box[2] / w) if box else None)
+                    _BANDS[key] = out
+        except (OSError, ValueError):
+            pass
+    return _BANDS[key]
+
+
+def _extent(rows: list, y0: float, y1: float) -> tuple[float, float] | None:
+    xs = [(a, b) for r0, r1, a, b in rows if r1 > y0 and r0 < y1]
+    return (min(a for a, _ in xs), max(b for _, b in xs)) if xs else None
+
+
+def _overlap(sa: tuple, ga, sb: tuple, gb) -> float:
+    """How much of the narrower footprint two things cover at the same height: a person is a figure (its drawn rows),
+    a thing a (top, bottom) span; a thing on the floor under a raised arm does not count."""
+    narrow = min(sa[1] - sa[0], sb[1] - sb[0])
+    if narrow <= 0:
+        return 0.0
+    if isinstance(ga, tuple):
+        (sa, ga), (sb, gb) = (sb, gb), (sa, ga)
+    if isinstance(gb, tuple):
+        e = _extent(ga["rows"], *gb)
+        return max(0.0, min(e[1], sb[1]) - max(e[0], sb[0])) / narrow if e else 0.0
+    best = 0.0
+    for r0, r1, a, b in ga["rows"]:
+        e = _extent(gb["rows"], r0, r1)
+        if e:
+            best = max(best, min(b, e[1]) - max(a, e[0]))
+    return best / narrow
+
+
+# ------------------------------------------------------------------ text widths, looks
+def text_width(text: str, size: float) -> float:
+    def one(line: str) -> float:
+        w = 0.0
+        for ch in line:
+            if ch == " ":
+                w += 0.3
+            elif ch.isdigit():
+                w += 0.6
+            elif _NO_SPACE.search(ch) or "　" <= ch <= "〿" or "＀" <= ch <= "￯" or \
+                    "가" <= ch <= "힯":
+                w += 1.0
+            else:
+                w += 0.56
+        return w * size
+    return max((one(x) for x in str(text).split("\n")), default=0.0)
+
+
+def _deep(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        out[k] = _deep(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
+    return out
+
+
+def _look_of(root: Path) -> tuple[dict | None, str]:
+    try:
+        from . import stock
+        return stock.read_look(stock.stock_of(root))
+    except Exception as exc:  # noqa: BLE001 - outside a workspace there is no look
+        return None, str(exc)
+
+
+def _stock_look(root: Path) -> dict:
+    look, _ = _look_of(root)
+    if look is None:
+        try:
+            from . import stock
+            path = stock.stock_of(root) / stock.LOOK_FILE
+            look = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+        except Exception:  # noqa: BLE001
+            look = {}
+    return look if isinstance(look, dict) else {}
+
+
+def _stage(root: Path, over: dict) -> dict:
+    look = _stock_look(root)
+    st = _deep(STAGE, look.get("stage") if isinstance(look.get("stage"), dict) else {})
+    if not (isinstance(look.get("stage"), dict) and "mouths" in look["stage"]) and look.get("mouth") in ("shut",
+                                                                                                         "voice"):
+        st["mouths"] = look["mouth"]
+    elif not (isinstance(look.get("stage"), dict) and "mouths" in look["stage"]) and look.get("mouth"):
+        st["mouths"] = "voice"
+    return _deep(st, over or {})
+
+
+def _catalogue() -> dict:
+    from . import stock
+    return stock.catalogue()
+
+
+# ------------------------------------------------------------------ the file and the project
+def story_path(root: Path) -> Path:
+    return Path(root) / STORY_FILE
+
+
+def read(root: Path) -> tuple[dict | None, str]:
+    path = story_path(root)
+    if not path.is_file():
+        return None, f"no {STORY_FILE} yet: write one with story(p, \"write\", story={{...}})"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return None, f"{STORY_FILE} is not valid JSON ({exc}): write it again"
+    if not isinstance(data, dict):
+        return None, f"{STORY_FILE} must hold one JSON object"
+    return data, ""
+
+
+def save(root: Path, data: dict) -> None:
+    D.write_json(story_path(root), data)
+
+
+def build(root: Path, data: dict) -> Report:
+    return Build(Path(root), data).run()
+
+
+STORY_TRACKS = frozenset({PREFIX, *(f"{PREFIX}_{k}" for k in ("extra", "title", "sfx", "music", "captions"))})
+
+
+def is_story_track(tid) -> bool:
+    return isinstance(tid, str) and tid in STORY_TRACKS
+
+
+def apply_tracks(root: Path, tracks: list[dict]) -> tuple[bool, str]:
+    """Replace the story tracks of project.json with `tracks` in one undoable batch."""
+    from . import ops
+    raw = D.read_raw(root)
+    old = [t.get("id") for t in raw.get("tracks") or [] if isinstance(t, dict) and is_story_track(t.get("id"))]
+    own = [t for t in raw.get("tracks") or [] if not (isinstance(t, dict) and is_story_track(t.get("id")))]
+    # the picture goes under the project's own captions, which paint later
+    cap = next((i for i, t in enumerate(own) if isinstance(t, dict) and t.get("kind") == "captions"), None)
+    adds = []
+    for t in tracks:
+        if cap is not None and t.get("kind") == "visual":
+            adds.append({"op": "add_track", "track": t, "index": cap})
+            cap += 1
+        else:
+            adds.append({"op": "add_track", "track": t})
+    batch = [{"op": "remove_track", "id": tid} for tid in old] + adds
+    ok, issues, summary = ops.apply(root, batch)
+    if ok:
+        return True, ""
+    return False, "; ".join(str(i) for i in issues[:6]) + (f" ({summary})" if summary else "")
+
+
+def compiled_of(root: Path) -> dict | None:
+    """The story props the timeline plays, or None."""
+    try:
+        raw = D.read_raw(root)
+    except Exception:  # noqa: BLE001
+        return None
+    for t in raw.get("tracks") or []:
+        if isinstance(t, dict) and t.get("id") == PREFIX:
+            for c in t.get("clips") or []:
+                if isinstance(c, dict) and c.get("id") == FILM_CLIP:
+                    story = (c.get("props") or {}).get("story")
+                    return story if isinstance(story, dict) else None
+    return None
+
+
+def compile_project(root: Path, data: dict | None = None) -> tuple[Report, str]:
+    """Validate story.json and, without errors, write its tracks. (report, what happened to the timeline)."""
+    root = Path(root)
+    if data is None:
+        data, why = read(root)
+        if data is None:
+            rep = Report(errors=[why])
+            return rep, "nothing compiled"
+    rep = build(root, data)
+    if rep.errors or rep.compiled is None:
+        last = "the timeline still plays the last good compile" if compiled_of(root) else "nothing is compiled yet"
+        return rep, f"not compiled ({len(rep.errors)} error(s)): {last}"
+    ok, why = apply_tracks(root, rep.tracks)
+    if not ok:
+        rep.errors.append(f"the timeline could not take the compile: {why}")
+        return rep, "not compiled: the timeline refused it"
+    return rep, f"compiled: {rep.summary}"
+
+
+def stale_lines(root: Path) -> list[int]:
+    """Lines whose words changed since the timeline was compiled (R18)."""
+    comp = compiled_of(root)
+    if not comp or not isinstance(comp.get("voice"), list):
+        return []
+    lines, _ = voice_lines(root, D.read_raw(root))
+    now = voice_stamp(lines)
+    was = comp["voice"]
+    return [i + 1 for i in range(max(len(now), len(was))) if i >= len(now) or i >= len(was) or now[i] != was[i]]
+
+
+def plays(root: Path, rep: Report) -> bool:
+    """Whether the project's story tracks are the ones this build compiles."""
+    raw = D.read_raw(root)
+    have = {t.get("id"): t for t in raw.get("tracks") or [] if isinstance(t, dict) and is_story_track(t.get("id"))}
+    want = {t["id"]: t for t in json.loads(json.dumps(rep.tracks))}
+    return have == want
+
+
+def check_issues(root: Path) -> list[Issue]:
+    """What check and render say about a story project: R18, the story's errors and R7."""
+    root = Path(root)
+    if not story_path(root).is_file():
+        return []
+    out = []
+    stale = stale_lines(root)
+    if stale:
+        which = f"line {stale[0]}" if len(stale) == 1 else f"lines {', '.join(map(str, stale[:6]))}"
+        out.append(Issue("error", STORY_FILE, f"story.json was compiled from an older voice ({which} changed): run "
+                                              'story(p, "write") again.'))
+    data, why = read(root)
+    if data is None:
+        return out + [Issue("error", STORY_FILE, why)]
+    rep = build(root, data)
+    if not stale and not rep.errors and rep.compiled is not None and not plays(root, rep):
+        out.append(Issue("error", STORY_FILE, "the timeline does not play story.json as it is now (an undo or redo, a "
+                                              "hand edit, or pictures drawn since the last write): run "
+                                              'story(p, "write") again.'))
+    out += [Issue("error", STORY_FILE, e) for e in rep.errors[:MAX_ROWS]]
+    if rep.todraw:
+        out.append(Issue("error", STORY_FILE, rep.r7()))
+    out += [Issue("warning", STORY_FILE, w) for w in rep.warnings[:10]]
+    return out
+
+
+def preview_times(root: Path) -> list[float]:
+    """One still per scene (its start + 0.6 s) and per shot, in film seconds."""
+    comp = compiled_of(root)
+    data, _ = read(root)
+    if not comp or data is None:
+        return []
+    b = Build(Path(root), data)
+    rep = b.run()
+    if rep.errors or not getattr(b, "scenes", None):
+        return []
+    scenes = [round(min(out["at"] + 0.6, (out["at"] + out["end"]) / 2), 2) for out in b.scenes]
+    shots = [round(c["t"] + 0.3, 2) for out in b.scenes for c in out["shots"]
+             if not c.get("start") and c["t"] + 0.3 < out["end"]]
+    return preview_pick(scenes, shots)
+
+
+def preview_pick(scenes: list[float], shots: list[float], cap: int = 24) -> list[float]:
+    """Over the cap, every scene keeps its still and the shots share what is left, spread over the film."""
+    picked = list(dict.fromkeys(scenes))[:cap]
+    rest = [t for t in dict.fromkeys(shots) if t not in picked]
+    room = cap - len(picked)
+    if room > 0 and rest:
+        step = max(1, math.ceil(len(rest) / room))
+        picked += rest[::step][:room]
+    return sorted(picked)
+
+
+def touched_story_tracks(raw: dict, ops: list) -> str:
+    """The story track an edit batch would change, or ''."""
+    tracks = [t for t in raw.get("tracks") or [] if isinstance(t, dict)]
+    story_tracks = {t.get("id") for t in tracks if is_story_track(t.get("id"))}
+    if not story_tracks:
+        return ""
+    clip_track = {c.get("id"): t.get("id") for t in tracks for c in t.get("clips") or [] if isinstance(c, dict)}
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        name = op.get("op")
+        tid = None
+        if name in ("update_track", "remove_track"):
+            tid = op.get("id")
+        elif name == "add_track":
+            tid = (op.get("track") or {}).get("id") if isinstance(op.get("track"), dict) else None
+        elif name == "add_clip":
+            tid = op.get("track")
+        elif name in ("update_clip", "remove_clip", "move_clip", "split_clip", "set_keyframes", "trim_clip"):
+            tid = clip_track.get(op.get("id"))
+            if name == "move_clip" and is_story_track(op.get("track")):
+                tid = op.get("track")
+        elif name in ("ripple_delete", "insert_gap"):
+            chosen = op.get("tracks")
+            hit = story_tracks if chosen in (None, "all") else {t for t in chosen or [] if t in story_tracks}
+            tid = next(iter(sorted(hit)), None)
+        elif name == "set":
+            m = re.match(r"^tracks\.(\d+)", str(op.get("path") or ""))
+            if m and int(m.group(1)) < len(tracks):
+                tid = tracks[int(m.group(1))].get("id")
+            elif str(op.get("path") or "") == "tracks":
+                tid = sorted(story_tracks)[0]
+        if is_story_track(tid):
+            return str(tid)
+    return ""

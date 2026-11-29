@@ -143,6 +143,10 @@ its mouth moving with the voice, on a set drawn in the same style, with hard cut
 Every agent receives the same tools and the reelsmith skill ([skills/reelsmith/SKILL.md](skills/reelsmith/SKILL.md)).
 See [docs/agents.md](docs/agents.md).
 
+To serve only the tools for drawn story films ([docs/story.md](docs/story.md)), choose the `story` tool group:
+`reelsmith mcp --tools story`, the environment variable `REELSMITH_TOOLS=story`, or `"tools": "story"` in
+workspace.json, in that order of precedence. The default group is `all`.
+
 ## Workspaces and projects
 
 A workspace is a folder for one creator or channel. Its projects share settings, rules, keys, a component library

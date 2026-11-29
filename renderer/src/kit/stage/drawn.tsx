@@ -72,8 +72,9 @@ export const poseBox = (pose: Pose, h: number, scale = 1, who = "Performer") => 
 
 const byAt = <T extends { at: number }>(xs: T[]): T[] => [...xs].sort((a, b) => a.at - b.at);
 
-/** From frame `at` the performer holds `pose`; `dir` is the way the move goes (1 right, -1 left, 0 straight). */
-export type Beat = { at: number; pose: string; dir?: number; scale?: number };
+/** From frame `at` the performer holds `pose`; `dir` is the way the move goes (1 right, -1 left, 0 straight); `flip`
+ *  mirrors the drawing from this beat (on top of Performer's `flip`), so a mirror keeps the antic and settle. */
+export type Beat = { at: number; pose: string; dir?: number; scale?: number; flip?: boolean };
 
 /** How a snap from pose to pose is acted. Defaults are the values of a tested film. */
 export type ActOptions = {
@@ -87,7 +88,7 @@ export type ActOptions = {
 };
 
 /** The performer at one frame: which beat, its pose and scale, and the squash, stretch, rotation and dip to apply. */
-export type Act = { i: number; pose: string; scale: number; sx: number; sy: number; rot: number; dy: number };
+export type Act = { i: number; pose: string; scale: number; flip: boolean; sx: number; sy: number; rot: number; dy: number };
 
 /** Index of the beat in force at frame `f` (the first beat before it starts). Beats must be in time order. */
 export const beatAt = (beats: Beat[], f: number): number => {
@@ -117,7 +118,7 @@ export const actAt = (beatsIn: Beat[], f: number, o: ActOptions = {}): Act => {
   const br = Math.sin((2 * Math.PI * t) / breathPeriod);
   sy *= 1 + breath * br; sx *= 1 - (breath / 2) * br;
   rot += sway * Math.sin((2 * Math.PI * t) / swayPeriod);
-  return { i, pose: b.pose, scale: b.scale ?? 1, sx, sy, rot, dy };
+  return { i, pose: b.pose, scale: b.scale ?? 1, flip: !!b.flip, sx, sy, rot, dy };
 };
 
 /** Eyes shut at frame `f` on an automatic schedule: a blink of `len` frames every `every` [min, max] seconds, the
@@ -220,7 +221,7 @@ export function Performer({ poses, beats, x, y, h, flip = false, level: levelIn,
   return (
     <div style={{
       position: "absolute", left: x - fx + (n.dx ?? 0), top: y - sole + a.dy + (n.dy ?? 0), width: w, height: hh,
-      transform: `rotate(${a.rot + (n.rot ?? 0)}deg) scale(${flip ? -sx : sx}, ${sy})`, transformOrigin: `${fx}px ${sole}px`,
+      transform: `rotate(${a.rot + (n.rot ?? 0)}deg) scale(${flip !== a.flip ? -sx : sx}, ${sy})`, transformOrigin: `${fx}px ${sole}px`,
     }}>
       <Img src={assetSrc(pic)} style={{ width: w, height: hh, display: "block" }} />
     </div>

@@ -129,8 +129,26 @@ def _expose(fn) -> None:
     mcp.add_tool(call, name=fn.__name__, description=inspect.cleandoc(fn.__doc__ or fn.__name__))
 
 
-for _fn in tools.TOOLS.values():
-    _expose(_fn)
+EXPOSED: dict = {}
+
+
+def select(group: str) -> None:
+    """Serve exactly the tools of `group` ("all" or "story")."""
+    want = tools.tools_for(group)
+    for name in [n for n in EXPOSED if n not in want or EXPOSED[n] is not want[n]]:
+        mcp.remove_tool(name)
+        EXPOSED.pop(name)
+    for name, fn in want.items():
+        if name not in EXPOSED:
+            _expose(fn)
+            EXPOSED[name] = fn
+
+
+try:
+    select(tools.group_name())
+except ValueError as _exc:      # a wrong REELSMITH_TOOLS: serve everything and say so
+    print(f"reelsmith mcp: {_exc}; serving all tools", file=sys.stderr)
+    select("all")
 
 
 # ------------------------------------------------------------------ HTTP
@@ -233,6 +251,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--token-env", default=TOKEN_ENV,
                     help="the environment variable holding the bearer token; when it is set, every request needs it")
     ap.add_argument("--root", help="set REELSMITH_ROOT: the tools refuse projects and imports outside this folder")
+    ap.add_argument("--tools", help=f"the tool group to serve: {', '.join(tools.GROUPS)} (default: "
+                                    f"${tools.GROUP_ENV}, else all)")
     return ap
 
 
@@ -244,6 +264,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"reelsmith mcp: --root {root} is not a folder", file=sys.stderr)
             return 2
         os.environ["REELSMITH_ROOT"] = str(root)
+    if args.tools:
+        try:
+            select(tools.group_name(args.tools))
+        except ValueError as exc:
+            print(f"reelsmith mcp: --tools: {exc}", file=sys.stderr)
+            return 2
+        os.environ[tools.GROUP_ENV] = args.tools.strip().lower()
     if not args.http:
         if args.allow_remote or args.host != "127.0.0.1" or args.port != DEFAULT_PORT:
             print("reelsmith mcp: --host, --port and --allow-remote go with --http", file=sys.stderr)

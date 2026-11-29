@@ -202,8 +202,8 @@ def with_pictures(project: Path, text: str) -> tuple[str, list[Path]]:
     return f"{text}\n{line})", [root / f for f in shown]
 
 
-def reelsmith_tools(project: Path, scope: guard.Scope) -> list[Tool]:
-    return [reelsmith_tool(name, fn, project, scope) for name, fn in rtools.TOOLS.items()]
+def reelsmith_tools(project: Path, scope: guard.Scope, group: str = "all") -> list[Tool]:
+    return [reelsmith_tool(name, fn, project, scope) for name, fn in rtools.tools_for(group).items()]
 
 
 # ------------------------------------------------------------------ file tools
@@ -604,8 +604,11 @@ def web_search_tool(search: W.Search) -> Tool:
 
 # ------------------------------------------------------------------ the toolbox
 def toolbox(project: Path, ws, scope: guard.Scope, web: dict | None = None,
-            extra: list[Tool] | None = None) -> list[Tool]:
+            extra: list[Tool] | None = None, tools: str | None = None) -> list[Tool]:
     """Every tool of one run: the reelsmith tools, file tools, web_fetch and web_search, then `extra`.
+
+    tools: the reelsmith tool group ("all" or "story"); default REELSMITH_TOOLS, else the workspace's "tools", else
+    all.
 
     web (all optional): "fetch" False leaves web_fetch out; "search" picks the backend ("auto" default, "ddgs",
     "tavily", "none" or a callable search(query, n, recent) -> [{"title", "url", "snippet"}]); "proxy" the outbound
@@ -617,7 +620,8 @@ def toolbox(project: Path, ws, scope: guard.Scope, web: dict | None = None,
     if not web.get("locale"):
         web["locale"] = locale_for(project)
     notes: list[str] = []
-    tools = reelsmith_tools(project, scope) + file_tools(project, scope)
+    group = rtools.group_name(tools, ws)
+    tools = reelsmith_tools(project, scope, group) + file_tools(project, scope)
     if web.get("fetch", True):
         tools.append(web_fetch_tool(web))
     else:

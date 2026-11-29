@@ -211,8 +211,31 @@ def key_for(ws, name: str) -> str:
 
 
 # ------------------------------------------------------------------ prompts
+def story_group(ws) -> bool:
+    """Whether the session is served the story tool group, whose tools and manual differ."""
+    from .tools import group_name
+    try:
+        return group_name(None, ws) == "story"
+    except ValueError:
+        return False
+
+
+STORY_MANUAL = ROOT / "docs" / "story.md"
+
+
 def system_append(project: Path, ws) -> str:
     notes = ws.notes_path if ws is not None else None
+    if story_group(ws):
+        return "\n".join([
+            "You are making a drawn story film in this project with the reelsmith story tools: you write the film as "
+            'story.json with the story tool, which checks it and says what to write instead. Nobody is online: within '
+            "what the brief asks, every choice is yours; write your reasons in a note.",
+            f"Read the manual first: the manual tool ({STORY_MANUAL}, the steps in order), then the notes"
+            + (f" ({notes})" if notes else "") + " for what worked before.",
+            f"Project: {project}. Pass it as `project` to every reelsmith tool.",
+            "Look at what you make: every tool result shows its pictures; preview and read the stills before you "
+            "render, and look at the cuts render shows you.",
+        ])
     rows = [
         "You are making a film in this project with the reelsmith tools (describe shows its canvas and locale). "
         "Nobody is online: within what the brief asks, every choice is yours (the cut, the words, the pictures, the "
@@ -238,15 +261,22 @@ def api_system(project: Path, ws) -> str:
 
 def cli_role(project: Path, ws) -> str:
     """The codex and dsh engines' role: their own system prompt stays, so it opens the first message."""
+    media = ("Make media with the reelsmith tools (speak, take, draw_many, sound)" if story_group(ws) else
+             "Make media with the reelsmith tools (import_asset downloads and copies files, capture screenshots pages)")
     return "\n".join([
         system_append(project, ws),
         "Nobody will answer questions, and your final answer ends the session: keep working until out/film.mp4 is "
-        "rendered and passes, then answer with a short summary. Make media with the reelsmith tools (import_asset "
-        "downloads and copies files, capture screenshots pages); build/, out/ and .history/ are theirs.",
+        f"rendered and passes, then answer with a short summary. {media}; build/, out/ and .history/ are theirs.",
     ])
 
 
-def first_prompt(project: Path, brief: str) -> str:
+def first_prompt(project: Path, brief: str, story: bool = False) -> str:
+    if story:
+        return (f"{brief.strip()}\n\nProject: {project}\n"
+                "The project is yours: do what the brief asks, following the story manual step by step. Write and "
+                'speak the narration (speak), write the film as story.json (story(p, "write")) and fix every problem '
+                'it reports, draw what story(p, "plan") lists, then preview, check and render. Finish when '
+                "out/film.mp4 passes the render checks and you would publish it, then note what you learned.")
     return (f"{brief.strip()}\n\nProject: {project}\n"
             "The project is yours: do what the brief asks. Edit the material it names (look at it first: probe, "
             "frames, scenes, silences, transcribe), or research and script a film and gather its assets; then edit, "
@@ -254,8 +284,9 @@ def first_prompt(project: Path, brief: str) -> str:
             "what you learned.")
 
 
-def resume_prompt(why: str, state: dict) -> str:
-    return (f"(runner) Resuming: the last run stopped ({why}). Look at what is in the project (describe, check) "
+def resume_prompt(why: str, state: dict, story: bool = False) -> str:
+    look = 'story(p, "read"), check' if story else "describe, check"
+    return (f"(runner) Resuming: the last run stopped ({why}). Look at what is in the project ({look}) "
             f"and carry on until out/film.mp4 passes. Spent so far: ${state.get('cost_usd', 0):.2f}.")
 
 
@@ -267,19 +298,24 @@ def fixup_prompt(problems: list[str]) -> str:
 def chat_system(project: Path, ws) -> str:
     """The conversation's system text (api and agent-sdk engines): no brief, a person at the other end."""
     notes = ws.notes_path if ws is not None else None
+    story = story_group(ws)
     return "\n".join([
-        "You edit a film project with the reelsmith tools (describe shows its cut, canvas and locale) for a person "
-        "who is talking to you while they watch it.",
-        f"Read the manual when you need it (the manual tool with this project: {MANUAL} and its platform's playbook)"
+        ("You edit a drawn story film with the reelsmith story tools (story(p, \"read\") shows story.json, its scenes "
+         "and what is drawn)" if story else
+         "You edit a film project with the reelsmith tools (describe shows its cut, canvas and locale)")
+        + " for a person who is talking to you while they watch it.",
+        (f"Read the manual when you need it (the manual tool: {STORY_MANUAL})" if story else
+         f"Read the manual when you need it (the manual tool with this project: {MANUAL} and its platform's playbook)")
         + (f"; the notes ({notes}) say what worked before" if notes else "") + ".",
         f"Project: {project}. Pass it as `project` to every reelsmith tool.",
     ])
 
 
-def chat_intro(project: Path) -> str:
+def chat_intro(project: Path, story: bool = False) -> str:
     """Opens the first message of a conversation on every engine."""
+    look = 'story(p, "read")' if story else "describe"
     return ("(reelsmith watch) The person is watching this project in the reelsmith editor window and talking to you "
-            f"there. Project: {project}. It may already hold a film: look before you change it (describe). Do what "
+            f"there. Project: {project}. It may already hold a film: look before you change it ({look}). Do what "
             "they ask with the reelsmith tools, then look at what you changed (preview) before you answer. Render only "
             "when they ask for it or when the change is meant to be final. Answer briefly, in the person's language: "
             "say what you did and what to look at (a time, a clip). A message may start with a line in brackets "
@@ -329,8 +365,10 @@ def build_options(project: Path, ws, settings: Settings, scope: guard.Scope, log
     server = {"type": "stdio", "command": sys.executable, "args": ["-m", "reelsmith.mcp_server"],
               "env": {"REELSMITH_ROOT": str(scope.home), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                       "PYTHONSAFEPATH": "1"}}
-    from .tools import TOOLS
-    mcp_tools = [f"{guard.MCP_PREFIX}{name}" for name in TOOLS]
+    from .tools import GROUP_ENV, GROUPS, group_name
+    group = group_name(None, ws)
+    server["env"][GROUP_ENV] = group
+    mcp_tools = [f"{guard.MCP_PREFIX}{name}" for name in GROUPS[group]]
     stderr_path = project / "build" / "runner-cli.log"
 
     def stderr(line: str) -> None:
@@ -758,7 +796,8 @@ class Run:
 
     def restart_prompt(self, prompt: str) -> str:
         """The prompt of a session that was to resume but has no saved conversation (api engine)."""
-        return first_prompt(self.project, self.state.get("brief") or self.brief) + "\n\n" + prompt
+        brief = self.state.get("brief") or self.brief
+        return first_prompt(self.project, brief, story_group(self.ws)) + "\n\n" + prompt
 
     def spent(self) -> float:
         return round(float(self.state.get("cost_usd") or 0), 4)
@@ -970,14 +1009,15 @@ class Run:
                 if made_on != self.backend.name:
                     raise WorkspaceError(f"the unfinished run's session is on {made_on}: resume it with --backend "
                                          f"{made_on}, or start over with --fresh")
-            return "resume", resume_prompt(self.state.get("last_stop") or "unknown", self.state), sid
+            why = self.state.get("last_stop") or "unknown"
+            return "resume", resume_prompt(why, self.state, story_group(self.ws)), sid
         if not self.brief:
             raise WorkspaceError("a brief is needed for a new run (--brief \"...\")")
         self.save(status="new", brief=self.brief, started_at=self.started_at, session_id=None, cost_usd=0.0,
                   turns=0, runs=[], engine=self.settings.engine, provider=self.settings.provider,
                   backend=None if self.api or self.cli else self.backend.name, model=self.settings.model,
                   inflight=None)
-        return "new", first_prompt(self.project, self.brief), None
+        return "new", first_prompt(self.project, self.brief, story_group(self.ws)), None
 
     async def go(self) -> dict:
         kind, prompt, resume = self.plan()
@@ -1016,7 +1056,7 @@ class Run:
             fixups += 1
             resume = self.state.get("session_id")
             if row.get("error") or row.get("aborted"):      # dropped mid-work: pick it up, not a fix-up
-                kind, prompt = "resume", resume_prompt(stop_reason(row), self.state)
+                kind, prompt = "resume", resume_prompt(stop_reason(row), self.state, story_group(self.ws))
             else:
                 kind, prompt = "fixup", fixup_prompt(problems)
         status = "done" if delivered else "stopped"
@@ -1079,11 +1119,14 @@ class Conversation(Run):
                           f"Today is {datetime.now():%Y-%m-%d}."])
 
     def cli_role(self) -> str:
-        return (chat_system(self.project, self.ws) + "\nMake media with the reelsmith tools (import_asset downloads "
-                "and copies files, capture screenshots pages); build/, out/ and .history/ are theirs.")
+        media = "speak, take, draw_many, sound" if story_group(self.ws) else \
+            "import_asset downloads and copies files, capture screenshots pages"
+        return (chat_system(self.project, self.ws) + f"\nMake media with the reelsmith tools ({media}); build/, out/ "
+                "and .history/ are theirs.")
 
     def restart_prompt(self, prompt: str) -> str:
-        return prompt if prompt.startswith("(reelsmith watch)") else chat_intro(self.project) + "\n\n" + prompt
+        return prompt if prompt.startswith("(reelsmith watch)") else \
+            chat_intro(self.project, story_group(self.ws)) + "\n\n" + prompt
 
     def same_session(self) -> str | None:
         """The session to resume: only one made on these settings (another engine or model starts a new one)."""
@@ -1110,7 +1153,7 @@ class Conversation(Run):
         line = context_line(context)
         prompt = (line + "\n" if line else "") + message.strip()
         if not resume:
-            prompt = chat_intro(self.project) + "\n\n" + prompt
+            prompt = chat_intro(self.project, story_group(self.ws)) + "\n\n" + prompt
             self.save(session_id=None, engine=s.engine, provider=s.provider, model=s.model,
                       backend=None if self.api or self.cli else self.backend.name, started_at=now_iso())
         try:
