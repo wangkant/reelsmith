@@ -301,8 +301,13 @@ class Agent:
         edge = int(self.limits.get("max_image_edge") or 0)
         shown, parts = images[:cap] if cap else images, []
         for tool, path in shown:
+            try:
+                url = encode_image(path, edge)
+            except Exception:  # noqa: BLE001 - a later call in the same turn may have pruned or replaced it
+                parts.append({"type": "text", "text": f"({tool}) {path.name}: no longer there, not attached"})
+                continue
             parts.append({"type": "text", "text": f"({tool}) {path.name}"})
-            parts.append({"type": "image_url", "image_url": {"url": encode_image(path, edge)}})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
         names = ", ".join(p.name for _, p in shown)
         head = f"(runner) Images from the tool calls above: {names}."
         if len(images) > len(shown):

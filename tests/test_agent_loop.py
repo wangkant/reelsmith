@@ -222,6 +222,17 @@ def test_images_follow_the_tool_messages_as_one_user_message(tmp_path):
     assert out["result"] == "ok"
 
 
+def test_a_picture_gone_before_it_is_sent_is_named_not_fatal(tmp_path):
+    kept = png(tmp_path / "pose.png", (400, 300))
+    gone = tmp_path / "sheet-old.png"                 # pruned by a later call of the same turn
+    c = FakeClient(reply(None, [("take", {}, "c1")]), reply("ok"))
+    out = agent(c, [T("take", lambda a: Res("2", [gone, kept]))]).run("go")
+    parts = c.calls[1]["messages"][-1]["content"]
+    assert len([p for p in parts if p["type"] == "image_url"]) == 1
+    assert any("sheet-old.png: no longer there" in p.get("text", "") for p in parts)
+    assert out["result"] == "ok"
+
+
 def test_image_edge_and_count_limits(tmp_path):
     stills = [png(tmp_path / f"s{i}.png", (1080, 1920)) for i in range(3)]
     c = FakeClient(reply(None, [("preview", {}, "c1")]), reply("ok"))
