@@ -39,6 +39,9 @@ GREP_SHOWN = 200
 GREP_FILES = 5000
 GREP_FILE_BYTES = 2 << 20
 LIST_SHOWN = 500
+PICTURES_MAX = 20               # a 150 s film's review is 19 sheets
+STILLS_WITH_SHEETS = 4          # the sheets already show the stills; a few at full size for detail
+PICTURES_LINE = "(look at these pictures, sent with this result, before the next step:"
 _PRUNE_DIRS = {".git", "node_modules", "__pycache__"}
 
 
@@ -167,8 +170,33 @@ def reelsmith_tool(name: str, fn, project: Path, scope: guard.Scope) -> Tool:
             return _fail(f"{name}: invalid arguments: {_validation_text(exc)}")
         with _confined(scope.home):
             result = fn(**kwargs)
-        return ToolResult(_cap(str(result)), error=not getattr(result, "ok", True))
+        ok = getattr(result, "ok", True)
+        text, images = str(result), []
+        if ok:
+            text, images = with_pictures(project, text)
+        return ToolResult(_cap(text), images=images, error=not ok)
     return Tool(name, meta.description, meta.parameters, _safe(name, run))
+
+
+def with_pictures(project: Path, text: str) -> tuple[str, list[Path]]:
+    """The pictures a result names, sheets first, as images for the model, and a line saying which those are; the
+    rest stay named only."""
+    try:
+        root = Path(project).resolve()
+        named = rtools.pictures_named(root, text)
+    except Exception:  # noqa: BLE001 - the result matters more than its pictures
+        return text, []
+    if not named:
+        return text, []
+    sheets = [f for f in named if rtools.is_sheet(f)][:PICTURES_MAX]
+    room = min(PICTURES_MAX - len(sheets), STILLS_WITH_SHEETS if sheets else PICTURES_MAX)
+    stills = [f for f in named if f not in sheets][:room]
+    shown = sheets + stills
+    line = f"{PICTURES_LINE} {', '.join(shown)}"
+    rest = [f for f in named if f not in shown]
+    if rest:
+        line += f"; named only ({len(rest)}, open with read_file if needed): {', '.join(rest)}"
+    return f"{text}\n{line})", [root / f for f in shown]
 
 
 def reelsmith_tools(project: Path, scope: guard.Scope) -> list[Tool]:
@@ -257,8 +285,9 @@ def read_file_tool(project: Path, scope: guard.Scope) -> Tool:
     return Tool("read_file", (
         "Read a file: text comes back with line numbers (a number, a tab, then the line; the numbers are not part "
         "of the file), at most 2000 lines from `offset`. An image file (png, jpg, gif, webp) is shown to you as a "
-        "picture: use it to look at preview stills, contact sheets and review frames. Relative paths are inside the "
-        "project. Reads stay inside the workspace, the manual and the renderer source."),
+        "picture. The reelsmith tools already send the pictures they make with their result (sheets first; their "
+        "last line says which): open one here only for a still that was named but not sent. Relative paths are "
+        "inside the project. Reads stay inside the workspace, the manual and the renderer source."),
         {"type": "object", "properties": {
             "path": {"type": "string", "description": "the file; relative to the project folder or absolute"},
             "offset": {"type": "integer", "minimum": 1, "description": "first line to read (1-based, default 1)"},

@@ -120,6 +120,7 @@ def test_take_copies_a_pose_with_its_twins_and_gives_the_manifest(ws, tmp_path):
     stocked_pose(ws, tmp_path)
     r = T.take(str(ws), ["pose:shrug"])
     assert r.ok and "Took 1 of 1" in r and "assets shrug, shrug_shut, shrug_blink" in r, r
+    assert "\nPictures: assets/shrug.png\n" in r                     # the pose itself, for a look; not its twins
     assert "const poses = { shrug: { src: a.shrug_asset, shut: a.shrug_shut_asset, blink: a.shrug_blink_asset, " \
            "feet: 0.50 } };" in r
     got = assets(ws)

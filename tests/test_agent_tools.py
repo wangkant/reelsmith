@@ -170,6 +170,68 @@ def test_the_fence_is_set_for_the_call_only(demo, monkeypatch):
     assert os.environ["REELSMITH_ROOT"] == "owner-value"
 
 
+# ------------------------------------------------------------------ pictures sent with a result
+def pictures(folder: Path, names: list[str]) -> list[Path]:
+    from PIL import Image
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        Image.new("RGB", (32, 18), "red").save(folder / n)
+    return [folder / n for n in names]
+
+
+def answering(demo, text: str, ok: bool = True):
+    @rtools.tool
+    def shows(project: str) -> str:
+        """A tool whose result names pictures."""
+        return rtools.ToolResult(text, ok)
+    return AT.reelsmith_tool("shows", shows, demo.project, demo.scope)
+
+
+def test_the_pictures_a_result_names_come_with_it(demo):
+    stills = pictures(demo.project / "build" / "stills", ["still_0000.png", "still_0001.png", "contact.png"])
+    drawn = pictures(demo.project / "assets", ["cup.png"])
+    text = "\n".join([f"- 0.00s: {stills[0]}", f"- 1.00s: {stills[1].as_posix()}", f"contact sheet: {stills[2]}",
+                      "Drew 'cup': assets/cup.png, 32x18.", "gone: build/stills/none.png", "film: out/film.mp4"])
+    r = answering(demo, text).run({})
+    assert not r.error and r.images == [stills[2], stills[0], stills[1], drawn[0]]         # the sheet first
+    assert r.text.startswith(text) and r.text.splitlines()[-1].startswith(AT.PICTURES_LINE)
+    assert "build/stills/contact.png, build/stills/still_0000.png" in r.text and "named only" not in r.text
+    assert not answering(demo, "no pictures here").run({}).images
+
+
+def test_sheets_go_first_and_the_count_is_capped(demo):
+    review = pictures(demo.project / "build" / "review", [f"sheet_{i:02d}.png" for i in range(1, 26)])
+    frames = pictures(demo.project / "build" / "review", [f"watch_{i:04d}.png" for i in range(3)])
+    r = answering(demo, "\n".join(map(str, frames + review))).run({})
+    assert r.images == review[:AT.PICTURES_MAX]                   # every sheet in order, no single frame
+    assert "named only (8, open with read_file if needed): build/review/watch_0000.png" in r.text
+    assert "build/review/sheet_21.png" in r.text.splitlines()[-1].split("named only")[1]
+    stills = pictures(demo.project / "build" / "stills", [f"still_{i:04d}.png" for i in range(24)] + ["contact.png"])
+    r = answering(demo, "\n".join(map(str, stills))).run({})
+    assert r.images == [stills[-1], *stills[:AT.STILLS_WITH_SHEETS]]
+    r = answering(demo, "\n".join(map(str, stills[:24]))).run({})     # no sheet: single stills up to the cap
+    assert r.images == stills[:AT.PICTURES_MAX]
+    batch = pictures(demo.project / "build" / "draws", ["sheet-101010-ab12.png"])
+    model = pictures(demo.project / "assets", ["granny_sheet.png", "granny_shrug.png"])
+    text = f"1. granny_sheet: ok, {model[0]}\n2. granny_shrug: ok, assets/granny_shrug.png\nContact sheet: {batch[0]}"
+    assert answering(demo, text).run({}).images == [model[0], batch[0], model[1]]
+
+
+def test_a_failed_result_sends_no_pictures(demo):
+    still = pictures(demo.project / "build" / "stills", ["still_0000.png"])[0]
+    r = answering(demo, f"preview failed (render): see {still}", ok=False).run({})
+    assert r.error and r.images == [] and AT.PICTURES_LINE not in r.text
+
+
+def test_a_model_without_images_gets_none_and_no_promise_of_them(demo):
+    from reelsmith import runner
+    still = pictures(demo.project / "build" / "stills", ["still_0000.png"])[0]
+    blind = runner._without_images([answering(demo, f"one still: {still}")])[0]
+    r = blind.run({})
+    assert r.images == [] and AT.PICTURES_LINE not in r.text
+    assert r.text == f"one still: {still}\n(1 image(s) not shown: this model takes no images)"
+
+
 # ------------------------------------------------------------------ read_file
 def test_read_file_numbers_lines_and_pages(demo):
     r = call(demo.box, "read_file", path="project.json", limit=3)

@@ -28,6 +28,7 @@ KIT_DOC = ROOT / "docs" / "kit.md"
 MAX_NOTE_CHARS = 4000
 MAX_NOTES_SHOWN = 30000
 MAX_LINES = 60
+LOOK = "they come with this result, or open them with Read"
 SHEET_KEY = "dark bands = outside the safe area (the platform's UI or the title-safe margin), yellow line = its edge"
 TYPECHECK_TIMEOUT_S = 5 * 60
 
@@ -87,7 +88,7 @@ ACTIVITY_FILES = 12
 _PICTURE = r"\.(?:png|jpe?g|webp|gif)"
 _NAMED_FILE = re.compile(r"(?:^|(?<=[\s:(\[\"'=,]))\x00?((?:" + "|".join(presence.SERVED)
                          + r")/[^\s,;\"'()\[\]<>|*?]*?" + _PICTURE + r")(?![A-Za-z0-9_])", re.I)
-_SHEET = re.compile(r"^(contact|sheet_)", re.I)
+_SHEET = re.compile(r"^(?:contact|sheet[_-]|sweep-)|_sheet\.", re.I)     # contact, review, draw-batch, sweep, model
 _CALL = contextvars.ContextVar("reelsmith_call", default=None)
 
 
@@ -162,6 +163,21 @@ def _sources(call, args, kwargs, root: Path | None) -> list[str]:
 def named_files(root: Path, text: str, first: list[str] = ()) -> list[str]:
     """Project-relative paths of the pictures `text` names that exist in the folders the watch window serves, in the
     order named, at most ACTIVITY_FILES (contact sheets are kept when stills crowd them out)."""
+    found = pictures_named(root, text, first)
+    if len(found) <= ACTIVITY_FILES:
+        return found
+    sheets = [f for f in found if is_sheet(f)][:ACTIVITY_FILES]
+    others = [f for f in found if f not in sheets][:ACTIVITY_FILES - len(sheets)]
+    return [f for f in found if f in sheets or f in others]
+
+
+def is_sheet(rel: str) -> bool:
+    """A picture of many pictures: a contact, review, sweep, draw-batch or model sheet."""
+    return bool(_SHEET.search(str(rel).replace("\\", "/").rsplit("/", 1)[-1]))
+
+
+def pictures_named(root: Path, text: str, first: list[str] = ()) -> list[str]:
+    """Every picture named_files finds, uncapped."""
     for form in sorted({str(root), root.as_posix()}, key=len, reverse=True):
         text = text.replace(form + "\\", "\x00").replace(form + "/", "\x00")
     found: list[str] = []
@@ -172,11 +188,7 @@ def named_files(root: Path, text: str, first: list[str] = ()) -> list[str]:
         path = project_file(root, rel)
         if path is not None and path.is_file():
             found.append(rel)
-    if len(found) <= ACTIVITY_FILES:
-        return found
-    sheets = [f for f in found if _SHEET.match(f.rsplit("/", 1)[-1])][:ACTIVITY_FILES]
-    others = [f for f in found if f not in sheets][:ACTIVITY_FILES - len(sheets)]
-    return [f for f in found if f in sheets or f in others]
+    return found
 
 
 def _batch_mark(project: str):
@@ -668,8 +680,9 @@ def _layout_rows(layout: list[str]) -> list[str]:
 def preview(project: str, times: list[float | str] | float | str = [],  # noqa: B006 - never mutated
             sweep: bool = False) -> str:
     """Render stills at the given moments straight from the project (no full render): seconds or Times like
-    "line:3", "clip:c2+0.5", "end-1" ("clip:c2.end" = c2's last frame). Up to 24 per call. Returns PNG paths (look
-    at them with Read), a contact sheet with the platform's UI bands darkened and the safe area outlined, and
+    "line:3", "clip:c2+0.5", "end-1" ("clip:c2.end" = c2's last frame). Up to 24 per call. Returns PNG paths (an
+    agent loop that shows pictures sends the sheets with the result, else open them with Read), a contact sheet
+    with the platform's UI bands darkened and the safe area outlined, and
     measured layout problems. sweep=true also measures the whole film as render does before it encodes (a still
     every second, spread out on films over 10 minutes, plus one in any text or caption between them; no film is
     made): every layout problem that would stop render shows now, with stills of the flagged moments, sheets of every
@@ -694,9 +707,9 @@ def preview(project: str, times: list[float | str] | float | str = [],  # noqa: 
         rows.append(f"sweep: measured {sw['measured']} still(s), {every} and one in any text or caption between them; "
                     f"kept {sw['kept']} (asked or flagged)")
         if sw.get("sheets"):
-            rows.append(f"every swept still, small, its second printed (look with Read): {', '.join(sw['sheets'])}")
+            rows.append(f"every swept still, small, its second printed ({LOOK}): {', '.join(sw['sheets'])}")
         rows += [f"{p} (information, not a rule)" for p in sw.get("pictures") or []]
-    rows.append(f"{len(res['frames'])} still(s) of a {res['duration_s']} s film at {res['fps']:g} fps (look with Read):")
+    rows.append(f"{len(res['frames'])} still(s) of a {res['duration_s']} s film at {res['fps']:g} fps ({LOOK}):")
     rows += [f"- {f['t']:.2f}s (frame {f['frame']}): {f['png']}" for f in res["frames"]]
     if res.get("contact"):
         rows.append(f"contact sheet ({SHEET_KEY}; keep words out of the dark bands): {res['contact']}")
@@ -728,7 +741,7 @@ def _render_text(rep: dict) -> ToolResult:
     if rep.get("ok"):
         rows = [f"DELIVERED: {rep['film']} ({fc.get('duration_s')} s, {fc.get('width')}x{fc.get('height')} "
                 f"{fc.get('fps'):g} fps, {fc.get('vcodec')}/{fc.get('acodec')}, {fc.get('lufs')} LUFS, "
-                f"{fc.get('size_mb')} MB; rendered in {rep.get('render_s')} s). Look at it with review."]
+                f"{fc.get('size_mb')} MB; rendered in {rep.get('render_s')} s). Watched below as review watches it."]
         rows += [timing] if timing else []
         side = rep.get("sidecars") or {}
         for c in side.get("captions") or []:
@@ -765,7 +778,8 @@ def _draft_text(res: dict) -> ToolResult:
         return _fail(_lines([f"DRAFT FAILED ({res.get('stage')}): {res.get('error')}"] + res.get("issues", [])))
     return _ok(f"DRAFT (not delivered): {res['film']} ({res['width']}x{res['height']}, {res['from_s']:.2f}-"
                f"{res['to_s']:.2f} s of the film; rendered in {res['render_s']:g} s). A quick look: fast-encoded, not "
-               "mastered and not checked; render without draft delivers the film.")
+               "mastered and not checked; render without draft delivers the film. Watched below as review watches "
+               "a film.")
 
 
 @tool
@@ -778,13 +792,18 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
     and says what to fix; a transient renderer failure is retried once and said to be one. Takes minutes: preview
     first. draft=true renders a quick low-quality look to build/draft.mp4 instead (no layout pass, no mastering, no
     delivery checks; out/ untouched): `scale` 0.1-1 of the canvas (default 0.5), `start`/`end` (seconds or Times)
-    for a part of the film."""
+    for a part of the film. Every film or draft made is watched at once as review does: look at every sheet the
+    result names (sent with it, or open them with Read) before the next step."""
     root = _project(project)
     if draft:
-        return _draft_text(R.draft(root, start, end, scale, progress=_progress_of_call()))
+        res = R.draft(root, start, end, scale, progress=_progress_of_call())
+        text = _draft_text(res)
+        return _watched(root, text, res["film"], res["from_s"]) if res.get("ok") else text
     if start not in ("", None) or end not in ("", None):
         raise ToolInputError("start and end are for a draft (draft=true): a delivered film is always the whole film")
-    return _render_text(R.render(root, progress=_progress_of_call()))
+    rep = R.render(root, progress=_progress_of_call())
+    text = _render_text(rep)
+    return _watched(root, text) if rep.get("ok") else text
 
 
 def _runs(frames: list[dict], key) -> list[tuple[float, float, object, int]]:
@@ -804,19 +823,27 @@ def _runs(frames: list[dict], key) -> list[tuple[float, float, object, int]]:
 def review(project: str, n: int = 0, every: float = R.WATCH_EVERY_S) -> str:
     """Watch the delivered out/film.mp4 as a viewer meets it: a frame every `every` seconds (default 1) from the
     first, on phone-size sheets in order, with the voice line heard at each frame (without narration, the caption on
-    screen) and the stretches where the picture does not change. Read every sheet, first to last. n > 0: only n
-    evenly spaced frames (2-24) on one sheet."""
+    screen) and the stretches where the picture does not change. render does this for every cut it makes; call
+    review to watch again at another `every`. Look at every sheet, first to last (an agent loop that shows pictures
+    sends them with the result, else open them with Read). n > 0: only n evenly spaced frames (2-24) on one sheet."""
     res = R.review(_project(project), n, every)
     if "sheets" not in res:
-        rows = [f"{len(res['frames'])} frame(s) of {res['film']} ({res['duration_s']} s), look with Read:"]
+        rows = [f"{len(res['frames'])} frame(s) of {res['film']} ({res['duration_s']} s), {LOOK}:"]
         rows += [f"- {f['t']:.2f}s: {f['png']}" for f in res["frames"]]
         if res.get("contact"):
             rows.append(f"contact sheet ({SHEET_KEY}): {res['contact']}")
         return ToolResult(_lines(rows), bool(res.get("ok")))
-    frames, step = res["frames"], res["every_s"]
+    return ToolResult(_lines(_watch_rows(res), 160), bool(res.get("ok")))
+
+
+def _watch_rows(res: dict) -> list[str]:
+    """review's text for R.watch's sheets: the sheets in order, what is heard at each frame, the still stretches."""
+    frames, step, offset = res["frames"], res["every_s"], float(res.get("offset_s") or 0.0)
     rows = [f"watched {res['film']} ({res['duration_s']} s): {len(frames)} frames, one every {step:.4g} s, on "
-            f"{len(res['sheets'])} sheet(s) in order at phone size ({SHEET_KEY}). Read every sheet, first to last: "
-            "this is the film as a viewer meets it."]
+            f"{len(res['sheets'])} sheet(s) in order at phone size ({SHEET_KEY}). Look at every sheet, first to last, "
+            f"before the next step ({LOOK}): this is the film as a viewer meets it."]
+    if offset:
+        rows.append(f"a draft of a part: the times on the sheets and below are the film's, from {offset:g} s")
     rows += [f"- sheet {i}, {s['from_s']:g}-{s['to_s']:g} s: {s['png']}" for i, s in enumerate(res["sheets"], 1)]
     if not frames:
         rows.append("no frame could be taken: the film is shorter than one step or unreadable; render again")
@@ -835,10 +862,21 @@ def review(project: str, n: int = 0, every: float = R.WATCH_EVERY_S) -> str:
     still = [(a, b) for a, b, same, count in _runs(frames, lambda f: bool(f.get("same"))) if same and count >= 2]
     if still:
         rows.append("the picture does not change (a still screen):")
-        rows += [f"- {span(max(0.0, round(a - step, 2)), b)}" for a, b in still]
+        rows += [f"- {span(max(offset, round(a - step, 2)), b)}" for a, b in still]
+    at = f"{offset:g} s + " if offset else ""
     rows.append(f"single frames: {Path(frames[0]['png']).parent if frames else '-'} "
-                f"(watch_NNNN.png = NNNN x {step:.6g} s)")
-    return ToolResult(_lines(rows, 160), bool(res.get("ok")))
+                f"(watch_NNNN.png = {at}NNNN x {step:.6g} s)")
+    return rows
+
+
+def _watched(root: Path, result: ToolResult, film=None, offset: float = 0.0) -> ToolResult:
+    """A rendered cut with review's sheets of it after the render's own text; a failed watch never fails the render."""
+    try:
+        rows = _watch_rows(R.watch(root, film, offset=offset))
+    except Exception as exc:  # noqa: BLE001 - the film is made; the sheets are for looking at it
+        rows = [f"the watch sheets of this cut could not be made ({type(exc).__name__}: {exc}); look at it with "
+                "review"]
+    return ToolResult(f"{result}\n{_lines(rows, 160)}", result.ok)
 
 
 @tool
@@ -1206,8 +1244,9 @@ def frames(project: str, asset: str, times: list[float | str] | float | str = []
            every: float = 0, n: int = 0, start: float | str = "", end: float | str = "") -> str:
     """Stills of a SOURCE video (an asset id, or a file inside the project) at source seconds, not the film's:
     `times` (seconds or m:ss, up to 24), or one every `every` seconds (from `start` to `end` if given; up to 48), or
-    `n` evenly spaced (default 12). Returns PNG paths (look at them with Read) and a contact sheet with each still's
-    source time burned in. Use it to see what a recording holds before you cut it; on build/draft.mp4 or
+    `n` evenly spaced (default 12). Returns PNG paths and a contact sheet with each still's source time burned
+    in (the sheet comes with the result, or open them with Read). Use it to see what a recording holds before you
+    cut it; on build/draft.mp4 or
     out/film.mp4 with every=0.1667 over a stretch, to judge animation at 6 frames a second."""
     if isinstance(times, str) and times.strip().startswith("["):
         times = _json_arg(times, "times")
@@ -1223,8 +1262,8 @@ def frames(project: str, asset: str, times: list[float | str] | float | str = []
 @tool
 def scenes(project: str, asset: str, threshold: float = 0.3) -> str:
     """Shot cuts of a source video in source seconds (ffmpeg's scene score; `threshold` 0.01-0.99, lower finds
-    softer cuts), every shot's start, end and length, and a contact sheet of each shot's first frame (look with
-    Read). Returns text and JSON."""
+    softer cuts), every shot's start, end and length, and a contact sheet of each shot's first frame (it comes with
+    the result, or open it with Read). Returns text and JSON."""
     return _provider("scenes", _project(project), asset=_source_arg(asset, "asset"), threshold=threshold)
 
 

@@ -318,7 +318,8 @@ def frames(project, asset, times=None, every=None, n=None, start=None, end=None)
     if not shots:
         return f"ffmpeg could not take a still from {m.rel}", True
     sheet = _sheet([p for _, p in shots], [_clock(t) for t, _ in shots], out / "contact.png", size)
-    rows = [f"{len(shots)} still(s) of {m.rel} ({dur:.2f} s, {size[0]}x{size[1]}) at source times (look with Read):"]
+    rows = [f"{len(shots)} still(s) of {m.rel} ({dur:.2f} s, {size[0]}x{size[1]}) at source times (the sheet comes "
+            "with this result, or open them with Read):"]
     rows += [f"- {_secs(t)}: {p}" for t, p in shots]
     if sheet:
         rows.append(f"contact sheet (source times burned in): {sheet}")
@@ -370,7 +371,7 @@ def scenes(project, asset, threshold=0.3):
         rows.append(f"  ... {len(shots) - MAX_ROWS} more (in the JSON)")
     if sheet:
         more = f" (the first {MAX_SHEET})" if len(shots) > MAX_SHEET else ""
-        rows.append(f"first frames{more}, look with Read: {sheet}")
+        rows.append(f"first frames{more} (it comes with this result, or open it with Read): {sheet}")
     if len(shots) == 1:
         rows.append("one continuous shot: try a lower threshold (0.15) if you expected cuts")
     rows.append("JSON: " + json.dumps({"path": m.rel, "duration_s": dur, "threshold": thr, "shots": shots}))

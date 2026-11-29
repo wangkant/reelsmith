@@ -703,6 +703,8 @@ async def in_thread(fn, *args):
 
 def _without_images(tools: list) -> list:
     """The tools of a model that takes no images: their pictures become a note, so no request carries one."""
+    from .agent.tools import PICTURES_LINE
+
     def blind(run):
         def wrapped(args):
             result = run(args)
@@ -710,7 +712,8 @@ def _without_images(tools: list) -> list:
             if not pics:
                 return result
             note = f"\n({len(pics)} image(s) not shown: this model takes no images)"
-            return dataclasses.replace(result, text=str(result.text) + note, images=[])
+            text = "\n".join(ln for ln in str(result.text).split("\n") if not ln.startswith(PICTURES_LINE))
+            return dataclasses.replace(result, text=text + note, images=[])
         return wrapped
     return [dataclasses.replace(t, run=blind(t.run)) for t in tools]
 

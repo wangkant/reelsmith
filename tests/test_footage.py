@@ -184,7 +184,7 @@ def test_scenes_finds_the_cut_and_shows_first_frames(ws):
     shots = as_json(r)["shots"]
     assert len(shots) == 2 and shots[1]["start"] == pytest.approx(1.5, abs=0.05)
     assert shots[0]["start"] == 0 and shots[-1]["end"] == pytest.approx(3, abs=0.1)
-    assert "first frames" in r and Path(r.split("look with Read: ")[1].splitlines()[0]).is_file()
+    assert "first frames" in r and Path(r.split("open it with Read): ")[1].splitlines()[0]).is_file()
 
 
 def test_shots_merge_flashes_and_drop_cuts_at_the_edges():

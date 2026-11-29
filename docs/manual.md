@@ -17,10 +17,10 @@ There is no pipeline and no template. Call any tool at any time. A good loop:
      angle, lines), `speak` the lines (`voice/voice.json` gives every line's start and end), gather pictures and
      proof (`capture`, `draw`, `animate`, `import_asset`).
 4. `edit` the project in batches. `describe` shows the editor's window as text.
-5. `check` → `preview` key moments and **look at the stills** (Read the PNGs) → fix → repeat.
+5. `check` → `preview` key moments and **look at the stills** before the next step (a result's pictures come with
+   it where your tools send pictures, sheets first and its last line saying which; else Read them) → fix → repeat.
 6. `preview` with `sweep` (the layout of the whole film, and a sheet of every second saying where one picture holds
-   or an earlier one returns) → `render` → `review`: watch the film a second at a time
-   (Read every sheet, with the line heard at each frame) as a viewer would → fix → `note` what you learned.
+   or an earlier one returns) → `render`, which watches each cut as `review` does → fix → `note` what you learned.
 
 Every tool takes `project` = the path of the project folder (the one holding `project.json`). Tools never throw:
 a failure comes back as text that says what to do. From a shell: `reelsmith <tool> <project> ...` (`--help` on
@@ -328,7 +328,7 @@ so you cut straight from what you found. A film of footage needs no `speak`.
    program rewriting the source in place changes the asset: write a new file and import it over the same id), then
    `probe` it: length, resolution, fps, rotation, colour, sound and loudness. HDR is flagged (not tone-mapped).
 2. Look before you cut. `frames(p, "talk", n=12)` (or `times`, or `every`) gives stills at source times and a
-   contact sheet with each time burned in: Read it. `scenes` lists the shot cuts with each shot's first frame,
+   contact sheet with each time burned in: look at it. `scenes` lists the shot cuts with each shot's first frame,
    `silences` the quiet ranges and the sound between them, and `transcribe` writes every word with its time
    (`assets/talk.transcript.json`).
 3. Lay it down: `{"id": "a", "type": "video", "asset": "talk", "start": 0, "end": "src:a@95", "volume": 1}` runs
@@ -508,8 +508,8 @@ What you build stays in the workspace for every film; `note` what each piece is 
 | `silences(project, asset, min_s=0.5, noise_db=-35)` | quiet ranges and the sound between them (source seconds) | `silences(p, "talk", 0.4)` |
 | `transcribe(project, asset, language?, prompt?)` | every word said, with its source time, into `assets/<id>.transcript.json` | `transcribe(p, "talk", "en", "Ada Lovelace, reelsmith")` |
 | `preview(project, times?, sweep?)` | stills at up to 24 moments + contact sheet + layout problems; `sweep` measures the whole film and sheets every second of it | `preview(p, [0, "line:3", "clip:n1+1", "end-1"])`, `preview(p, sweep=true)` |
-| `render(project, draft?, start?, end?, scale?)` | the film to `out/film.mp4`, mastered and checked, with its captions, chapters and covers; `draft=true` a quick small look to `build/draft.mp4` | `render(p)`, `render(p, draft=true, start="clip:b-2", end="clip:b+3")` |
-| `review(project, n?, every?)` | the delivered film a frame a second (spread out past 150 frames) on phone-size sheets, with the voice line heard at each frame (without a voice, the caption on screen) and the still stretches | `review(p)`, `review(p, n=12)` |
+| `render(project, draft?, start?, end?, scale?)` | the film to `out/film.mp4`, mastered and checked, with its captions, chapters and covers; `draft=true` a quick small look to `build/draft.mp4`; either way watched at once on `review`'s sheets | `render(p)`, `render(p, draft=true, start="clip:b-2", end="clip:b+3")` |
+| `review(project, n?, every?)` | the delivered film a frame a second (spread out past 150 frames) on phone-size sheets, with the voice line heard at each frame (without a voice, the caption on screen) and the still stretches; `render` already does this for each cut, so call it to watch again at another `every` or `n` | `review(p)`, `review(p, n=12)` |
 | `export_captions(project, track?)` | captions as `.srt` and `.vtt` without rendering | `export_captions(p)` |
 
 - `speak` writes the whole narration from the lines you give it: **always pass every line**, changed or not;

@@ -1109,9 +1109,9 @@ def review(project: str | Path, n: int = 0, every: float = WATCH_EVERY_S) -> dic
     length = media.duration(paths.film) or 0.0
     if length <= 0:
         raise RenderError(f"{paths.film} has no readable duration: render again")
-    profile = profile_for(root)
-    _clear(paths.review)
     if int(n or 0) > 0:
+        profile = profile_for(root)
+        _clear(paths.review)
         n = max(2, min(MAX_PREVIEW_FRAMES, int(n)))
         times = [round(length * (i + 0.5) / n, 2) for i in range(n)]
         made = {f.name: f for f in media.frames_at(paths.film, times, paths.review)}
@@ -1119,13 +1119,32 @@ def review(project: str | Path, n: int = 0, every: float = WATCH_EVERY_S) -> dic
         return {"ok": bool(shots), "film": str(paths.film), "duration_s": round(length, 2), "frames": shots,
                 "contact": _sheet([s["png"] for s in shots], paths.review / "contact.png", profile,
                                   [f"{s['t']:.2f}s" for s in shots])}
+    return watch(root, every=every)
+
+
+def watch(project: str | Path, film: str | Path | None = None, every: float = WATCH_EVERY_S,
+          offset: float = 0.0) -> dict:
+    """review's sheets of `film` (default the delivered out/film.mp4, whose film check knows its frozen spans), into
+    build/review as review writes them; `offset` is the film second the file starts at (a draft of a part)."""
+    root = project_root(project)
+    paths = project_paths(root)
+    delivered = film is None
+    film = paths.film if delivered else Path(film)
+    if not film.is_file():
+        raise RenderError(f"no {film.name} yet: render first")
+    length = media.duration(film) or 0.0
+    if length <= 0:
+        raise RenderError(f"{film} has no readable duration: render again")
+    profile = profile_for(root)
+    offset = float(offset or 0.0)
+    _clear(paths.review)
     every = max(float(every or WATCH_EVERY_S), length / WATCH_MAX_FRAMES, 0.2)
-    shots = [{"t": t, "png": str(p)} for t, p in media.frames_every(paths.film, every, paths.review)
+    shots = [{"t": round(t + offset, 2), "png": str(p)} for t, p in media.frames_every(film, every, paths.review)
              if t < length]
     lines = _voice_lines(root)
     shown = [] if lines else _caption_cues(root)
     still = _unchanged([s["png"] for s in shots])
-    spans = _still_spans(paths)
+    spans = _still_spans(paths) if delivered else None
     if spans is not None:       # the film check's frozen spans, and the pictures for runs too short for it to report
         short = _short_runs([s["t"] for s in shots], still)
         still = [i > 0 and _within(spans, shots[i - 1]["t"], s["t"]) or short[i] for i, s in enumerate(shots)]
@@ -1142,9 +1161,9 @@ def review(project: str | Path, n: int = 0, every: float = WATCH_EVERY_S) -> dic
                        [f"{s['t']:.1f}s" for s in part], cols=cols)
         if sheet:
             sheets.append({"from_s": part[0]["t"], "to_s": part[-1]["t"], "png": sheet})
-    return {"ok": bool(shots) and len(sheets) == -(-len(shots) // per), "film": str(paths.film),
+    return {"ok": bool(shots) and len(sheets) == -(-len(shots) // per), "film": str(film),
             "duration_s": round(length, 2), "every_s": every, "frames": shots, "sheets": sheets,
-            "voice": bool(lines), "captions": bool(shown)}
+            "voice": bool(lines), "captions": bool(shown), "offset_s": offset}
 
 
 def _voice_lines(root: Path) -> list:

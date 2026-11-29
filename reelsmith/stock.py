@@ -439,8 +439,17 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
         head += (f" {cast['id']}'s poses are drawn from the model sheet {cast_sheet(cast)}: look at it and at one pose "
                  "beside it before taking more. A wrong design: remove_asset the sheet and its poses, then take with "
                  "a clearer who.")
-    text = "\n".join([head, *rows, *(["Drawing:", *reports] if reports else []), *_for_components(taken)])
+    text = "\n".join([head, *rows, *_pictures_line(ctx, taken), *(["Drawing:", *reports] if reports else []),
+                      *_for_components(taken)])
     return text, not taken
+
+
+def _pictures_line(ctx, taken: list[dict]) -> list[str]:
+    """The taken items' own pictures (a pose without its twins), so a look at the result shows them."""
+    assets = read_project(ctx).get("assets") or {}
+    ids = [aid for meta in taken for aid, _ in files_of(meta) if meta["kind"] != "pose" or aid == meta["id"]]
+    paths = [str(assets[aid]["path"]) for aid in ids if isinstance(assets.get(aid), dict) and assets[aid].get("path")]
+    return [f"Pictures: {', '.join(paths)}"] if paths else []
 
 
 def _misplaced_blinks(reports: list[str]) -> set[str]:

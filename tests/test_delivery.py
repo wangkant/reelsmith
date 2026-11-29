@@ -558,6 +558,32 @@ def test_draft_renders_a_part_small_and_leaves_the_delivery_alone(tmp_path, monk
     assert not r.ok and "draft=true" in r
 
 
+@needs_ffmpeg
+def test_render_watches_every_cut_it_makes_as_review_does(tmp_path, monkeypatch):
+    root = make_project(tmp_path, monkeypatch, duration=3, tracks=[
+        {"id": "v0", "kind": "visual", "clips": [{"id": "bg", "type": "shape", "start": 0, "end": "end"}]},
+        *captions_tracks()])
+    monkeypatch.setattr(R, "run_node", Node())
+    r = T.render(str(root))
+    assert r.ok and "Watched below as review watches it." in r, r
+    sheet = root / "build" / "review" / "sheet_01.png"
+    assert f"- sheet 1, 0-2 s: {sheet}" in r and sheet.is_file()
+    assert "the caption on screen at each frame:\n- 0-1 s: Hello there\n- 2 s: and welcome" in r
+    assert r.split("Watched below")[1].count("watched ") == 1 == str(T.review(str(root))).count("watched ")
+    r = T.render(str(root), draft=True, start=1)                      # a part: the film's seconds, from its start
+    assert r.ok and r.startswith("DRAFT (not delivered):"), r
+    assert "a draft of a part: the times on the sheets and below are the film's, from 1 s" in r
+    assert f"- sheet 1, 1-2 s: {sheet}" in r and "- 1 s: Hello there\n- 2 s: and welcome" in r
+    assert "(watch_NNNN.png = 1 s + NNNN x 1 s)" in r and f"watched {root / 'build' / 'draft.mp4'} (2.0 s)" in r
+
+    def broken(*a, **k):
+        raise RuntimeError("no ffmpeg today")
+    monkeypatch.setattr(R, "watch", broken)
+    r = T.render(str(root))
+    assert r.ok and "the watch sheets of this cut could not be made (RuntimeError: no ffmpeg today)" in r
+    assert not T.render(str(root), start=1).ok                         # a refused call is not watched
+
+
 # ------------------------------------------------------------------ #31 HDR sources
 @needs_ffmpeg
 def test_render_warns_for_the_hdr_videos_the_film_shows(tmp_path, monkeypatch):
