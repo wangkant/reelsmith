@@ -892,7 +892,7 @@ Settings come from the flags, then `workspace.json` `runner`, then the defaults:
 | `proxy` | `REELSMITH_PROXY` | an upstream proxy for the model API (and the api engine's web tools) |
 | `reasoning` | null | api engine: `low`, `medium` or `high`; OpenRouter gets `reasoning.effort`, the others `reasoning_effort`; null keeps the model's default |
 | `context_tokens` | 200000 | api engine: once a request's prompt passes it, the oldest tool outputs and images are replaced by short stubs (the newest turn stays) |
-| `max_image_edge` | 1280 | api engine: images are downscaled to this edge and sent as JPEG |
+| `max_image_edge` | 1440 | api engine: images are downscaled to this edge and sent as JPEG (a watch sheet is 1280x1440) |
 | `images` | null | api engine: `false` sends no images (a text-only model); null follows the provider's table |
 | `web` | `{}` | api engine: `fetch` (`false` leaves web_fetch out), `search` (`auto`, `ddgs`, `tavily` or `none`; `auto` takes ddgs when installed, else Tavily with `TAVILY_API_KEY`), `region`, `proxy`, `timeout_s`, `locale` (web_fetch's `Accept-Language`: the tag, its language, then English; default the project's locale) |
 | `prices` | none | api, codex and dsh engines: `{"model": [input, output, cached_input]}` in $ per million tokens, for calls whose provider reports no cost |

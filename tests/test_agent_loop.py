@@ -217,7 +217,7 @@ def test_images_follow_the_tool_messages_as_one_user_message(tmp_path):
     images = [p for p in parts if p["type"] == "image_url"]
     assert len(images) == 2
     first, second = decode(images[0]), decode(images[1])
-    assert first.format == "JPEG" and first.size == (1280, 853) and first.mode == "RGB"
+    assert first.format == "JPEG" and first.size == (1440, 960) and first.mode == "RGB"
     assert second.size == (400, 300)
     assert out["result"] == "ok"
 

@@ -768,7 +768,8 @@ def _render_text(rep: dict) -> ToolResult:
         rows.append(f"the rejected film (not delivered), to look at: {rep['rejected_film']}")
     if rep.get("layout_frames"):
         rows.append("stills of the flagged moments: " + ", ".join(rep["layout_frames"][:8]))
-    rows.append("The previous out/film.mp4 is kept." if rep.get("kept_previous") else "No film was delivered.")
+    rows.append("The previous out/film.mp4 is kept: review watches that film, not this cut."
+                if rep.get("kept_previous") else "No film was delivered.")
     rows.append(f"Full report: {Path(rep.get('project', '.')) / 'build' / 'report.json'}")
     return _fail(_lines(rows))
 
@@ -803,7 +804,12 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
         raise ToolInputError("start and end are for a draft (draft=true): a delivered film is always the whole film")
     rep = R.render(root, progress=_progress_of_call())
     text = _render_text(rep)
-    return _watched(root, text) if rep.get("ok") else text
+    if rep.get("ok"):
+        return _watched(root, text)
+    if rep.get("rejected_film"):
+        return _watched(root, ToolResult(f"{text}\nThe sheets below are of the rejected cut, not of out/film.mp4.",
+                                         False), rep["rejected_film"])
+    return text
 
 
 def _runs(frames: list[dict], key) -> list[tuple[float, float, object, int]]:

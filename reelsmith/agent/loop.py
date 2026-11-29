@@ -23,9 +23,10 @@ STOPPED = "stopped by the person"
 NOT_RUN = "(not run: the person stopped the turn before this call)"
 STUB = "[older output elided: {what}]"
 IMAGE_STUB = "[older images elided: {names}]"
-# max_images: per tool turn (a preview is 24 stills and a contact sheet); max_context_images: per request
+# max_images: per tool turn (two results of up to 20 pictures); max_context_images: per request (~0.4 MB each);
+# max_image_edge 1440 keeps a 1280x1440 watch sheet at full size
 DEFAULT_LIMITS = {"max_turns": None, "budget_usd": None, "wall_s": None, "context_tokens": None,
-                  "max_image_edge": 1280, "max_images": 25, "max_context_images": 30}
+                  "max_image_edge": 1440, "max_images": 40, "max_context_images": 40}
 ELIDE_TO = 0.6                  # after an elision the prompt should be this share of context_tokens
 IMAGE_TOKENS = 1500             # rough cost of one image part, for choosing what to elide
 CHARS_PER_TOKEN = 3.0

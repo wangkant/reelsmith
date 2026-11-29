@@ -40,7 +40,7 @@ ENGINES = ("api", "agent-sdk", *cli_engines.ENGINES)
 # the model defaults to the provider's (api) or the backend's (agent-sdk) own
 DEFAULTS = {"engine": "api", "provider": providers.DEFAULT, "backend": "anthropic", "effort": "medium",
             "reasoning": None, "budget_usd": 5.0, "max_minutes": 120, "stall_minutes": 60, "max_turns": None,
-            "fixups": 2, "context_tokens": 200_000, "max_image_edge": 1280}  # a full render may take 55 min in one call
+            "fixups": 2, "context_tokens": 200_000, "max_image_edge": 1440}  # a full render may take 55 min in one call
 BUILTIN_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"]
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 # the CLI prices a non-Anthropic backend with its Claude table: its own cap only backs up the runner's estimate
@@ -93,7 +93,7 @@ class Settings:
     reasoning: str | None = None
     web: dict | None = None
     context_tokens: int = 200_000
-    max_image_edge: int = 1280
+    max_image_edge: int = 1440
     images: bool | None = None                  # None: the provider's table says whether the model takes images
     prices: dict | None = None                  # codex and dsh engines: runner.prices
 

@@ -95,8 +95,8 @@ def project(tmp_path, monkeypatch):
         sched = TE.Schedule([(0.0, 1.0), (1.2, 2.4)], clips, duration=r["durationInFrames"] / fps)
         return TE.resolve(value, sched)
     meta = types.SimpleNamespace(model_dump=lambda: dict(META))
-    fake_module(monkeypatch, "document", load=lambda pr: types.SimpleNamespace(meta=meta, tracks=[]),
-                validate=lambda pr, doc: list(state.issues))
+    fake_module(monkeypatch, "document", load=lambda pr: types.SimpleNamespace(meta=meta, tracks=[], voice=None),
+                validate=lambda pr, doc: list(state.issues), load_voice=lambda pr, ref: (None, []))
     fake_module(monkeypatch, "resolve", resolve=lambda pr: json.loads(json.dumps(state.resolved)), time_of=time_of,
                 describe=lambda pr, at=None: f"window of {Path(pr).name} at {at}")
     state.path = p
@@ -748,7 +748,10 @@ def test_render_failures_by_stage(project, monkeypatch):
     monkeypatch.setattr(R, "run_node", FakeNode(film_still=True))
     r = T.render(str(project.path))
     assert not r.ok and "stopped at film_check" in r and "without any motion" in r
-    assert (project.path / "build" / "film.rejected.mp4").is_file() and not (project.path / "out" / "film.mp4").exists()
+    rejected = project.path / "build" / "film.rejected.mp4"
+    assert rejected.is_file() and not (project.path / "out" / "film.mp4").exists()
+    assert "The sheets below are of the rejected cut, not of out/film.mp4." in r and f"watched {rejected}" in r
+    assert (project.path / "build" / "review" / "sheet_01.png").is_file()   # the failed cut is watched too
     node = FakeNode()
     monkeypatch.setattr(R, "run_node", node)
     project.issues = [Issue("error", "clips.c1", "asset a9 missing")]

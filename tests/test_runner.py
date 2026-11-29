@@ -792,7 +792,7 @@ def test_api_settings_precedence(api_ws):
                        "web": {"search": "ddgs"}, "images": False, "context_tokens": 64000}, engine="api")
     s = runner.settings_for(w2)
     assert (s.provider, s.model, s.reasoning, s.web) == ("deepseek", "deepseek-v4-pro", "high", {"search": "ddgs"})
-    assert (s.images, s.context_tokens, s.max_image_edge) == (False, 64000, 1280)
+    assert (s.images, s.context_tokens, s.max_image_edge) == (False, 64000, 1440)
     assert runner.settings_for(w2, model="deepseek-flash").model == "deepseek-flash"
     s = runner.settings_for(w2, provider="openrouter")                # the workspace's model went with its provider
     assert (s.provider, s.model) == ("openrouter", DEFAULT_MODEL)

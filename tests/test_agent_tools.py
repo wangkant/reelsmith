@@ -179,12 +179,12 @@ def pictures(folder: Path, names: list[str]) -> list[Path]:
     return [folder / n for n in names]
 
 
-def answering(demo, text: str, ok: bool = True):
+def answering(demo, text: str, ok: bool = True, tool: str = "preview"):
     @rtools.tool
-    def shows(project: str) -> str:
+    def shows(project: str, name: str = "") -> str:
         """A tool whose result names pictures."""
         return rtools.ToolResult(text, ok)
-    return AT.reelsmith_tool("shows", shows, demo.project, demo.scope)
+    return AT.reelsmith_tool(tool, shows, demo.project, demo.scope)
 
 
 def test_the_pictures_a_result_names_come_with_it(demo):
@@ -217,10 +217,20 @@ def test_sheets_go_first_and_the_count_is_capped(demo):
     assert answering(demo, text).run({}).images == [model[0], batch[0], model[1]]
 
 
-def test_a_failed_result_sends_no_pictures(demo):
-    still = pictures(demo.project / "build" / "stills", ["still_0000.png"])[0]
-    r = answering(demo, f"preview failed (render): see {still}", ok=False).run({})
-    assert r.error and r.images == [] and AT.PICTURES_LINE not in r.text
+def test_a_failed_render_sends_the_pictures_it_names(demo):
+    still = pictures(demo.project / "build" / "inspect", ["still_00570.png"])[0]
+    r = answering(demo, f"NOT DELIVERED (stopped at layout)\nstills of the flagged moments: {still}", ok=False,
+                  tool="render").run({})
+    assert r.error and r.images == [still] and AT.PICTURES_LINE in r.text
+
+
+def test_listings_only_name_their_pictures(demo):
+    pictures(demo.project / "assets", ["granny_sheet.png", "cup.png"])
+    listing = "granny_sheet  image  assets/granny_sheet.png  32x18\ncup  image  assets/cup.png  32x18"
+    for tool in ("assets", "describe", "check", "stock"):
+        r = answering(demo, listing, tool=tool).run({})
+        assert r.images == [] and AT.PICTURES_LINE not in r.text, tool
+    assert answering(demo, listing, tool="stock").run({"name": "pose:shrug"}).images     # one item in full
 
 
 def test_a_model_without_images_gets_none_and_no_promise_of_them(demo):

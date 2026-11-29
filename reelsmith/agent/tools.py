@@ -42,6 +42,9 @@ LIST_SHOWN = 500
 PICTURES_MAX = 20               # a 150 s film's review is 19 sheets
 STILLS_WITH_SHEETS = 4          # the sheets already show the stills; a few at full size for detail
 PICTURES_LINE = "(look at these pictures, sent with this result, before the next step:"
+# tools that make or show pictures; listings (assets, describe, check, stock without a name) only name them
+PICTURE_TOOLS = {"preview", "render", "review", "draw", "draw_many", "animate", "tween", "parallax", "capture",
+                 "import_asset", "take", "frames", "scenes", "stock", "run_script"}
 _PRUNE_DIRS = {".git", "node_modules", "__pycache__"}
 
 
@@ -172,8 +175,8 @@ def reelsmith_tool(name: str, fn, project: Path, scope: guard.Scope) -> Tool:
             result = fn(**kwargs)
         ok = getattr(result, "ok", True)
         text, images = str(result), []
-        if ok:
-            text, images = with_pictures(project, text)
+        if name in PICTURE_TOOLS and (name != "stock" or str(args.get("name") or "").strip()):
+            text, images = with_pictures(project, text)     # a failed render's stills and rejected cut too
         return ToolResult(_cap(text), images=images, error=not ok)
     return Tool(name, meta.description, meta.parameters, _safe(name, run))
 
