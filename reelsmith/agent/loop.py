@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import copy
-import io
 import json
 import re
 import time
@@ -17,6 +16,7 @@ import uuid
 from pathlib import Path
 
 from ..guard import brief_input
+from ..pictures import jpeg
 
 NUDGE = "(runner) continue, or say you are done."
 STOPPED = "stopped by the person"
@@ -54,22 +54,7 @@ def _usage_row(usage: dict) -> dict:
 
 def encode_image(path, max_edge: int = 1280) -> str:
     """A data URL of the image downscaled to max_edge, as JPEG q85 (alpha flattened on white)."""
-    from PIL import Image, ImageOps
-    with Image.open(path) as im:
-        im.seek(0)
-        im = ImageOps.exif_transpose(im)
-        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
-            im = im.convert("RGBA")
-            flat = Image.new("RGB", im.size, (255, 255, 255))
-            flat.paste(im, mask=im.getchannel("A"))
-            im = flat
-        else:
-            im = im.convert("RGB")
-        if max_edge and max(im.size) > max_edge:
-            im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=85, optimize=True)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg(path, max_edge)).decode("ascii")
 
 
 class Agent:

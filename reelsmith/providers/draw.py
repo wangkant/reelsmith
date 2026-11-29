@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from ..agentconf import codex_follows_system_proxy
 from ..workspace import project_file
 from .config import (Context, ProviderError, check_id, check_replaceable, context, existing_asset, exe,
                      image_size, project_profile, register_asset, run_tree, safe_tool, tail)
@@ -120,6 +119,13 @@ class ImageProvider:
 
 
 # ------------------------------------------------------------------ codex
+def codex_follows_system_proxy(env=None) -> bool:
+    """With features.respect_system_proxy on, Codex ignores HTTPS_PROXY and goes direct while the OS proxy is off,
+    so an explicit proxy turns the feature off."""
+    env = os.environ if env is None else env
+    return not (env.get("HTTPS_PROXY") or env.get("https_proxy"))
+
+
 def find_codex() -> Path | None:
     """CODEX_EXE, else the newest codex.exe the Windows desktop app unpacked (its bin/<hash>/ changes per update),
     else codex on PATH."""

@@ -11,3 +11,4 @@ npm-install.log
 .cache/
 ledger.jsonl*
 dist/
+uv.lock

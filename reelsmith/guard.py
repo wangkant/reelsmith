@@ -458,9 +458,8 @@ def shadowed_workspace(project) -> Path | None:
 
 
 def check_workspace(scope: Scope) -> str:
-    """'' while the project's workspace is the one the run started with. The codex and dsh sandboxes let the agent
-    write the project folder, where a workspace.json would replace the owner's rules, budget, ledger, keys and
-    providers for every later tool call."""
+    """'' while the project's workspace is the one the run started with. The agent may write the project folder, where
+    a workspace.json would replace the owner's rules, budget, ledger, keys and providers for every later tool call."""
     found, pinned = nearest_workspace(scope.project), scope.workspace
     if found is None and pinned is None or (found and pinned and _real(found) == _real(pinned)):
         return ""

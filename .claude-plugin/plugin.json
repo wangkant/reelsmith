@@ -1,0 +1,22 @@
+{
+  "name": "reelsmith",
+  "version": "0.2.0",
+  "description": "A video editing harness for AI coding agents: the reelsmith MCP tools (a timeline the agent edits, renders and checks, with every preview shown in the result) and the skill that drives them",
+  "author": {
+    "name": "Qiankang Wang"
+  },
+  "homepage": "https://github.com/wangkant/reelsmith",
+  "repository": "https://github.com/wangkant/reelsmith",
+  "license": "Apache-2.0",
+  "keywords": ["video", "video-editing", "mcp", "remotion", "nle"],
+  "mcpServers": {
+    "reelsmith": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--extra", "capture", "--project", "${CLAUDE_PLUGIN_ROOT}", "reelsmith-mcp"],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

@@ -92,7 +92,7 @@ def test_every_reelsmith_command_parses(path):
     assert bad == []
     names = {argv[0] for _, argv in found}
     if path == GUIDE:
-        assert {"doctor", "setup", "new", "edit", "preview", "render"} <= names, names
+        assert {"doctor", "new", "edit", "preview", "render"} <= names, names
 
 
 def test_the_checker_catches_a_wrong_command():

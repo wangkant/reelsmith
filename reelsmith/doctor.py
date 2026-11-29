@@ -57,12 +57,9 @@ DOWNLOAD = {"python": "https://www.python.org/downloads/", "node": "https://node
 KEYS = {
     "OPENROUTER_API_KEY": "speak (narration) and animate (image-to-video); reelsmith run on OpenRouter",
     "OPENAI_API_KEY": "transcribe through OpenAI (the default endpoint); reelsmith run --provider openai",
-    "DEEPSEEK_API_KEY": "reelsmith run on DeepSeek (--provider deepseek, --engine dsh)",
-    "ANTHROPIC_API_KEY": "reelsmith run --engine agent-sdk on Anthropic",
+    "DEEPSEEK_API_KEY": "reelsmith run on DeepSeek (--provider deepseek)",
     "TAVILY_API_KEY": "web search for reelsmith run when the web extra (ddgs) is not installed",
 }
-AGENT_CONFIGS = (("claude-code", ".mcp.json"), ("codex", ".codex/config.toml"),
-                 ("dsh", ".dsh/reelsmith.cordis.yml"), ("cursor", ".cursor/mcp.json"))
 
 
 @dataclass
@@ -151,17 +148,11 @@ def install(tool: str, os_name: str) -> str:
 
 
 def pip_extra(extra: str, os_name: str) -> str:
-    return program(sys.executable, ["-m", "pip", "install", "-e", quote(f"{ROOT}[{extra}]", os_name)], os_name)
-
-
-def reelsmith_command(os_name: str) -> str:
-    """How to run this install's reelsmith: plain when PATH finds it, else by its full path."""
-    scripts = Path(sysconfig.get_path("scripts"))
-    exe = scripts / ("reelsmith.exe" if os_name == "windows" else "reelsmith")
-    found = which("reelsmith")
-    if found and os.path.normcase(os.path.dirname(os.path.abspath(found))) == os.path.normcase(str(scripts)):
-        return "reelsmith"
-    return program(exe, [], os_name)
+    target = quote(f"{ROOT}[{extra}]", os_name)
+    uv = os.environ.get("UV")
+    if uv and not has_module("pip"):            # the plugin's uv environment has no pip
+        return program(uv, ["pip", "install", "--python", quote(sys.executable, os_name), "-e", target], os_name)
+    return program(sys.executable, ["-m", "pip", "install", "-e", target], os_name)
 
 
 def _numbers(text: str) -> tuple[int, ...]:
@@ -337,24 +328,18 @@ def check_whisper(os_name: str) -> Check:
                  pip_extra("transcribe", os_name), enables)
 
 
-def check_watch_window(os_name: str) -> Check:
-    enables = "reelsmith watch as a desktop window of its own (without it, a browser tab), and setup --watch"
-    from .watch import window
-    if not has_module("webview"):
-        return Check("watch window", False, False, "the app extra (pywebview) is not installed",
-                     pip_extra("app", os_name), enables)
-    if os_name == "windows" and os.name == "nt":
-        version = window.webview2_version()
-        if version is None:
-            return Check("watch window", False, False, "pywebview is installed, but the Microsoft Edge WebView2 "
-                                                       "Runtime it draws with is not",
-                         "winget install --id Microsoft.EdgeWebView2Runtime", enables)
-        return Check("watch window", True, False, f"pywebview, WebView2 {version}", enables=enables)
-    return Check("watch window", True, False, "pywebview is installed", enables=enables)
+def check_uv(os_name: str) -> Check:
+    enables = "the Claude Code plugin, which starts the MCP server with `uv run`"
+    found = which("uv")
+    if found:
+        return Check("uv", True, False, f"uv on PATH ({found})", enables=enables)
+    fix = ("powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\""
+           if os_name == "windows" else "curl -LsSf https://astral.sh/uv/install.sh | sh")
+    return Check("uv", False, False, "uv is not on PATH (ask the user before installing it)", fix, enables)
 
 
 def check_on_path(os_name: str) -> Check:
-    enables = "the Claude Code and DSH plugins, which start reelsmith-mcp from PATH (reelsmith setup does not need it)"
+    enables = "MCP clients other than the plugin, which start reelsmith-mcp from PATH"
     found = which("reelsmith-mcp")
     if found:
         return Check("on-path", True, False, f"reelsmith-mcp on PATH ({found})", enables=enables)
@@ -450,56 +435,6 @@ def check_keys(ws: Path | None, os_name: str) -> list[Check]:
     return rows
 
 
-def _agent_command(path: Path) -> str | None:
-    """The command of the reelsmith server an agent config holds; None when it holds none."""
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
-        return None
-    if path.suffix == ".json":
-        try:
-            server = (json.loads(text).get("mcpServers") or {}).get("reelsmith")
-        except (ValueError, AttributeError):
-            return None
-        return str(server.get("command") or "") if isinstance(server, dict) else None
-    if path.suffix == ".toml":
-        m = re.search(r"(?ms)^\s*\[mcp_servers\.\"?reelsmith\"?\]\s*$(.*?)(?=^\s*\[|\Z)", text)
-        if not m:
-            return None
-        cmd = re.search(r'(?m)^\s*command\s*=\s*("(?:[^"\\]|\\.)*")', m.group(1))
-        return json.loads(cmd.group(1)) if cmd else ""
-    cmd = re.search(r'(?m)^\s*command:\s*("(?:[^"\\]|\\.)*")', text)
-    return json.loads(cmd.group(1)) if cmd else ""
-
-
-def check_agents(folders: list[Path], os_name: str) -> Check:
-    """Agent configs in this folder and in the workspace folder (where the setup guide attaches the agent)."""
-    enables = "the reelsmith tools inside a coding agent started in the folder it is set up in"
-    setup = reelsmith_command(os_name)
-    found, broken, fixes = [], [], []
-    for folder in folders:
-        good = []
-        for agent, rel in AGENT_CONFIGS:
-            command = _agent_command(folder / rel)
-            if command is None:
-                continue
-            if command and (os.path.isfile(command) or which(command)):
-                same = os.path.normcase(os.path.abspath(command)) == os.path.normcase(os.path.abspath(sys.executable))
-                good.append(f"{agent} ({rel})" + ("" if same or not os.path.isabs(command) else f", runs {command}"))
-            else:
-                broken.append(f"{agent} ({folder / rel}) runs {command or '(no command)'}, which is missing")
-                fixes.append(in_folder(folder, f"{setup} setup {agent}", os_name))
-        if good:
-            found.append(f"set up in {folder}: {', '.join(good)}")
-    if broken:
-        return Check("agents", False, False, "; ".join([*found, *broken]), then(os_name).join(fixes), enables)
-    if found:
-        return Check("agents", True, False, "; ".join(found), enables=enables)
-    return Check("agents", False, False, f"no coding agent in {' or '.join(map(str, folders))} has reelsmith set up "
-                                         "(<agent>: claude-code, codex, dsh, cursor or generic; run it in the folder "
-                                         "the agent starts in)", f"{setup} setup <agent>", enables)
-
-
 # ------------------------------------------------------------------ report
 def run_checks(workspace=None, cwd=None, os_name: str | None = None) -> dict:
     """Every check, as one JSON-ready report; `ok` is True when every required check passes."""
@@ -507,16 +442,12 @@ def run_checks(workspace=None, cwd=None, os_name: str | None = None) -> dict:
     cwd = Path(os.path.abspath(cwd or os.getcwd()))
     named = workspace is not None and str(workspace).strip() != ""
     ws = Path(os.path.abspath(cwd / Path(workspace).expanduser())) if named else find_workspace_root(cwd)
-    folders = [cwd]
-    if ws is not None and ws.is_dir() and os.path.normcase(str(ws)) != os.path.normcase(str(cwd)):
-        folders.append(ws)
     checks = [check_python(os_name), check_checkout(os_name), check_node(os_name), check_renderer(os_name),
               check_ffmpeg("ffmpeg", os_name), check_ffmpeg("ffprobe", os_name),
               check_workspace(ws, named, cwd, os_name),
               check_remotion_browser(os_name), check_capture(os_name), check_codex(os_name), check_whisper(os_name),
-              check_watch_window(os_name),
               *check_keys(ws if ws is not None and (ws / WORKSPACE_FILE).is_file() else None, os_name),
-              check_agents(folders, os_name), check_on_path(os_name)]
+              check_uv(os_name), check_on_path(os_name)]
     return {"ok": all(c.ok for c in checks if c.required), "reelsmith": __version__, "system": os_name,
             "python": sys.executable, "checkout": str(ROOT), "renderer": str(renderer_dir()),
             "workspace": str(ws) if ws is not None else None, "cwd": str(cwd),

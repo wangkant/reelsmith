@@ -1,6 +1,6 @@
 """Who serves the api engine: an OpenAI-compatible Chat Completions endpoint, its key, request extras and prices.
 
-Built in: openrouter (the default; it reports each call's cost), deepseek (priced from backends.py's peak table),
+Built in: openrouter (the default; it reports each call's cost), deepseek (priced from its peak table),
 openai, and custom (workspace.json runner.base_url and runner.key_env, for any compatible gateway or local server).
 """
 from __future__ import annotations
@@ -9,7 +9,6 @@ import copy
 import dataclasses
 import re
 
-from .. import backends
 from ..workspace import WorkspaceError
 
 DEFAULT = "openrouter"
@@ -20,8 +19,29 @@ OPENAI_URL = "https://api.openai.com/v1"
 PROJECT_URL = "https://github.com/wangkant/reelsmith"
 
 
+@dataclasses.dataclass(frozen=True)
+class Price:
+    """$ per million tokens by kind; `search` is $ per web search."""
+    miss: float
+    hit: float
+    write: float
+    out: float
+    search: float = 0.0
+
+
+# peak prices (off-peak is half); cache writes bill as misses
+DEEPSEEK_PRICES = {
+    "deepseek-flash": Price(miss=0.30, hit=0.006, write=0.30, out=1.20, search=0.00075),
+    "deepseek-v4-pro": Price(miss=1.32, hit=0.044, write=1.32, out=3.96, search=0.00075)}
+
+
+def plain(model) -> str:
+    """deepseek-flash[1m] -> deepseek-flash."""
+    return re.sub(r"\[[^\]]*\]$", "", str(model or "")).strip()
+
+
 def _name(model) -> str:
-    return backends.plain(model).lower()
+    return plain(model).lower()
 
 
 def _n(usage: dict, key: str) -> int:
@@ -41,7 +61,7 @@ class Provider:
     headers: dict = dataclasses.field(default_factory=dict)
     vision: frozenset = frozenset()     # models known to take images
     blind: frozenset = frozenset()      # models known to take none
-    prices: dict | None = None          # model -> backends.Price
+    prices: dict | None = None          # model -> Price
     reports_cost: bool = False          # every response carries its own $ cost
     reasoning_style: str = "openai"     # "openrouter": {"reasoning": {"effort"}}; "openai": reasoning_effort
     dearest_fallback: bool = False      # an unlisted model is priced at the dearest, so an estimate errs high
@@ -99,7 +119,7 @@ PROVIDERS = {
     "deepseek": Provider(
         "deepseek", DEEPSEEK_URL, "DEEPSEEK_API_KEY", "deepseek-flash",
         vision=frozenset({"deepseek-flash"}), blind=frozenset({"deepseek-v4-pro"}),
-        prices=dict(backends.BACKENDS["deepseek"].prices), dearest_fallback=True),
+        prices=dict(DEEPSEEK_PRICES), dearest_fallback=True),
     "openai": Provider("openai", OPENAI_URL, "OPENAI_API_KEY", None),
     "custom": Provider("custom", "", None, None),
 }
@@ -120,7 +140,7 @@ def _prices(raw) -> dict:
                                  "in $ per million tokens")
         inp, outp = float(vals[0]), float(vals[1])
         hit = float(vals[2]) if len(vals) == 3 else inp
-        out[str(model)] = backends.Price(miss=inp, hit=hit, write=inp, out=outp)
+        out[str(model)] = Price(miss=inp, hit=hit, write=inp, out=outp)
     return out
 
 

@@ -7,8 +7,8 @@
   "plugins": [
     {
       "name": "reelsmith",
-      "source": "./integrations/claude-code",
-      "description": "A video editing harness for AI coding agents: the reelsmith MCP tools and the skill that drives them. Needs reelsmith installed (reelsmith-mcp on PATH).",
+      "source": "./",
+      "description": "A video editing harness for AI coding agents: the reelsmith MCP tools and the skill that drives them. Needs uv, Node.js 20+ and ffmpeg.",
       "category": "media"
     }
   ]

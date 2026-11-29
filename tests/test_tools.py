@@ -610,25 +610,6 @@ def test_render_delivers_and_review(project, monkeypatch):
 
 
 @needs_ffmpeg
-def test_render_tells_the_running_file_its_stages(project, monkeypatch):
-    from reelsmith.watch import presence
-    written = []
-    real = presence._write
-    monkeypatch.setattr(presence, "_write", lambda path, row: written.append(dict(row)) or real(path, row))
-    monkeypatch.setattr(presence, "WRITE_EVERY_S", 0)              # every step, so the test sees each one
-    monkeypatch.setattr(R, "run_node", FakeNode())
-    assert T.render(str(project.path)).ok
-    steps = [(w["stage"], w["progress"]) for w in written]
-    assert steps[0] == (None, None) and all(w["tool"] == "render" for w in written)
-    stages = [s for i, (s, _) in enumerate(steps) if i == 0 or s != steps[i - 1][0]]
-    assert stages == [None, "check", "layout", "film", "master", "film check"]
-    assert ("layout", 1.0) in steps and ("film", 0.5) in steps and ("film", 1.0) in steps
-    assert not (project.path / ".history" / "running.json").exists()
-    activity = json.loads((project.path / ".history" / "activity.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert activity["tool"] == "render" and activity["text"].startswith("DELIVERED:")
-
-
-@needs_ffmpeg
 def test_review_watches_the_film_a_second_at_a_time_with_the_voice(project, monkeypatch):
     line = lambda i, text, t0, t1: types.SimpleNamespace(i=i, text=text, t0=t0, t1=t1)  # noqa: E731
     (project.path / "out").mkdir()

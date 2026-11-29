@@ -21,6 +21,8 @@ from pydantic import ValidationError
 
 from .. import guard
 from .. import tools as rtools
+from ..pictures import PICTURE_TOOLS, PICTURES_LINE, PICTURES_MAX, STILLS_WITH_SHEETS, shows_pictures  # noqa: F401
+from ..pictures import with_pictures as _with_pictures
 from ..workspace import ROOT_FENCE, locale_for
 from . import web as W
 
@@ -39,12 +41,6 @@ GREP_SHOWN = 200
 GREP_FILES = 5000
 GREP_FILE_BYTES = 2 << 20
 LIST_SHOWN = 500
-PICTURES_MAX = 20               # a 150 s film's review is 19 sheets
-STILLS_WITH_SHEETS = 4          # the sheets already show the stills; a few at full size for detail
-PICTURES_LINE = "(look at these pictures, sent with this result, before the next step:"
-# tools that make or show pictures; listings (assets, describe, check, stock without a name) only name them
-PICTURE_TOOLS = {"preview", "render", "review", "draw", "draw_many", "animate", "tween", "parallax", "capture",
-                 "import_asset", "take", "frames", "scenes", "stock", "run_script"}
 _PRUNE_DIRS = {".git", "node_modules", "__pycache__"}
 
 
@@ -175,31 +171,15 @@ def reelsmith_tool(name: str, fn, project: Path, scope: guard.Scope) -> Tool:
             result = fn(**kwargs)
         ok = getattr(result, "ok", True)
         text, images = str(result), []
-        if name in PICTURE_TOOLS and (name != "stock" or str(args.get("name") or "").strip()):
+        if shows_pictures(name, args):
             text, images = with_pictures(project, text)     # a failed render's stills and rejected cut too
         return ToolResult(_cap(text), images=images, error=not ok)
     return Tool(name, meta.description, meta.parameters, _safe(name, run))
 
 
 def with_pictures(project: Path, text: str) -> tuple[str, list[Path]]:
-    """The pictures a result names, sheets first, as images for the model, and a line saying which those are; the
-    rest stay named only."""
-    try:
-        root = Path(project).resolve()
-        named = rtools.pictures_named(root, text)
-    except Exception:  # noqa: BLE001 - the result matters more than its pictures
-        return text, []
-    if not named:
-        return text, []
-    sheets = [f for f in named if rtools.is_sheet(f)][:PICTURES_MAX]
-    room = min(PICTURES_MAX - len(sheets), STILLS_WITH_SHEETS if sheets else PICTURES_MAX)
-    stills = [f for f in named if f not in sheets][:room]
-    shown = sheets + stills
-    line = f"{PICTURES_LINE} {', '.join(shown)}"
-    rest = [f for f in named if f not in shown]
-    if rest:
-        line += f"; named only ({len(rest)}, open with read_file if needed): {', '.join(rest)}"
-    return f"{text}\n{line})", [root / f for f in shown]
+    """pictures.with_pictures, naming this toolbox's read_file for the pictures not sent."""
+    return _with_pictures(project, text, "read_file")
 
 
 def reelsmith_tools(project: Path, scope: guard.Scope, group: str = "all") -> list[Tool]:

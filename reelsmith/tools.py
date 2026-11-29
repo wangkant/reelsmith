@@ -1,14 +1,11 @@
 """Every agent-facing tool (spec 10) as a plain function returning text. The MCP server, the CLI and the runner call
 these. No tool raises: a failure comes back as text that says what to do, with `ok` False on the result."""
-import contextvars
 import functools
 import importlib
-import inspect
 import json
 import os
 import re
 import shutil
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -17,7 +14,6 @@ from . import render as R
 from .checks import check_project, platform_of
 from .media import run_tree
 from .profiles import PLAYBOOKS, ProfileError, choose, fps_label, parse_canvas
-from .watch import presence
 from .workspace import (PROJECT_FILE, WorkspaceError, find_workspace, profile_for, project_file, project_root,
                         root_fence)
 
@@ -77,98 +73,14 @@ def tool(fn):
         if isinstance(result, ToolResult):
             return result
         return _ok(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=1))
-    return _logged(fn.__name__, wrapper)
-
-
-UNLOGGED = {"manual", "notes", "library", "describe", "assets", "stock"}     # read-only chatter
-ACTIVITY_LOG = ".history/activity.jsonl"
-ACTIVITY_KEEP = 1000
-ACTIVITY_TEXT = 4000
-ACTIVITY_FILES = 12
-_PICTURE = r"\.(?:png|jpe?g|webp|gif)"
-_NAMED_FILE = re.compile(r"(?:^|(?<=[\s:(\[\"'=,]))\x00?((?:" + "|".join(presence.SERVED)
-                         + r")/[^\s,;\"'()\[\]<>|*?]*?" + _PICTURE + r")(?![A-Za-z0-9_])", re.I)
-_SHEET = re.compile(r"^(?:contact|sheet[_-]|sweep-)|_sheet\.", re.I)     # contact, review, draw-batch, sweep, model
-_CALL = contextvars.ContextVar("reelsmith_call", default=None)
-
-
-def _logged(name: str, call):
-    """A call on a project leaves a line in its activity log and, while it runs, .history/running.json (what
-    `reelsmith watch` shows); it may open the watch window the user asked for."""
-    if name in UNLOGGED:
-        return call
-
-    @functools.wraps(call)
-    def wrapper(*args, **kwargs):
-        project = args[0] if args else kwargs.get("project")
-        if not isinstance(project, str):
-            return call(*args, **kwargs)
-        started, before = time.monotonic(), _batch_mark(project)
-        root = _existing(project)
-        opened = root is not None and presence.maybe_open(root)
-        mark = presence.Running(root, name).start() if root is not None else None
-        token = _CALL.set(mark)
-        try:
-            result = call(*args, **kwargs)
-        finally:
-            _CALL.reset(token)
-            if mark is not None:
-                mark.end()
-        if root is None and (root := _existing(project)) is not None:      # new_project made it
-            opened = presence.maybe_open(root)
-        if opened:
-            result = ToolResult(f"{result}\n{presence.OPENED_LINE}", result.ok)
-        _log_activity(project, name, result, time.monotonic() - started, before, _sources(call, args, kwargs, root))
-        return result
     return wrapper
 
 
-def _existing(project: str) -> Path | None:
-    try:
-        return _project(project)
-    except (ToolInputError, OSError, ValueError):
-        return None
-
-
-def _progress(stage: str, progress: float | None = None) -> None:
-    """render's and preview's stages, passed on to the running call's running.json."""
-    mark = _CALL.get()
-    if mark is not None:
-        mark.update(stage, progress)
-
-
-def _progress_of_call():
-    """_progress bound to this call now: render.mjs's lines are heard on a reader thread, which does not see the
-    call's context."""
-    mark = _CALL.get()
-
-    def heard(stage: str, progress: float | None = None) -> None:
-        if mark is not None:
-            mark.update(stage, progress)
-    return heard
-
-
-def _sources(call, args, kwargs, root: Path | None) -> list[str]:
-    """The picture an animated clip starts from (its result names only the clip)."""
-    try:
-        aid = inspect.signature(call).bind_partial(*args, **kwargs).arguments.get("image_asset")
-        if root is None or not isinstance(aid, str):
-            return []
-        entry = (json.loads((root / PROJECT_FILE).read_text(encoding="utf-8-sig")).get("assets") or {}).get(aid)
-        return [str(entry["path"])] if isinstance(entry, dict) and entry.get("path") else []
-    except (TypeError, ValueError, OSError, AttributeError):
-        return []
-
-
-def named_files(root: Path, text: str, first: list[str] = ()) -> list[str]:
-    """Project-relative paths of the pictures `text` names that exist in the folders the watch window serves, in the
-    order named, at most ACTIVITY_FILES (contact sheets are kept when stills crowd them out)."""
-    found = pictures_named(root, text, first)
-    if len(found) <= ACTIVITY_FILES:
-        return found
-    sheets = [f for f in found if is_sheet(f)][:ACTIVITY_FILES]
-    others = [f for f in found if f not in sheets][:ACTIVITY_FILES - len(sheets)]
-    return [f for f in found if f in sheets or f in others]
+_PICTURE = r"\.(?:png|jpe?g|webp|gif)"
+PICTURE_FOLDERS = ("assets", "voice", "out", "build")     # the project folders whose pictures a result may name
+_NAMED_FILE = re.compile(r"(?:^|(?<=[\s:(\[\"'=,]))\x00?((?:" + "|".join(PICTURE_FOLDERS)
+                         + r")/[^\s,;\"'()\[\]<>|*?]*?" + _PICTURE + r")(?![A-Za-z0-9_])", re.I)
+_SHEET = re.compile(r"^(?:contact|sheet[_-]|sweep-)|_sheet\.", re.I)     # contact, review, draw-batch, sweep, model
 
 
 def is_sheet(rel: str) -> bool:
@@ -177,7 +89,7 @@ def is_sheet(rel: str) -> bool:
 
 
 def pictures_named(root: Path, text: str, first: list[str] = ()) -> list[str]:
-    """Every picture named_files finds, uncapped."""
+    """Project-relative paths of the pictures `text` names that exist in the project, in the order named."""
     for form in sorted({str(root), root.as_posix()}, key=len, reverse=True):
         text = text.replace(form + "\\", "\x00").replace(form + "/", "\x00")
     found: list[str] = []
@@ -189,42 +101,6 @@ def pictures_named(root: Path, text: str, first: list[str] = ()) -> list[str]:
         if path is not None and path.is_file():
             found.append(rel)
     return found
-
-
-def _batch_mark(project: str):
-    try:
-        return (_project(project) / ".history" / "log.jsonl").stat().st_mtime_ns
-    except (ToolInputError, OSError):
-        return None
-
-
-def _log_activity(project: str, name: str, result: ToolResult, seconds: float, before,
-                  sources: list[str] = ()) -> None:
-    """Never the arguments, only the result (masked) and the pictures it names; never fails the tool."""
-    try:
-        root = _project(project)
-        batch = None
-        if _batch_mark(project) != before:
-            last = (root / ".history" / "log.jsonl").read_text(encoding="utf-8").splitlines()[-1]
-            batch = int(json.loads(last)["n"])
-        from .watch.state import tidier
-        text = tidier(root)(str(result))            # keys masked, paths relative: no folder layout on disk
-        row = {"ts": datetime.now().isoformat(timespec="seconds"), "tool": name, "ok": bool(result.ok),
-               "seconds": round(seconds, 2), "summary": text.split("\n", 1)[0][:300], "batch": batch,
-               "files": named_files(root, str(result), sources), "text": text[:ACTIVITY_TEXT]}
-        asked = presence.origin(root) or {}             # the watch window's chat turn or action that made the call
-        row.update({k: asked[k] for k in ("turn", "action") if k in asked})
-        path = root / ACTIVITY_LOG
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        if len(lines) > ACTIVITY_KEEP:
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            tmp.write_text("".join(lines[-ACTIVITY_KEEP:]), encoding="utf-8", newline="\n")
-            os.replace(tmp, path)
-    except Exception:  # noqa: BLE001 - the log is for watching; the tool's result matters more
-        pass
 
 
 def _project(project: str, must_exist: bool = True) -> Path:
@@ -709,7 +585,7 @@ def preview(project: str, times: list[float | str] | float | str = [],  # noqa: 
     if not times and not sweep and (root / "story.json").is_file():
         times = _mod("story").preview_times(root)
         scenes_note = "one still per story scene (its start + 0.6 s) and per shot" if times else ""
-    res = R.preview(root, times, sweep=bool(sweep), progress=_progress_of_call())
+    res = R.preview(root, times, sweep=bool(sweep))
     if not res.get("ok"):
         if res.get("stage") == "component":         # leads with "component X crashed at File.tsx:N"
             return _fail(_lines([str(res.get("error"))], 120))
@@ -813,12 +689,12 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
     result names (sent with it, or open them with Read) before the next step."""
     root = _project(project)
     if draft:
-        res = R.draft(root, start, end, scale, progress=_progress_of_call())
+        res = R.draft(root, start, end, scale)
         text = _draft_text(res)
         return _watched(root, text, res["film"], res["from_s"]) if res.get("ok") else text
     if start not in ("", None) or end not in ("", None):
         raise ToolInputError("start and end are for a draft (draft=true): a delivered film is always the whole film")
-    rep = R.render(root, progress=_progress_of_call())
+    rep = R.render(root)
     text = _render_text(rep)
     if rep.get("ok"):
         return _watched(root, text)
@@ -1134,7 +1010,7 @@ def animate(project: str, id: str, image_asset: str, motion: str, seconds: float
 
 
 def _motion(name: str, project: str, **kwargs) -> ToolResult:
-    text, is_error = getattr(_mod("motion"), name)(_project(project), progress=_progress_of_call(), **kwargs)
+    text, is_error = getattr(_mod("motion"), name)(_project(project), **kwargs)
     return ToolResult(str(text), not is_error)
 
 
@@ -1179,7 +1055,7 @@ def sound(project: str, id: str, kind: str, seconds: float, seed: int | None = N
     drum, cymbal, badum, footsteps (an unknown kind lists what each sounds like). The same seed gives the same sound
     (default: from the id); gain_db shifts the level, never past -1 dBTP. Reports loudness, peak, the low/mid/high power
     split (nobody hears it) and a clip ready for edit."""
-    text, is_error = _mod("sound").sound(_project(project), progress=_progress_of_call(), id=_id_arg(id), kind=kind,
+    text, is_error = _mod("sound").sound(_project(project), id=_id_arg(id), kind=kind,
                                          seconds=seconds, seed=seed, gain_db=gain_db)
     return ToolResult(str(text), not is_error)
 

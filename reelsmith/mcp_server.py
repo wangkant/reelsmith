@@ -1,10 +1,12 @@
-"""MCP server: every reelsmith tool for Claude Code, Codex, DeepSeek Harness, Cursor, the runner or any MCP client.
+"""MCP server: every reelsmith tool for Claude Code (the plugin starts it), the headless runner or any MCP client.
 
 Each tool is tools.py's function as is: same parameters, its docstring as the description, its text as the result
-(flagged is_error when the call failed or found blocking problems). stdio by default; `--http` serves streamable HTTP
-on a loopback address, or on any address with --allow-remote and a bearer token.
+(flagged is_error when the call failed or found blocking problems), followed by the pictures the result names as
+images (pictures.py, the rule the headless loop follows). stdio by default; `--http` serves streamable HTTP on a
+loopback address, or on any address with --allow-remote and a bearer token.
 """
 import argparse
+import base64
 import hmac
 import inspect
 import ipaddress
@@ -16,10 +18,10 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import ValidationError
 
-from . import __version__, tools
+from . import __version__, pictures, tools
 
 INSTRUCTIONS = """reelsmith is your video editing app: you edit an NLE-style project (tracks, clips, keyframes, text,
 shapes, components) with edit; reelsmith renders, measures layout and enforces delivery. Any canvas, any language;
@@ -33,11 +35,16 @@ render -> review; render(draft=true) is a quick look at a stretch as video, expo
 speak, animate and transcribe cost money and draw spends Codex tries: they estimate first and refuse over budget.
 When the presets and the kit fall short, write components and equip yourself: add_package brings npm libraries in,
 run_script runs a sandboxed Node script of yours that makes files (manual: Bring your own tools).
+A result that names pictures (stills, sheets, drawings) carries the first few as images after its text: look at
+them; it names the rest for Read.
 Failures come back as text that says what to do."""
 
-ROOT = Path(__file__).resolve().parent.parent
 TOKEN_ENV = "REELSMITH_MCP_TOKEN"
-GUARD_ENV = "REELSMITH_GUARD_PROJECT"
+IMAGES_ENV = "REELSMITH_MCP_IMAGES"
+# the client keeps every result in its history and nothing elides old images: few per result, at about the size
+# the model API scales them down to anyway (~1.15 MP)
+MCP_IMAGES = 6
+MCP_EDGE = 1200
 DEFAULT_PORT = 8765
 MIN_TOKEN = 16
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
@@ -80,49 +87,35 @@ class Server(MCPServer):
 mcp = Server("reelsmith", instructions=INSTRUCTIONS, version=__version__)
 
 
-def guard_scope():
-    """With REELSMITH_GUARD_PROJECT set (the runner's codex and dsh engines), every call is held to that project, its
-    workspace and the runner guard's rules for paths and URLs, as on the other engines."""
-    project = os.environ.get(GUARD_ENV)
-    if not project:
-        return None
-    from . import guard
-    from .workspace import WORKSPACE_FILE, Workspace, find_workspace, project_root
-    root = project_root(project)
-    # the runner sets REELSMITH_ROOT to the workspace it started with: a workspace.json the agent wrote into the
-    # project since then (its sandbox may write there) must not become a later session's workspace
-    fence = os.environ.get("REELSMITH_ROOT")
-    home = Path(fence).expanduser().resolve() if fence else None
-    if home is not None and (home == root or home in root.parents) and (home / WORKSPACE_FILE).is_file():
-        ws = Workspace.load(home)
-    else:
-        ws = find_workspace(root)
-    return guard.scope_for(root, ws, extra_read=[ROOT / "docs", ROOT / "renderer" / "src"])
-
-
-GUARD = guard_scope()
-
-
-def _refusal(kwargs: dict) -> str:
-    if GUARD is None:
-        return ""
-    from . import guard
+def images_per_result() -> int:
+    """REELSMITH_MCP_IMAGES: how many pictures a result sends (0 = none, names only), MCP_IMAGES when unset or bad."""
+    raw = os.environ.get(IMAGES_ENV, "").strip()
     try:
-        return guard.check_mcp(kwargs, GUARD)
-    except Exception as exc:  # noqa: BLE001 - fail closed, like the runner's hook
-        return f"The guard failed on this call ({type(exc).__name__}): try another way."
+        return max(0, min(pictures.PICTURES_MAX, int(raw))) if raw else MCP_IMAGES
+    except ValueError:
+        return MCP_IMAGES
+
+
+def content(fn_name: str, kwargs: dict, result) -> list:
+    """The result's text, then the pictures it names as JPEG images (sheets first)."""
+    text, files = str(result), []
+    if pictures.shows_pictures(fn_name, kwargs) and kwargs.get("project"):
+        text, files = pictures.with_pictures(kwargs["project"], text, "Read", images_per_result())
+    blocks = [TextContent(type="text", text=text)]
+    for path in files:
+        try:
+            data = base64.b64encode(pictures.jpeg(path, MCP_EDGE)).decode("ascii")
+        except Exception:  # noqa: BLE001 - an unreadable picture stays named in the text
+            continue
+        blocks.append(ImageContent(type="image", data=data, mime_type="image/jpeg"))
+    return blocks
 
 
 def _expose(fn) -> None:
-    """Register `fn` under its own name with its own signature and docstring; results become text content."""
+    """Register `fn` under its own name with its own signature and docstring; results become text and images."""
     def call(**kwargs) -> CallToolResult:
-        why = _refusal(kwargs)
-        if why:
-            return CallToolResult(content=[TextContent(type="text", text=f"Refused by the run's guard: {why}")],
-                                  is_error=True)
         result = fn(**kwargs)
-        return CallToolResult(content=[TextContent(type="text", text=str(result))],
-                              is_error=not getattr(result, "ok", True))
+        return CallToolResult(content=content(fn.__name__, kwargs, result), is_error=not getattr(result, "ok", True))
 
     call.__signature__ = inspect.signature(fn).replace(return_annotation=CallToolResult)
     call.__name__ = call.__qualname__ = fn.__name__

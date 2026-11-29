@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from reelsmith import agentconf, cli, doctor
+from reelsmith import cli, doctor
 
 draw = importlib.import_module("reelsmith.providers.draw")   # the package exports a draw() too
 
@@ -22,7 +22,7 @@ def machine(tmp_path, monkeypatch):
     m = types.SimpleNamespace(
         os="linux", calls=[], modules={"playwright", "faster_whisper"}, browsers=["Google Chrome (/opt/google/chrome)"],
         codex=Path("/usr/bin/codex"), python=(3, 12, 1),
-        paths={name: f"/usr/bin/{name}" for name in ("node", "npm", "ffmpeg", "ffprobe", "apt-get", "reelsmith-mcp")},
+        paths={name: f"/usr/bin/{name}" for name in ("node", "npm", "ffmpeg", "ffprobe", "apt-get", "reelsmith-mcp", "uv")},
         versions={"node": "v22.11.0", "ffmpeg": "ffmpeg version 7.1 Copyright (c) the FFmpeg developers",
                   "ffprobe": "ffprobe version 7.1 Copyright (c) the FFmpeg developers"})
 
@@ -38,7 +38,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, "chromium_browsers", lambda os_name: list(m.browsers))
     monkeypatch.setattr(doctor, "system", lambda: m.os)
     monkeypatch.setattr(draw, "find_codex", lambda: m.codex)
-    for name in doctor.KEYS:
+    for name in (*doctor.KEYS, "UV"):
         monkeypatch.delenv(name, raising=False)
     m.renderer = tmp_path / "renderer"
     modules = m.renderer / "node_modules"
@@ -80,6 +80,7 @@ def test_a_ready_machine_passes_and_reports_json(machine, capsys):
     assert all(got[name]["ok"] for name in required)
     assert "22.11.0" in got["node"]["detail"] and "7.1" in got["ffmpeg"]["detail"]
     assert got["capture"]["ok"] and got["codex"]["ok"] and got["faster-whisper"]["ok"] and got["on-path"]["ok"]
+    assert got["uv"]["ok"] and "plugin" in got["uv"]["enables"]
     assert not got["remotion-browser"]["ok"] and "remotion browser ensure" in got["remotion-browser"]["fix"]
     assert all(not c["ok"] and c["enables"] for name, c in got.items() if name.startswith("key:"))
     assert {cmd[1] for cmd in machine.calls} <= {"--version", "-version"}      # versions only, nothing else runs
@@ -144,34 +145,32 @@ def test_remotion_browser_found(machine):
     assert got["ok"] and "149.0.7790.0" in got["detail"] and got["fix"] == ""
 
 
-def test_the_watch_window(machine, monkeypatch):
-    from reelsmith.watch import window
-    machine.modules = {"webview"}
-    got = rows(doctor.run_checks())["watch window"]
-    assert got["ok"] and not got["required"] and got["fix"] == "" and "pywebview" in got["detail"]
-    if os.name == "nt":                     # the WebView2 runtime is read from the registry
-        monkeypatch.setattr(window, "webview2_version", lambda: None)
-        got = rows(doctor.run_checks(os_name="windows"))["watch window"]
-        assert not got["ok"] and "WebView2" in got["detail"] and "EdgeWebView2Runtime" in got["fix"]
-        monkeypatch.setattr(window, "webview2_version", lambda: "142.0.1.2")
-        assert "WebView2 142.0.1.2" in rows(doctor.run_checks(os_name="windows"))["watch window"]["detail"]
-
-
 def test_optional_tools_missing_never_fail_the_run(machine):
     machine.modules = set()
     machine.codex = None
     machine.paths.pop("reelsmith-mcp")
+    machine.paths.pop("uv")
     report = doctor.run_checks()
     got = rows(report)
     assert report["ok"]
-    for name, extra in (("capture", "[capture]"), ("faster-whisper", "[transcribe]"), ("watch window", "[app]")):
+    for name, extra in (("capture", "[capture]"), ("faster-whisper", "[transcribe]")):
         assert not got[name]["ok"] and not got[name]["required"] and f"{ROOT}{extra}" in got[name]["fix"]
         assert got[name]["fix"].startswith(doctor.quote(sys.executable, "linux") + " -m pip install -e")
     assert got["codex"]["fix"] == "npm install -g @openai/codex" and "codex login" in got["codex"]["detail"]
-    assert not got["on-path"]["ok"]
+    assert not got["on-path"]["ok"] and not got["uv"]["ok"] and "astral.sh/uv" in got["uv"]["fix"]
     machine.modules = {"playwright"}
     machine.browsers = []
     assert rows(doctor.run_checks())["capture"]["fix"].endswith("-m playwright install chromium")
+
+
+def test_the_plugins_uv_environment_installs_extras_with_uv(machine, monkeypatch):
+    machine.modules = set()                     # no pip either
+    monkeypatch.setenv("UV", "/opt/uv/bin/uv")
+    fix = rows(doctor.run_checks())["faster-whisper"]["fix"]
+    assert fix == (f"/opt/uv/bin/uv pip install --python {doctor.quote(sys.executable, 'linux')} -e "
+                   f"{doctor.quote(f'{ROOT}[transcribe]', 'linux')}")
+    machine.modules = {"pip"}
+    assert " -m pip install -e" in rows(doctor.run_checks())["faster-whisper"]["fix"]
 
 
 def test_codex_installed_but_not_signed_in(machine, capsys):
@@ -246,49 +245,6 @@ def test_a_named_workspace_must_exist_and_load(machine, tmp_path, capsys):
     code, out = run(capsys, "--json")                    # none named, none found: optional
     got = rows(json.loads(out))["workspace"]
     assert code == 0 and not got["required"] and not got["ok"]
-
-
-def test_agents_set_up_in_this_folder(machine):
-    cwd = machine.cwd
-    spec = agentconf.server_spec()
-    (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {"reelsmith": {"type": "stdio", **spec}}}),
-                                   encoding="utf-8")
-    (cwd / ".codex").mkdir()
-    (cwd / ".codex" / "config.toml").write_text('model = "x"\n\n' + agentconf.codex_table(agentconf.codex_server(spec)),
-                                                encoding="utf-8")
-    (cwd / ".dsh").mkdir()
-    (cwd / ".dsh" / "reelsmith.cordis.yml").write_text(agentconf.dsh_rows(spec), encoding="utf-8")
-    got = rows(doctor.run_checks())["agents"]
-    assert got["ok"] and all(f"{a} (" in got["detail"] for a in ("claude-code", "codex", "dsh"))
-    assert "cursor" not in got["detail"]
-    (cwd / ".cursor").mkdir()
-    gone = str(Path(cwd, "old-venv", "python"))
-    (cwd / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"reelsmith": {**spec, "command": gone}}}),
-                                              encoding="utf-8")
-    got = rows(doctor.run_checks())["agents"]
-    assert not got["ok"] and gone in got["detail"] and got["fix"].endswith(" setup cursor")
-
-
-def test_agents_set_up_in_the_named_workspace_count_from_any_folder(machine, tmp_path):
-    ws = tmp_path / "studio"
-    ws.mkdir()
-    (ws / "workspace.json").write_text("{}", encoding="utf-8")
-    spec = agentconf.server_spec()
-    (ws / ".mcp.json").write_text(json.dumps({"mcpServers": {"reelsmith": spec}}), encoding="utf-8")
-    assert not rows(doctor.run_checks())["agents"]["ok"]                    # cwd is elsewhere, no workspace named
-    got = rows(doctor.run_checks(str(ws)))["agents"]
-    assert got["ok"] and f"set up in {ws}: claude-code (.mcp.json)" in got["detail"]
-    (ws / ".cursor").mkdir()
-    (ws / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"reelsmith": {"command": "/gone/python"}}}),
-                                             encoding="utf-8")
-    got = rows(doctor.run_checks(str(ws)))["agents"]
-    assert not got["ok"] and got["fix"] == doctor.in_folder(ws, f"{doctor.reelsmith_command('linux')} setup cursor",
-                                                            "linux")
-
-
-def test_no_agent_set_up_points_at_setup(machine):
-    got = rows(doctor.run_checks())["agents"]
-    assert not got["ok"] and not got["required"] and got["fix"].endswith(" setup <agent>")
 
 
 def test_commands_are_quoted_for_each_shell():

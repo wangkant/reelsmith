@@ -646,25 +646,15 @@ def test_the_mcp_server_lists_only_the_story_group():
     assert {t.name for t in asyncio.run(M.mcp.list_tools())} == set(T.TOOLS)
 
 
-def test_runner_options_and_prompts_follow_the_story_group(ws, monkeypatch):
-    pytest.importorskip("claude_agent_sdk")
-    import io
-    from reelsmith import guard, runner
+def test_runner_prompts_follow_the_story_group(ws, monkeypatch):
+    from reelsmith import runner
     from reelsmith.workspace import Workspace
     root = ws.parent.parent
-    (root / "workspace.json").write_text(json.dumps({"profile": "vertical", "tools": "story",
-                                                     "runner": {"engine": "agent-sdk"}}), encoding="utf-8")
-    (root / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-test-123456\n", encoding="utf-8")
+    (root / "workspace.json").write_text(json.dumps({"profile": "vertical", "tools": "story"}), encoding="utf-8")
     w = Workspace.load(root)
-    log = runner.SessionLog(ws, io.StringIO())
-    o = runner.build_options(ws, w, runner.settings_for(w), guard.scope_for(ws, w), log)
-    log.close()
-    assert o.mcp_servers["reelsmith"]["env"][T.GROUP_ENV] == "story"
-    assert {t for t in o.allowed_tools if t.startswith(guard.MCP_PREFIX)} == \
-        {guard.MCP_PREFIX + n for n in T.GROUPS["story"]}
-    text = "\n".join([o.system_prompt["append"], runner.first_prompt(ws, "A film.", True),
-                      runner.resume_prompt("x", {}, True), runner.chat_system(ws, w), runner.chat_intro(ws, True),
-                      runner.cli_role(ws, w)])
+    assert runner.story_group(w)
+    text = "\n".join([runner.api_system(ws, w), runner.first_prompt(ws, "A film.", True),
+                      runner.resume_prompt("x", {}, True)])
     assert "story.md" in text and 'story(p, "read")' in text
     served = set(T.GROUPS["story"])
     for name in ("describe", "review", "probe", "frames", "transcribe", "import_asset", "capture", "manual.md"):

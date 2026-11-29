@@ -1,4 +1,4 @@
-"""reelsmith <command> ...: the agent tools, plus app (also bare reelsmith), chat, run, mcp, setup and doctor."""
+"""reelsmith <command> ...: the agent tools, plus run, mcp and doctor."""
 import argparse
 import inspect
 import re
@@ -47,9 +47,6 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("project", help="the project folder (holding project.json)")
         return p
 
-    sub.add_parser("app", help="Open the application on this workspace: every film, requests in several at once, the "
-                               "library and the settings (also `reelsmith` alone in a terminal)", add_help=False)
-    sub.add_parser("chat", help="Work in this terminal: open a film and ask the agent for changes", add_help=False)
     p = cmd("manual", tools.manual)
     p.add_argument("project", nargs="?", default="", help="a project folder: its platform's playbook follows the manual")
     p.add_argument("--part", default="", help='one chapter by its title, e.g. "Tools"')
@@ -161,32 +158,20 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=120, dest="timeout_s", help="seconds (default 120, at most 600)")
     p.add_argument("script", help="a .mjs/.js file in the project, or library/tools/... in the workspace")
     p.add_argument("args", nargs=argparse.REMAINDER, help="passed to the script")
-    sub.add_parser("run", help="run the self-hosted agent on a project (reelsmith run <project> --brief ...)",
+    sub.add_parser("run", help="run the headless agent on a project (reelsmith run <project> --brief ...)",
                    add_help=False)
     sub.add_parser("mcp", help="serve the tools over MCP: stdio, or streamable HTTP with --http", add_help=False)
-    sub.add_parser("setup", help="attach the MCP server and skill to claude-code, codex, dsh, cursor or generic",
-                   add_help=False)
     sub.add_parser("doctor", help="check what reelsmith and its optional tools need on this machine (local, free)",
-                   add_help=False)
-    sub.add_parser("watch", help="open an editor window on a project: watch an agent edit it, ask one for changes",
                    add_help=False)
     return ap
 
 
 def command_parser(name: str) -> argparse.ArgumentParser:
-    """The parser that reads `reelsmith <name> ...`: app, chat, run, mcp, setup, doctor and watch have their own."""
-    if name == "app":
-        from .watch.entry import parser
-    elif name == "chat":
-        from .term.console import parser
-    elif name == "run":
+    """The parser that reads `reelsmith <name> ...`: run, mcp and doctor have their own."""
+    if name == "run":
         from .runner import parser
-    elif name == "watch":
-        from .watch.server import parser
     elif name == "mcp":
         from .mcp_server import parser
-    elif name == "setup":
-        from .agentconf import parser
     elif name == "doctor":
         from .doctor import parser
     else:
@@ -264,14 +249,6 @@ def _call(args) -> tools.ToolResult:
     return tools.TOOLS[c](args.project)            # check, assets, notes, typecheck
 
 
-def _terminal() -> bool:
-    # inline: deciding must not import the session (rich, prompt_toolkit, the watch server)
-    try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except (AttributeError, ValueError):
-        return False
-
-
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -279,27 +256,15 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["app"] or (not argv and _terminal()):
-        from .watch.entry import main as app
-        return app(argv[1:])
-    if argv[:1] == ["chat"]:
-        from .term.console import main as chat
-        return chat(argv[1:])
     if argv[:1] == ["run"]:
         from .runner import main as run
         return run(argv[1:])
     if argv[:1] == ["mcp"]:
         from .mcp_server import main as serve
         return int(serve(argv[1:]) or 0)
-    if argv[:1] == ["setup"]:
-        from .agentconf import main as setup
-        return setup(argv[1:])
     if argv[:1] == ["doctor"]:
         from .doctor import main as doctor
         return doctor(argv[1:])
-    if argv[:1] == ["watch"]:
-        from .watch.server import main as watch
-        return watch(argv[1:])
     args = _parser().parse_args(argv)
     try:
         result = _call(args)

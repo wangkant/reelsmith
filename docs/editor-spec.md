@@ -24,10 +24,9 @@ own guide is [manual.md](manual.md); the component kit is documented in [kit.md]
 <workspace>/                      the nearest folder at or above the project that holds workspace.json
   workspace.json                  profile, locale, profiles, fonts, theme, providers, budget, runner (all optional)
   rules.json                      the owner's rules {"hard": {...}, "advice": {...}} (optional)
-  .env                            keys (OPENROUTER_API_KEY, ANTHROPIC_API_KEY, ...); never printed or shown to the agent
+  .env                            keys (OPENROUTER_API_KEY, OPENAI_API_KEY, ...); never printed or shown to the agent
   ledger.jsonl                    paid calls (section 9.6)
-  .cache/                         narration line cache (tts/), draw.log, animate work files, the type-check config,
-                                  the runner's DSH home (dsh/)
+  .cache/                         narration line cache (tts/), draw.log, animate work files, the type-check config
   library/
     NOTES.md                      the agent's notes (tools notes / note)
     components/<Name>.tsx         the agent's own components (section 6)
@@ -42,7 +41,7 @@ own guide is [manual.md](manual.md); the component kit is documented in [kit.md]
     build/                        regenerable: resolved*.json, stills/, inspect/, review/, footage/<name>/ (stills of
                                   sources from frames and scenes), fonts/ (the workspace's fonts, linked for the
                                   renderer), segments.json, report.json (latest render attempt), run_state.json,
-                                  agent_messages.json, dsh-patch.yml and logs of the runner
+                                  agent_messages.json and logs of the runner
     out/film.mp4                  the delivered film; out/meta.json (meta + duration, profile, render time);
                                   out/report.json (the delivered film's report); out/run_report.json (runner)
     .history/NNNN.json            a snapshot of project.json before each applied edit batch (undo); log.jsonl,
@@ -84,7 +83,7 @@ looked up in the process environment.
 | `theme` | `name` (`paper` or `night`) and token overrides; a project's `theme` is laid over it |
 | `providers` | per-tool provider settings (section 9); each section is merged over the defaults |
 | `budget` | `per_project_usd` (default 1.0) and `min_balance_usd` (default 5.0), section 9.6 |
-| `runner` | defaults for `reelsmith run`: `engine` (`api` or `agent-sdk`), `provider` or `backend`, `model`, budget, limits and the api engine's settings (section 11) |
+| `runner` | defaults for `reelsmith run`: `provider`, `model`, budget, limits and the loop's settings (section 11) |
 
 A malformed `locale`, `profiles` or `fonts` entry makes every tool report the workspace problem until it is fixed.
 
@@ -770,7 +769,11 @@ no balance to read) and settled at the estimate of what was sent. The local prov
 Each takes `project` (the path of the folder holding project.json, or of project.json itself) first where it
 applies and returns text; structured results are JSON inside the text. A result is flagged as an error (MCP
 `is_error`, CLI exit status 1) when the call failed or found blocking problems. No tool raises to the client.
-DeepSeek Harness gets them, with contact sheets as images, a Video editor mode and a panel: integrations/dsh.
+Over MCP, a result that names pictures (the stills and sheets of `preview`, `render` and `review`, drawings, takes,
+`frames`, `scenes`, imports and captures; `stock` only with a name) is followed by those pictures as JPEG image
+content, at most 1440 px on the longer edge: contact sheets first, then up to 4 stills beside them (20 stills when
+there is no sheet), at most 20 in all, and a last text line naming those sent and those only named. The headless
+runner's loop attaches the same pictures by the same rule (`reelsmith/pictures.py`).
 
 ### 10.1 Transports
 
@@ -788,59 +791,19 @@ variable and a root (`--root` or `REELSMITH_ROOT`), or the command exits with st
 HTTP and says so, so a remote bind belongs behind TLS (a reverse proxy) on a trusted network. While the token
 variable is set, every request needs `Authorization: Bearer <token>` and is answered 401 without it, loopback included.
 
-With `REELSMITH_GUARD_PROJECT` set to a project folder, the server checks every call with the runner guard's MCP
-rules (section 11) before it runs: one project, its workspace, paths the session may read, public http(s) URLs. The
-workspace is the one at `REELSMITH_ROOT` when that folder holds `workspace.json` (the runner sets it to the run's
-workspace), else the project's when the server starts; while the nearest `workspace.json` at or above the project is
-another one (say one the agent wrote into the project, which the codex and dsh sandboxes let it write), every call is
-refused, so no tool runs on settings, rules, keys or a budget the agent chose. A refused call returns an error result
-that starts with `Refused by the run's guard`. The codex and dsh engines set it.
+### 10.2 The Claude Code plugin
 
-### 10.2 Setup: attaching a coding agent
+The repository root is a Claude Code plugin: `.claude-plugin/plugin.json` declares the MCP server and
+`skills/reelsmith/SKILL.md` is its skill; `.claude-plugin/marketplace.json` lists it with `"source": "./"`
+(`/plugin marketplace add wangkant/reelsmith`, `/plugin install reelsmith@reelsmith`). The server starts as
+`uv run --quiet --extra capture --project ${CLAUDE_PLUGIN_ROOT} reelsmith-mcp` with `UV_PROJECT_ENVIRONMENT` set to
+`${CLAUDE_PLUGIN_DATA}/venv`: uv installs the plugin folder itself as an editable project into a virtual environment
+that outlives plugin updates, so the manual, the skill and the renderer are read from the plugin folder. The first
+start installs the Python packages (about 20 s on a warm cache); the renderer's Node packages are installed once per
+plugin version with `npm ci` in `${CLAUDE_PLUGIN_ROOT}/renderer`.
 
-```
-reelsmith setup claude-code|codex|dsh|cursor|generic [--user] [--print] [--uninstall] [--root DIR]
-```
-
-Adds the server to the agent's own config and copies the skill (`skills/reelsmith/SKILL.md`, the Agent Skills
-format) to `<skills dir>/reelsmith/SKILL.md`. Project-level config in the current folder by default; `--user` takes
-the agent's user-level config. `--print` shows every file and command it would write or run, and writes nothing.
-`--uninstall` removes what setup adds, and the folders it leaves empty. `--root` sets `REELSMITH_ROOT`.
-
-| target | server (folder) | server (`--user`) | skills dir (folder / `--user`) |
-|---|---|---|---|
-| `claude-code` | `.mcp.json` | `claude mcp add-json --scope user reelsmith <json>` | `.claude/skills` / `$CLAUDE_CONFIG_DIR/skills` (`~/.claude/skills`) |
-| `codex` | `.codex/config.toml` | `$CODEX_HOME/config.toml` | `.agents/skills` / `~/.agents/skills` |
-| `dsh` | `.dsh/reelsmith.cordis.yml` (a `--patch` overlay) | `$DSH_HOME/cordis.patch.yml` | `<git root>/.dsh/skills` / `$DSH_HOME/skills` |
-| `cursor` | `.cursor/mcp.json` | `~/.cursor/mcp.json` | `.cursor/skills` / `~/.cursor/skills` |
-| `generic` | printed | printed | printed (writes nothing) |
-
-- **The server**: `{"command": <the absolute path of the Python running setup>, "args": ["-m",
-  "reelsmith.mcp_server"], "env": {"PYTHONSAFEPATH": "1", "REELSMITH_ROOT": <--root>}}`. JSON targets add
-  `"type": "stdio"` under `mcpServers.reelsmith`. Codex's `[mcp_servers.reelsmith]` adds `env_vars` (the variables
-  the tools read: `OPENROUTER_API_KEY`, `OPENAI_API_KEY` (transcribe's default key), the proxies, `CODEX_EXE`,
-  `CODEX_HOME`, the budget overrides, `REELSMITH_RENDERER`; a key named by another `providers.transcribe.key_env`
-  belongs in the workspace `.env`), `startup_timeout_sec = 60` and `tool_timeout_sec = 3600`. DSH gets one patch row,
-  `- insert: [{id: mcp-reelsmith, name: '@deepseek-ai/dsh-mcp-client', config: {serverName: reelsmith, transport:
-  stdio, command, args, env, toolCallTimeoutMs: 3600000}}]`; the project-level patch is loaded with `dsh <profile>
-  --patch .dsh/reelsmith.cordis.yml` (the profile first: the launcher reads `dsh <name>` only as its first word).
-- **Merging.** JSON: `mcpServers.reelsmith` is set and every other key kept; uninstalling from a file that held
-  nothing else removes it. TOML: the `[mcp_servers.reelsmith]` table and its sub-tables are replaced in the text, so
-  comments and other tables stay; a definition as dotted keys or an inline table is refused; the result is read back
-  before it is written. DSH's home patch: a block between `# >>> reelsmith` and `# <<< reelsmith` is appended to the
-  row list. A file that does not parse is refused (exit status 2) and nothing is written; a second run changes
-  nothing. Every file is written to a fresh temp file opened exclusively beside it (an existing file keeps its
-  permission bits), then renamed over it. Project-level setup refuses (exit status 2, nothing written) a target that
-  a symlink or junction below the folder sends elsewhere (a checkout can carry `.codex` -> `~/.codex`); `--user`
-  follows such links, since the home is the user's own.
-- `claude-code --user` runs `claude mcp remove --scope user reelsmith`, then `add-json` (which write
-  `$CLAUDE_CONFIG_DIR/.claude.json`, by default `~/.claude.json`); a command that fails is printed for the user to
-  run (exit status 1). `generic` prints an instructions block for the agent's instructions file, the `mcpServers`
-  JSON and the skill's path.
-- **The plugin.** `integrations/claude-code/` is a Claude Code plugin (`.claude-plugin/plugin.json`, the server as
-  `reelsmith-mcp` from `PATH`, the skill), listed by the marketplace `.claude-plugin/marketplace.json` at the
-  repository root (`/plugin marketplace add wangkant/reelsmith`, `/plugin install reelsmith@reelsmith`). Its copy of
-  the skill is written by `integrations/sync_skills.py`; a test fails when it drifts.
+Any other MCP client starts the same server: `reelsmith-mcp` (or `reelsmith mcp`, or `python -m reelsmith.mcp_server`)
+from an editable install of a checkout, over stdio, or over HTTP with `--http`.
 
 ### 10.3 Doctor: checking a machine
 
@@ -853,56 +816,47 @@ in an editable checkout (`docs/`, `skills/` and the renderer beside it), Node.js
 (`remotion` at the version `package.json` pins), `ffmpeg` and `ffprobe` on `PATH`, and the workspace when `--workspace`
 names one. Optional, each with what it enables: Remotion's headless browser already downloaded, the `capture` extra
 and a Chromium (Edge, Chrome or Playwright's), the Codex CLI (`draw`), faster-whisper, the provider keys (present in
-the workspace `.env`, in the environment, or absent; never their values), the agents set up in the current folder
-or the workspace folder, and `reelsmith-mcp` on `PATH`. Every failed check carries the command that fixes it on this OS (PowerShell on
+the workspace `.env`, in the environment, or absent; never their values), `uv` on `PATH` (the plugin starts the
+server with it) and `reelsmith-mcp` on `PATH` (for other MCP clients). Every failed check carries the command that fixes it on this OS (PowerShell on
 Windows). `--json` prints one object, `{ok, reelsmith, system, python, checkout, renderer, workspace, cwd, checks:
 [{name, ok, required, detail, fix, enables}]}`; exit status 0 when every required check passes, else 1.
-[setup-for-agents.md](setup-for-agents.md) walks a coding agent through installing and attaching reelsmith with it.
+[setup-for-agents.md](setup-for-agents.md) walks a coding agent through installing and checking reelsmith with it.
 
-## 11. Runner (self-hosted)
+## 11. Runner (headless)
 
 ```
-reelsmith run <project> --brief "..." [--engine api|agent-sdk|codex|dsh] [--provider openrouter|deepseek|openai|custom]
-              [--backend anthropic|deepseek] [--model M] [--effort E] [--budget-usd N] [--max-minutes N] [--max-turns N]
-              [--fresh]
+reelsmith run <project> --brief "..." [--provider openrouter|deepseek|openai|custom] [--model M] [--budget-usd N]
+              [--max-minutes N] [--max-turns N] [--fresh]
 ```
 
-Makes one film in one project with an agent and no client attached. Four engines:
-
-- **`api`** (the default): reelsmith's own agent loop (`reelsmith/agent/`) over the OpenAI-compatible Chat
-  Completions API with tool calling, so OpenRouter, DeepSeek, OpenAI, Qwen or GLM gateways and local servers can
-  drive it. It needs no extra package (the `web` extra adds keyless web search).
-- **`agent-sdk`**: a Claude Agent SDK session (the `runner` extra), served by Anthropic or by DeepSeek's
-  Anthropic-compatible API.
-- **`codex`**: the Codex CLI's `codex exec`, on the owner's Codex sign-in.
-- **`dsh`**: DeepSeek Harness's one-shot headless mode (`dsh --profile headless`), on `DEEPSEEK_API_KEY`.
+Makes one film in one project with an agent and no client attached: reelsmith's own agent loop
+(`reelsmith/agent/`) over the OpenAI-compatible Chat Completions API with tool calling, so OpenRouter, DeepSeek,
+OpenAI, Qwen or GLM gateways and local servers can drive it. It needs no extra package (the `web` extra adds keyless
+web search).
 
 Settings come from the flags, then `workspace.json` `runner`, then the defaults:
 
 | key | default | meaning |
 |---|---|---|
-| `engine` | `api` | `--backend` implies `agent-sdk` and `--provider` implies `api`; a workspace whose `runner` names a `backend` and no `engine` (one from before the api engine) runs on `agent-sdk` |
-| `provider` | `openrouter` | api engine: who serves the model (table below) |
-| `backend` | `anthropic` | agent-sdk engine: `anthropic` or `deepseek` |
-| `model` | the provider's or the backend's | `runner.model` goes with the workspace's engine and provider (or backend): a flag that switches away from them starts from the new one's default model. codex: the `model` of `$CODEX_HOME/config.toml`, else Codex's own; dsh: `deepseek-flash` |
+| `engine` | `api` | the only engine; any other value is refused |
+| `provider` | `openrouter` | who serves the model (table below) |
+| `model` | the provider's | `runner.model` goes with the workspace's provider: a flag that switches away from it starts from the new one's default model |
 | `budget_usd` | 5.0 | the run's model spend; asset spend has its own budget (section 9.6) |
 | `max_minutes` | 120 | wall clock for the process |
-| `max_turns` | none | model calls per session (dsh: model steps; codex: not applied) |
+| `max_turns` | none | model calls per session |
 | `fixups` | 2 | sessions after the first that fix delivery problems |
-| `proxy` | `REELSMITH_PROXY` | an upstream proxy for the model API (and the api engine's web tools) |
-| `reasoning` | null | api engine: `low`, `medium` or `high`; OpenRouter gets `reasoning.effort`, the others `reasoning_effort`; null keeps the model's default |
-| `context_tokens` | 200000 | api engine: once a request's prompt passes it, the oldest tool outputs and images are replaced by short stubs (the newest turn stays) |
-| `max_image_edge` | 1440 | api engine: images are downscaled to this edge and sent as JPEG (a watch sheet is 1280x1440) |
-| `images` | null | api engine: `false` sends no images (a text-only model); null follows the provider's table |
-| `web` | `{}` | api engine: `fetch` (`false` leaves web_fetch out), `search` (`auto`, `ddgs`, `tavily` or `none`; `auto` takes ddgs when installed, else Tavily with `TAVILY_API_KEY`), `region`, `proxy`, `timeout_s`, `locale` (web_fetch's `Accept-Language`: the tag, its language, then English; default the project's locale) |
-| `prices` | none | api, codex and dsh engines: `{"model": [input, output, cached_input]}` in $ per million tokens, for calls whose provider reports no cost |
-| `extra_body` | none | api engine: fields merged into every request (an OpenRouter `provider` routing preference, a sampling setting) |
+| `proxy` | `REELSMITH_PROXY` | an upstream proxy for the model API and the web tools |
+| `reasoning` | null | `low`, `medium` or `high`; OpenRouter gets `reasoning.effort`, the others `reasoning_effort`; null keeps the model's default |
+| `context_tokens` | 200000 | once a request's prompt passes it, the oldest tool outputs and images are replaced by short stubs (the newest turn stays) |
+| `max_image_edge` | 1440 | images are downscaled to this edge and sent as JPEG (a watch sheet is 1280x1440) |
+| `images` | null | `false` sends no images (a text-only model); null follows the provider's table |
+| `web` | `{}` | `fetch` (`false` leaves web_fetch out), `search` (`auto`, `ddgs`, `tavily` or `none`; `auto` takes ddgs when installed, else Tavily with `TAVILY_API_KEY`), `region`, `proxy`, `timeout_s`, `locale` (web_fetch's `Accept-Language`: the tag, its language, then English; default the project's locale) |
+| `prices` | none | `{"model": [input, output, cached_input]}` in $ per million tokens, for calls whose provider reports no cost |
+| `extra_body` | none | fields merged into every request (an OpenRouter `provider` routing preference, a sampling setting) |
 | `base_url`, `key_env` | | the `custom` provider's endpoint and the name of its key |
-| `effort` | `medium` | agent-sdk: the Claude Code effort; codex: `model_reasoning_effort` (`minimal`, `low`, `medium`, `high`, `xhigh`); dsh: `off`, `low`, `high` or `max`, default DSH's own (`high`). `--effort` overrides it; the api engine takes `reasoning` |
-| `stall_minutes` | 60 | agent-sdk, codex and dsh engines: no message for that long aborts the session; codex and dsh also take it as the reelsmith tool timeout |
+| `stall_minutes` | 60 | kept for older workspaces; the loop's limits are the time, the turns and the budget |
 
-**Providers of the api engine.** The key comes from the workspace `.env`, else the environment, and goes to its
-provider only.
+**Providers.** The key comes from the workspace `.env`, else the environment, and goes to its provider only.
 
 | provider | endpoint | key | default model | spend |
 |---|---|---|---|---|
@@ -915,117 +869,47 @@ OpenRouter requests carry `usage: {include: true}`, so each response reports its
 `provider: {require_parameters: true}`, so they are routed only to hosts that take tools. Known to take images:
 `deepseek/deepseek-v4.1-flash` and `deepseek-flash`; text-only: `deepseek/deepseek-v4-pro` and `deepseek-v4-pro`. A
 call that reports no cost is priced from the table (`prices`, and DeepSeek's own); a model with neither is not
-counted against the budget, and the runner says so.
+counted against the budget, and the runner says so. DeepSeek's peak prices (off-peak hours cost half), per million
+tokens: `deepseek-flash` $0.30 input, $0.006 cached input, $1.20 output; `deepseek-v4-pro` $1.32, $0.044, $3.96; an
+unlisted DeepSeek model is priced as the dearest.
 
-**The api session.** The system prompt is the role below plus two lines: a reply without a tool call ends the
-session, and today's date. Tools: every reelsmith tool (the functions the MCP server serves, with its schemas),
-`read_file`, `write_file`, `edit_file`, `glob`, `grep`, `list_dir`, `web_fetch` and `web_search`; no shell. The
-loop calls the model, runs every tool call, and feeds the results back; a tool's images (preview stills, contact
-sheets, review frames) follow the tool results as one user message of image parts, because most providers take
-no image in a tool message. A text-only model's tools return a note instead. Assistant messages go back as the
-provider sent them, reasoning fields included. A session stops when the model answers without a tool call, or at
-`max_turns`, the budget left or the time limit; a request is retried on 408, 409, 425, 429, 5xx and dropped
-connections.
+**The session.** The system prompt is the role (read the manual, then the notes; every choice is yours; look at what
+you make) plus two lines: a reply without a tool call ends the session, and today's date. Tools: every reelsmith
+tool (the functions the MCP server serves, with its schemas), `read_file`, `write_file`, `edit_file`, `glob`, `grep`,
+`list_dir`, `web_fetch` and `web_search`; no shell. The loop calls the model, runs every tool call, and feeds the
+results back; a tool's pictures (section 10) follow the tool results as one user message of image parts, because
+most providers take no image in a tool message. A text-only model's tools return a note instead. Assistant messages
+go back as the provider sent them, reasoning fields included. A session stops when the model answers without a tool
+call, or at `max_turns`, the budget left or the time limit; a request is retried on 408, 409, 425, 429, 5xx and
+dropped connections.
 
-**The agent-sdk session.** Claude Code's system prompt with the role appended. The host's own Claude Code settings,
-memory and instructions are not loaded. Tools: the reelsmith MCP server (`python -m reelsmith.mcp_server`, with
-`REELSMITH_ROOT` set to the workspace), Read, Write, Edit, Glob, Grep, WebSearch, WebFetch and TodoWrite. No shell.
-
-| backend | key (workspace `.env`, else the environment) | models |
-|---|---|---|
-| `anthropic` | `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_WORKSPACE_ID`) | default `claude-opus-5-5` |
-| `deepseek` | `DEEPSEEK_API_KEY` | default `deepseek-flash`; `deepseek-v4-pro` |
-
-Each backend's key goes to that backend only: on `anthropic` an inherited `ANTHROPIC_BASE_URL` or
-`ANTHROPIC_AUTH_TOKEN` is blanked, so a shell set up for another endpoint does not receive the Anthropic key.
-
-- **DeepSeek on the agent-sdk engine.** The CLI talks to DeepSeek's Anthropic-compatible API
-  (`https://api.deepseek.com/anthropic`): its env carries the DeepSeek key as `ANTHROPIC_AUTH_TOKEN` and
-  `ANTHROPIC_API_KEY`, the model as every Claude Code model variable (with the `[1m]` context suffix;
-  `deepseek-flash` for the small model and subagents) and an auto-compact window of 786432 tokens. The Anthropic
-  key, the workspace header and any OAuth token are blanked. `deepseek-v4-pro` takes no images: reading a preview
-  still fails on it (the runner logs a warning). The CLI prices sessions with its Claude table, so the runner
-  estimates the spend itself from the streamed usage, stops a session once that estimate reaches the budget left,
-  and passes the CLI a cap 1000 times the budget as a backstop only. A finished session costs the larger of the
-  streamed estimate and the estimate from the CLI's per-model totals; the CLI's own figure is kept as
-  `cli_cost_usd`.
-- **DeepSeek's peak prices** (both engines; off-peak hours cost half), per million tokens: `deepseek-flash` $0.30
-  input, $0.006 cached input, $1.20 output; `deepseek-v4-pro` $1.32, $0.044, $3.96; cache writes at the input price;
-  web search $0.75 per 1000. An unlisted DeepSeek model is priced as the dearest.
-
-**The codex session.** `codex exec --json --skip-git-repo-check --ignore-user-config --ignore-rules -C <project>
--c ... [-m model] -` with the prompt on stdin; a fix-up or resume runs `codex exec resume ... <thread id> -`. The
-binary is `CODEX_EXE`, else the Windows desktop app's bundled CLI, else `codex` on `PATH`. Codex keeps its own system
-prompt and sign-in (`CODEX_HOME`); the role opens the first message. The `-c` overrides set `sandbox_mode =
-"workspace-write"` (rooted at the project, with the workspace library in `sandbox_workspace_write.writable_roots`),
-`sandbox_workspace_write.network_access = false`, `approval_policy = "never"`, `shell_environment_policy.inherit =
-"core"` (commands inherit no keys), `web_search = "live"`, `project_doc_max_bytes = 0` (no AGENTS.md of the host's),
-the host's apps, plugins, browsers, subagents and hooks off, and the reelsmith server as `mcp_servers.reelsmith.*`
-(as setup writes it, plus `REELSMITH_GUARD_PROJECT`, with `tool_timeout_sec` = `stall_minutes`). Events
-(`thread.started`, `item.*`, `turn.completed`, `turn.failed`, `error`) are logged; the thread id is the session id.
-Codex reports its tokens (`input_tokens` with `cached_input_tokens` inside, `output_tokens`) when the turn ends: they
-are priced with `prices`, so the budget is checked between sessions, and a model without a price is reported as
-`cost_known: false` with its tokens.
-
-**The dsh session.** `dsh --patch <project>/build/dsh-patch.yml --profile headless --json [--session-id <id>] -`
-with the prompt on stdin, in the project folder; DSH's headless app takes no other flags. The engine is tested with
-dsh 0.2.1-rc.3 (a developer preview whose flags and events change between releases): the binary is `DSH_EXE`, else
-`dsh` on `PATH`, else `npx -y @deepseek-ai/dsh@0.2.1-rc.3`, and the run log names the version `dsh --version`
-reports, flagging any other. The process gets `DEEPSEEK_API_KEY` (workspace `.env`, else the environment), its own
-`DSH_HOME` (`<workspace>/.cache/dsh`, so the host's DSH profiles, patches, saved keys and servers stay out),
-`DSH_TELEMETRY_MODE=DISABLED` and `DSH_TELEMETRY_DISABLED=1`. The overlay mounts the reelsmith server (setup's row,
-plus `REELSMITH_GUARD_PROJECT`, `toolCallTimeoutMs` = `stall_minutes`), sets `agent-default-model` to
-`deepseek-official` with the model (and `reasoningEffort` when an effort is set), pins the permission rows
-(`sandbox-policy` mode `workspace-write`, `approval` policy `never`, and `permission` with the one preset
-`reelsmith-run` of those two as `defaultPreset`, so an inherited `DSH_PERMISSION_MODE` changes nothing) and turns the
-`session-log-deepseek` upload and the `session-title-llm` call off. The sandbox is rooted at the project: headless
-DSH grants no extra writable roots, so the session cannot write library components, and a request to escalate is
-refused. Each `status` step end carries its usage (`inputTokens`, `cacheReadTokens`, `cacheWriteTokens`,
-`outputTokens`, disjoint), priced with `prices`, else DeepSeek's table: the session stops at the budget and at
-`max_turns`. The `status` `turn_end` event's `reason.kind` is `completed` for a finished turn (`error` carries
-`reason.error.message`); the last turn decides, as it does dsh's exit status (0 only for `completed`). The closing
-`final` event carries the answer text only.
-
-**Common to all engines.**
-
-- **Role.** Read the manual, then the notes; every choice is yours; look at what you make.
-- **Guard** (`guard.py`; anything it does not know is refused): a PreToolUse hook on the agent-sdk engine, checked
-  in-process before each tool call on the api engine. Writes go to the project and the workspace library only,
-  never into `build/`, `out/` or `.history/` (the tools write those), never `workspace.json`, `rules.json`, `.env*`
-  or `ledger.jsonl` under any name, never scripts, executables or package files. Reads stay in the workspace, the
-  manual and the renderer source. Keys, credentials, tool configs, `.git`, the ledger and `.cache/` are
-  unreadable. Web fetches take public http(s) URLs only (the api engine's `web_fetch` checks every connection,
-  redirects included, as `capture` does); reelsmith tool arguments that name files or URLs (keys such as `path`,
-  `source`, `src` and `asset`, at any depth, edit ops included) are held to the same rules, except values in the Time
-  grammar (section 3.1), which covers a captions track's `"clip:<id>"`. Every reelsmith tool call is refused while
-  the project's workspace (the nearest `workspace.json`) is not the one the run started with. On the codex and dsh
-  engines the agent's own sandbox fences its shell and file tools instead (writes to the project, and on codex the
-  library too; reads are not fenced, so a workspace `.env` is readable there), and the reelsmith MCP server applies the rules for
-  tool arguments and the workspace itself (`REELSMITH_GUARD_PROJECT`, section 10.1). Because those sandboxes write
-  the project folder, a session that leaves a `workspace.json` there ends the run (no fix-up runs on it), and
-  `reelsmith run` refuses to start on a project whose own `workspace.json` hides the workspace above it. A project
-  outside any workspace, or one that is its own workspace, keeps its ledger (and the owner's files) inside that
-  sandbox: give these engines a project under a workspace's `projects/`.
+- **Guard** (`guard.py`; anything it does not know is refused), checked in-process before each tool call. Writes go
+  to the project and the workspace library only, never into `build/`, `out/` or `.history/` (the tools write those),
+  never `workspace.json`, `rules.json`, `.env*` or `ledger.jsonl` under any name, never scripts, executables or
+  package files. Reads stay in the workspace, the manual and the renderer source. Keys, credentials, tool configs,
+  `.git`, the ledger and `.cache/` are unreadable. Web fetches take public http(s) URLs only (`web_fetch` checks
+  every connection, redirects included, as `capture` does); reelsmith tool arguments that name files or URLs (keys
+  such as `path`, `source`, `src` and `asset`, at any depth, edit ops included) are held to the same rules, except
+  values in the Time grammar (section 3.1), which covers a captions track's `"clip:<id>"`. Every reelsmith tool call
+  is refused while the project's workspace (the nearest `workspace.json`) is not the one the run started with; a
+  session that leaves a `workspace.json` in the project ends the run, and `reelsmith run` refuses to start on a
+  project whose own `workspace.json` hides the workspace above it. The guard's `make_hook` serves a host that runs
+  its own Claude Agent SDK session as a PreToolUse hook.
 - **Delivery.** The run ends when `out/film.mp4` exists, `out/report.json` says it passed, no later render failed,
   `check` has no errors and no input of the film (project.json, voice, assets, library components) changed after
   it. The render records what the film was made of (`inputs` in its report), so an edit to project.json's `meta`
   alone, or to a library component the film does not use, does not call for another render. Otherwise the runner
   continues the same session with the exact problems, up to `fixups` times, within the budget and the time limit.
 - **Resume.** State lives in `build/run_state.json`: an interrupted run resumes its own session when started again
-  (`--brief` is then optional), on the engine, provider (or backend) and model it started on; anything else is
-  refused with the flags to pass, and `--fresh` starts a new one. On the api engine the conversation is saved to
-  `build/agent_messages.json` after every turn (without image data: the agent looks again) and the session's spend
-  so far to the state's `inflight`, so a killed process loses neither: the next start counts that spend and goes on
-  from the saved conversation. The codex and dsh engines resume the agent's own session (the Codex thread, the DSH
-  session in the same project folder); dsh keeps its spend so far in `inflight` too.
-- **Logs and report.** Every message, tool call and agent event goes to `build/runner.jsonl`, one line per step to
-  stdout (the codex and dsh processes' stderr to `build/runner-cli.log`); `out/run_report.json` says how it ended:
-  `delivered`, `problems`, `engine`, `provider`, `backend`, `model`, `cost_usd` and whether it is `cost_estimated`,
-  `turns`, the sessions (each with its kind, turns, cost and stop), and refused tool calls (agent-sdk). The codex
-  and dsh engines add `cost_known` (false when a session's model had no price) and `usage` (their token counters,
-  summed), and each session's `tool_calls`.
-- Exit status: 0 delivered, 1 not delivered, 2 a setup problem (no project, no brief, no key, an unknown engine,
-  provider or backend, a provider without a model, no Codex or DSH executable).
+  (`--brief` is then optional), on the provider and model it started on; anything else is refused with the flags to
+  pass, and `--fresh` starts a new one. The conversation is saved to `build/agent_messages.json` after every turn
+  (without image data: the agent looks again) and the session's spend so far to the state's `inflight`, so a killed
+  process loses neither: the next start counts that spend and goes on from the saved conversation.
+- **Logs and report.** Every message and tool call goes to `build/runner.jsonl`, one line per step to stdout;
+  `out/run_report.json` says how it ended: `delivered`, `problems`, `engine`, `provider`, `model`, `cost_usd` and
+  whether it is `cost_estimated`, `turns`, and the sessions (each with its kind, turns, cost and stop).
+- Exit status: 0 delivered, 1 not delivered, 2 a setup problem (no project, no brief, no key, an unknown provider,
+  a provider without a model).
 
 ## 12. Inspect (layout measurement)
 
@@ -1246,14 +1130,11 @@ profile by `check`).
 | `REELSMITH_STILL_WORKERS` | how many stills render.mjs renders at once (1-8; default: up to 4 by the CPU count) |
 | `REELSMITH_BUDGET_USD`, `REELSMITH_MIN_BALANCE_USD` | override `budget.per_project_usd` and `budget.min_balance_usd` |
 | `REELSMITH_PROXY` | an upstream proxy for `capture` and the runner (both also honour `HTTPS_PROXY` / `HTTP_PROXY`) |
-| `REELSMITH_GUARD_PROJECT` | the MCP server holds every call to this project, its workspace and the runner guard's rules for tool arguments (set by the codex and dsh engines; section 10.1) |
+| `REELSMITH_MCP_IMAGES` | how many of the pictures a result names the MCP server sends as images (0-20, default 6; 0 sends none, the result still names them) |
 | `REELSMITH_MCP_TOKEN` | the bearer token `reelsmith mcp --http` requires of every request when set, and needs for `--allow-remote` (`--token-env` names another variable) |
-| `CODEX_EXE`, `CODEX_HOME` | the Codex binary for `draw` and the codex engine, and Codex's home folder (default `~/.codex`; `reelsmith setup codex --user` writes its `config.toml`) |
-| `DSH_EXE` | the dsh command for the dsh engine (default: `dsh` on `PATH`, else `npx -y @deepseek-ai/dsh@0.2.1-rc.3`) |
-| `DSH_HOME` | DeepSeek Harness's home, where `reelsmith setup dsh --user` writes (default `~/.dsh`); the dsh engine sets its own, `<workspace>/.cache/dsh` |
+| `CODEX_EXE`, `CODEX_HOME` | the Codex binary for `draw`, and Codex's home folder (default `~/.codex`) |
 | `OPENROUTER_API_KEY` | `speak`, `animate` and the runner on OpenRouter (workspace `.env` first, then the environment) |
-| `DEEPSEEK_API_KEY` | the runner on DeepSeek (`--provider deepseek`, `--backend deepseek` on the agent-sdk engine, or the dsh engine) |
+| `DEEPSEEK_API_KEY` | the runner on DeepSeek (`--provider deepseek`) |
 | `OPENAI_API_KEY` | the runner on OpenAI (`--provider openai`); `transcribe` with the default endpoint (`providers.transcribe.key_env` names another); `speak` with the `openai` TTS provider (`providers.tts.key_env`) |
 | the name in `runner.key_env` | the runner on a `custom` provider |
-| `TAVILY_API_KEY` | the api engine's `web_search` through Tavily (when ddgs is not installed, or `web.search` is `tavily`) |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID` | the runner on Anthropic (agent-sdk engine) |
+| `TAVILY_API_KEY` | the runner's `web_search` through Tavily (when ddgs is not installed, or `web.search` is `tavily`) |

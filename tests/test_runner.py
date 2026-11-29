@@ -12,13 +12,7 @@ from pathlib import Path
 
 import pytest
 
-try:
-    from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolUseBlock
-except ImportError:                 # the runner extra is optional: only the agent-sdk engine's tests need it
-    AssistantMessage = ResultMessage = SystemMessage = TextBlock = ToolUseBlock = None
-needs_sdk = pytest.mark.skipif(ResultMessage is None, reason="the runner extra (claude-agent-sdk) is not installed")
-
-from reelsmith import backends, guard, runner
+from reelsmith import guard, runner
 from reelsmith.agent import providers
 from reelsmith.workspace import Workspace
 
@@ -28,46 +22,15 @@ def ws(tmp_path):
     root = tmp_path / "ws"
     (root / "library" / "components").mkdir(parents=True)
     (root / "library" / "NOTES.md").write_text("# notes\n", encoding="utf-8")
-    # the agent-sdk engine: the api engine (the default) has its own fixture below
-    (root / "workspace.json").write_text(json.dumps({"profile": "douyin", "runner": {"budget_usd": 3,
-                                                                                      "engine": "agent-sdk"}}),
+    (root / "workspace.json").write_text(json.dumps({"profile": "douyin", "runner": {"budget_usd": 3}}),
                                          encoding="utf-8")
-    (root / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-test-123456\nANTHROPIC_WORKSPACE_ID=wrkspc_1\n",
-                               encoding="utf-8")
+    (root / ".env").write_text("OPENROUTER_API_KEY=sk-or-test-555\n", encoding="utf-8")
     (root / "ledger.jsonl").write_text("", encoding="utf-8")
     project = root / "projects" / "p1"
     (project / "assets").mkdir(parents=True)
     (project / "project.json").write_text(json.dumps({"version": 2, "meta": {"title": "t"}, "tracks": []}),
                                           encoding="utf-8")
     return Workspace.load(root), project
-
-
-def result(cost=0.5, turns=3, sid="s1", subtype="success"):
-    return ResultMessage(subtype=subtype, duration_ms=10, duration_api_ms=10, is_error=subtype != "success",
-                         num_turns=turns, session_id=sid, total_cost_usd=cost)
-
-
-def fake_query(*scripts, calls=None):
-    """Each call to query() plays the next script: a list of messages, or a callable(project) run first."""
-    queue = list(scripts)
-
-    async def query(prompt, options):
-        calls.append({"prompt": prompt, "options": options}) if calls is not None else None
-        script = queue.pop(0)
-        for msg in script:
-            if callable(msg):
-                msg(Path(options.cwd))
-                continue
-            if isinstance(msg, BaseException):
-                raise msg
-            await asyncio.sleep(0)
-            yield msg
-    return query
-
-
-def init(sid="s1"):
-    return SystemMessage(subtype="init", data={"session_id": sid, "model": "claude-opus-5-5", "tools": [],
-                                               "mcp_servers": [{"name": "reelsmith", "status": "connected"}]})
 
 
 def deliver(project: Path):
@@ -81,60 +44,21 @@ def no_checks(monkeypatch):
     monkeypatch.setattr("reelsmith.checks.check_project", lambda project: [])
 
 
-def go(project, query, **kw):
-    return runner.run(project, query_fn=query, out=io.StringIO(), **kw)
-
-
 # ------------------------------------------------------------------ settings and options
 def test_settings_precedence(ws):
     w, _ = ws
     s = runner.settings_for(w)
-    assert s.budget_usd == 3 and s.model == "claude-opus-5-5"
-    s = runner.settings_for(w, model="claude-sonnet-5-5", budget_usd=1.5, max_minutes=10)
-    assert (s.model, s.budget_usd, s.max_minutes) == ("claude-sonnet-5-5", 1.5, 10)
+    assert s.budget_usd == 3 and s.model == DEFAULT_MODEL
+    s = runner.settings_for(w, model="vendor/other", budget_usd=1.5, max_minutes=10)
+    assert (s.model, s.budget_usd, s.max_minutes) == ("vendor/other", 1.5, 10)
     with pytest.raises(runner.WorkspaceError):
         runner.settings_for(w, budget_usd=0)
 
 
-@needs_sdk
-def test_options(ws):
-    w, project = ws
-    s = runner.settings_for(w)
-    log = runner.SessionLog(project, io.StringIO())
-    scope = guard.scope_for(project, w)
-    o = runner.build_options(project, w, s, scope, log, resume="abc", budget_left=1.234)
-    log.close()
-    assert o.model == "claude-opus-5-5" and o.resume == "abc" and o.max_budget_usd == 1.23
-    assert o.cwd == str(project) and o.setting_sources == [] and o.permission_mode == "dontAsk"
-    assert "Bash" not in o.tools and "mcp__reelsmith__render" in o.allowed_tools
-    assert "mcp__reelsmith__edit" in o.allowed_tools
-    server = o.mcp_servers["reelsmith"]
-    assert server["args"] == ["-m", "reelsmith.mcp_server"]
-    assert server["env"]["REELSMITH_ROOT"] == str(w.root)
-    assert o.env["ANTHROPIC_API_KEY"] == "sk-ant-test-123456"
-    assert o.env["ANTHROPIC_CUSTOM_HEADERS"] == "anthropic-workspace-id: wrkspc_1"
-    assert o.env["ANTHROPIC_BASE_URL"] == "" == o.env["ANTHROPIC_AUTH_TOKEN"]     # a host's other endpoint is not used
-    assert "manual.md" in o.system_prompt["append"] and "NOTES.md" in o.system_prompt["append"]
-    assert o.hooks["PreToolUse"][0].hooks
-
-
-@needs_sdk
-def test_missing_key(ws, monkeypatch):
-    w, project = ws
-    (w.root / ".env").write_text("", encoding="utf-8")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    w = Workspace.load(w.root)
-    log = runner.SessionLog(project, io.StringIO())
-    with pytest.raises(runner.WorkspaceError, match="ANTHROPIC_API_KEY"):
-        runner.build_options(project, w, runner.settings_for(w), guard.scope_for(project, w), log)
-    log.close()
-
-
-# ------------------------------------------------------------------ the DeepSeek backend
 DS_KEY = "sk-ds-test-777"
 
 
-def configure(w, runner_cfg: dict, env: str | None = None, engine: str | None = "agent-sdk") -> Workspace:
+def configure(w, runner_cfg: dict, env: str | None = None, engine: str | None = None) -> Workspace:
     """Rewrite the workspace's runner settings (and .env), and load it again; engine None leaves it unset."""
     runner_cfg = {"engine": engine, **runner_cfg} if engine else dict(runner_cfg)
     (w.root / "workspace.json").write_text(json.dumps({"profile": "douyin", "runner": runner_cfg}), encoding="utf-8")
@@ -143,321 +67,22 @@ def configure(w, runner_cfg: dict, env: str | None = None, engine: str | None = 
     return Workspace.load(w.root)
 
 
-def deepseek(w, **extra) -> Workspace:
-    return configure(w, {"budget_usd": 3, "backend": "deepseek", **extra},
-                     "ANTHROPIC_API_KEY=sk-ant-test-123456\nANTHROPIC_WORKSPACE_ID=wrkspc_1\n"
-                     f"DEEPSEEK_API_KEY={DS_KEY}\n")
-
-
-def test_backend_settings_precedence(ws):
-    w, _ = ws
-    s = runner.settings_for(w)
-    assert (s.backend, s.model) == ("anthropic", "claude-opus-5-5")
-    s = runner.settings_for(w, backend="deepseek")
-    assert (s.backend, s.model, s.budget_usd) == ("deepseek", "deepseek-flash", 3)
-    s = runner.settings_for(w, backend="deepseek", model="deepseek-v4-pro")
-    assert (s.backend, s.model) == ("deepseek", "deepseek-v4-pro")
-    w2 = configure(w, {"backend": "deepseek", "model": "deepseek-v4-pro"})
-    assert (runner.settings_for(w2).backend, runner.settings_for(w2).model) == ("deepseek", "deepseek-v4-pro")
-    assert runner.settings_for(w2, backend="deepseek").model == "deepseek-v4-pro"
-    s = runner.settings_for(w2, backend="anthropic")        # the workspace's model went with its backend
-    assert (s.backend, s.model) == ("anthropic", "claude-opus-5-5")
-    w3 = configure(w, {"model": "claude-sonnet-5-5"})
-    assert runner.settings_for(w3).model == "claude-sonnet-5-5"
-    assert runner.settings_for(w3, backend="deepseek").model == "deepseek-flash"
-    with pytest.raises(runner.WorkspaceError, match="unknown runner backend"):
-        runner.settings_for(w, backend="openai")
-    with pytest.raises(runner.WorkspaceError, match="unknown runner backend"):
-        runner.settings_for(configure(w, {"backend": "nope"}))
-
-
-def test_backend_flag_reaches_the_run(ws, monkeypatch):
-    _, project = ws
-    seen = {}
-    monkeypatch.setattr(runner, "run", lambda *a, **k: seen.update(k) or {"delivered": True})
-    assert runner.main([str(project), "--brief", "b", "--backend", "deepseek"]) == 0
-    assert seen["backend"] == "deepseek"
-    with pytest.raises(SystemExit):
-        runner.main([str(project), "--backend", "nope"])
-
-
-@needs_sdk
-def test_deepseek_options_carry_only_the_deepseek_key(ws, monkeypatch):
-    w, project = ws
-    host = {"ANTHROPIC_API_KEY": "sk-ant-host-999", "ANTHROPIC_WORKSPACE_ID": "wrkspc_host",
-            "ANTHROPIC_CUSTOM_HEADERS": "anthropic-workspace-id: wrkspc_host",
-            "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-9"}
-    for name, value in host.items():
-        monkeypatch.setenv(name, value)
-    w = deepseek(w)
-    s = runner.settings_for(w)
-    log = runner.SessionLog(project, io.StringIO())
-    o = runner.build_options(project, w, s, guard.scope_for(project, w), log, budget_left=2.5)
-    log.close()
-    env = o.env
-    assert o.model == "deepseek-flash[1m]"
-    assert env["ANTHROPIC_BASE_URL"] == "https://api.deepseek.com/anthropic"
-    assert env["ANTHROPIC_AUTH_TOKEN"] == DS_KEY and env["ANTHROPIC_API_KEY"] == DS_KEY
-    for name in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"):
-        assert env[name] == "deepseek-flash[1m]", name
-    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-flash" == env["CLAUDE_CODE_SUBAGENT_MODEL"]
-    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "786432"
-    # the CLI gets the host env under options.env: no Anthropic key, token or workspace header survives
-    cli_env = {**host, **env}
-    assert not [k for k, v in cli_env.items() if "sk-ant" in v or "wrkspc" in v]
-    assert sorted(k for k, v in env.items() if v == DS_KEY) == ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-    assert o.max_budget_usd >= 2.5 * 100                    # the runner's own estimate enforces the budget
-    # everything else is the same session
-    assert o.mcp_servers["reelsmith"]["args"] == ["-m", "reelsmith.mcp_server"] and "Bash" not in o.tools
-    assert "mcp__reelsmith__render" in o.allowed_tools and o.hooks["PreToolUse"][0].hooks
-    assert "manual.md" in o.system_prompt["append"] and o.permission_mode == "dontAsk"
-
-
-@needs_sdk
-def test_deepseek_pro_model(ws):
-    w, project = ws
-    w = deepseek(w, model="deepseek-v4-pro")
-    log = runner.SessionLog(project, io.StringIO())
-    o = runner.build_options(project, w, runner.settings_for(w), guard.scope_for(project, w), log)
-    log.close()
-    assert o.model == "deepseek-v4-pro[1m]" and o.env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "deepseek-v4-pro[1m]"
-    assert o.env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-flash"
-    b = backends.get("deepseek")
-    assert not backends.can_see(b, "deepseek-v4-pro") and backends.can_see(b, "deepseek-flash[1m]")
-    assert backends.cli_model(b, "deepseek-flash[1m]") == "deepseek-flash[1m]"
-    assert backends.cli_model(b, "deepseek-other") == "deepseek-other"
-
-
-@needs_sdk
-def test_deepseek_key_lookup(ws, monkeypatch):
-    w, project = ws
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    w = configure(w, {"backend": "deepseek"}, "ANTHROPIC_API_KEY=sk-ant-test-123456\n")
-    log = runner.SessionLog(project, io.StringIO())
-    with pytest.raises(runner.WorkspaceError, match="DEEPSEEK_API_KEY is missing"):
-        runner.build_options(project, w, runner.settings_for(w), guard.scope_for(project, w), log)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-from-env")       # the environment is the fallback
-    o = runner.build_options(project, w, runner.settings_for(w), guard.scope_for(project, w), log)
-    log.close()
-    assert o.env["ANTHROPIC_AUTH_TOKEN"] == "sk-ds-from-env"
-    assert runner.key_for(deepseek(w), "DEEPSEEK_API_KEY") == DS_KEY      # the workspace .env comes first
-
-
-def test_deepseek_price_estimate():
-    b = backends.get("deepseek")
-    million = {"input_tokens": 10 ** 6, "cache_creation_input_tokens": 10 ** 6, "cache_read_input_tokens": 10 ** 6,
-               "output_tokens": 10 ** 6, "server_tool_use": {"web_search_requests": 1000}}
-    assert backends.cost(b, {"a": {"model": "deepseek-flash[1m]", "usage": million}}, "deepseek-flash") \
-        == pytest.approx(0.30 + 0.30 + 0.006 + 1.20 + 0.75)
-    assert backends.cost(b, {"a": {"model": "deepseek-v4-pro", "usage": million}}, "deepseek-flash") \
-        == pytest.approx(1.32 + 1.32 + 0.044 + 3.96 + 0.75)
-    # an unknown name in the reply falls back to the session's model, then to the dearest
-    assert backends.cost(b, {"a": {"model": "deepseek-v4.1-flash", "usage": million}}, "deepseek-flash") \
-        == pytest.approx(2.556)
-    assert backends.cost(b, {"a": {"model": None, "usage": million}}, "mystery") == pytest.approx(7.394)
-    assert runner.estimate_cost({"m": {"model": "claude-opus-5-5", "usage": {"input_tokens": 1000,
-                                                                            "output_tokens": 100}}},
-                                "claude-opus-5-5") == pytest.approx(0.006)
-
-
-@needs_sdk
-def test_deepseek_summary_estimates_over_the_cli_figure():
-    r = ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=4,
-                      session_id="s1", total_cost_usd=9.99, model_usage={
-                          "deepseek-flash[1m]": {"inputTokens": 100_000, "outputTokens": 10_000,
-                                                 "cacheReadInputTokens": 1_000_000, "cacheCreationInputTokens": 0,
-                                                 "webSearchRequests": 0, "costUSD": 9.0},
-                          "deepseek-flash": {"inputTokens": 200_000, "outputTokens": 5_000,
-                                             "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0,
-                                             "webSearchRequests": 0, "costUSD": 0.99}})
-    row = runner.summary({"result": r, "usage": {}}, "deepseek-flash", "deepseek")
-    assert row["cost_usd"] == pytest.approx(0.048 + 0.066) and row["cost_estimated"]
-    assert row["cli_cost_usd"] == 9.99
-    row = runner.summary({"result": r, "usage": {}}, "claude-opus-5-5", "anthropic")
-    assert row["cost_usd"] == 9.99 and "cli_cost_usd" not in row
-
-
-@needs_sdk
-def test_deepseek_run_report(ws, no_checks):
-    w, project = ws
-    deepseek(w)
-    r = ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=7,
-                      session_id="s1", total_cost_usd=7.5, model_usage={
-                          "deepseek-flash[1m]": {"inputTokens": 100_000, "outputTokens": 10_000,
-                                                 "cacheReadInputTokens": 1_000_000, "cacheCreationInputTokens": 0,
-                                                 "webSearchRequests": 0, "costUSD": 7.5}})
-    calls = []
-    q = fake_query([init(), AssistantMessage(content=[TextBlock("ok")], model="deepseek-flash",
-                                              usage={"input_tokens": 100_000, "output_tokens": 10_000,
-                                                     "cache_read_input_tokens": 1_000_000}, message_id="m1"),
-                    deliver, r], calls=calls)
-    out = io.StringIO()
-    rep = runner.run(project, "b", query_fn=q, out=out)
-    assert rep["delivered"] and rep["backend"] == "deepseek" and rep["model"] == "deepseek-flash"
-    assert rep["cost_estimated"] and rep["cost_usd"] == pytest.approx(0.048)
-    assert rep["sessions"][0]["cli_cost_usd"] == 7.5 and rep["sessions"][0]["cost_usd"] == pytest.approx(0.048)
-    assert calls[0]["options"].env["ANTHROPIC_AUTH_TOKEN"] == DS_KEY
-    saved = json.loads((project / "out" / "run_report.json").read_text(encoding="utf-8"))
-    assert (saved["backend"], saved["model"], saved["cost_usd"]) == ("deepseek", "deepseek-flash", rep["cost_usd"])
-    state = json.loads((project / "build" / "run_state.json").read_text(encoding="utf-8"))
-    assert state["backend"] == "deepseek"
-    assert "on deepseek deepseek-flash" in out.getvalue() and "Claude prices, not used" in out.getvalue()
-
-
-@needs_sdk
-def test_deepseek_session_stops_at_the_budget(ws, no_checks):
-    w, project = ws
-    deepseek(w)                                                # budget $3
-    calls = []
-    over = AssistantMessage(content=[TextBlock("thinking hard")], model="deepseek-flash", message_id="m1",
-                            usage={"input_tokens": 7_000_000, "output_tokens": 1_000_000})   # $2.10 + $1.20
-    q = fake_query([init(), over, AssistantMessage(content=[TextBlock("never seen")], model="deepseek-flash"),
-                    deliver, result(0.01)], calls=calls)
-    out = io.StringIO()
-    rep = runner.run(project, "b", query_fn=q, out=out)
-    assert not rep["delivered"] and len(calls) == 1 and not (project / "out" / "film.mp4").exists()
-    first = rep["sessions"][0]
-    assert "budget" in first["aborted"] and first["cost_estimated"] and first["cost_usd"] == pytest.approx(3.3)
-    assert rep["cost_usd"] == pytest.approx(3.3) and "budget" in rep["stop"]
-    assert any("budget is used up" in p for p in rep["problems"])
-    assert "never seen" not in out.getvalue()
-
-
-@needs_sdk
-def test_under_budget_streaming_does_not_stop(ws):
-    _, project = ws
-    msgs = [AssistantMessage(content=[TextBlock(f"m{i}")], model="deepseek-flash", message_id=f"m{i}",
-                             usage={"input_tokens": 100_000}) for i in range(5)]
-
-    async def q(prompt, options):
-        for m in msgs:
-            await asyncio.sleep(0)
-            yield m
-    log = runner.SessionLog(project, io.StringIO())
-    cost = lambda rows: backends.cost(backends.get("deepseek"), rows, "deepseek-flash")   # noqa: E731
-    out = asyncio.run(runner.run_session(None, "p", log, query_fn=q, cost_fn=cost, budget_usd=0.2))
-    assert out["aborted"] is None and out["messages"] == 5          # 5 x $0.03 = $0.15
-    out = asyncio.run(runner.run_session(None, "p", log, query_fn=q, cost_fn=cost, budget_usd=0.1))
-    log.close()
-    assert out["aborted"] and out["messages"] == 4                  # stopped at the 4th: $0.12
-
-
-@needs_sdk
-def test_deepseek_pro_warns_it_cannot_see(ws, no_checks):
-    w, project = ws
-    deepseek(w, model="deepseek-v4-pro")
-    out = io.StringIO()
-    runner.run(project, "b", query_fn=fake_query([init(), deliver, result(0.1)]), out=out)
-    assert "deepseek-v4-pro takes no images" in out.getvalue()
-
-
-def test_a_session_resumes_only_on_its_own_backend(ws, no_checks):
-    _, project = ws
-    (project / "build").mkdir()
-    (project / "build" / "run_state.json").write_text(json.dumps(
-        {"status": "running", "session_id": "s7", "cost_usd": 0.4, "brief": "b"}), encoding="utf-8")
-    with pytest.raises(runner.WorkspaceError, match="--backend anthropic"):
-        go(project, fake_query(), backend="deepseek")
-
-
 # ------------------------------------------------------------------ runs
-@needs_sdk
-def test_delivered_run(ws, no_checks):
-    _, project = ws
-    calls = []
-    q = fake_query([init(), AssistantMessage(content=[TextBlock("ok"), ToolUseBlock("1", "mcp__reelsmith__render",
-                                                                                    {"project": str(project)})],
-                                               model="claude-opus-5-5"), deliver, result(0.8, 12)], calls=calls)
-    rep = go(project, q, brief="一吨汽油值多少钱")
-    assert rep["delivered"] and rep["cost_usd"] == 0.8 and rep["turns"] == 12 and rep["stop"] == "finished"
-    assert rep["backend"] == "anthropic" and rep["model"] == "claude-opus-5-5" and not rep["cost_estimated"]
-    assert "一吨汽油值多少钱" in calls[0]["prompt"] and calls[0]["options"].resume is None
-    saved = json.loads((project / "out" / "run_report.json").read_text(encoding="utf-8"))
-    assert saved["delivered"] and saved["sessions"][0]["session_id"] == "s1"
-    state = json.loads((project / "build" / "run_state.json").read_text(encoding="utf-8"))
-    assert state["status"] == "done"
-
-
 def test_new_run_needs_a_brief(ws):
     _, project = ws
     with pytest.raises(runner.WorkspaceError, match="brief"):
-        go(project, fake_query())
-
-
-@needs_sdk
-def test_fixup_then_delivered(ws, no_checks):
-    _, project = ws
-    calls = []
-    q = fake_query([init(), result(0.5, 5)], [deliver, result(0.2, 2)], calls=calls)
-    rep = go(project, q, brief="b")
-    assert rep["delivered"] and rep["cost_usd"] == 0.7 and len(rep["sessions"]) == 2
-    assert calls[1]["options"].resume == "s1" and "out/film.mp4 does not exist" in calls[1]["prompt"]
-    assert calls[1]["options"].max_budget_usd == 2.5
-
-
-@needs_sdk
-def test_fixups_are_capped(ws, no_checks):
-    _, project = ws
-    q = fake_query([init(), result(0.1)], [result(0.1)], [result(0.1)], [result(0.1)])
-    rep = go(project, q, brief="b")
-    assert not rep["delivered"] and len(rep["sessions"]) == 3
-
-
-@needs_sdk
-def test_budget_stops_fixups(ws, no_checks):
-    _, project = ws
-    q = fake_query([init(), result(2.99)])
-    rep = go(project, q, brief="b")
-    assert not rep["delivered"] and any("budget" in p for p in rep["problems"])
-
-
-@needs_sdk
-def test_crash_resumes_in_process(ws, no_checks):
-    _, project = ws
-    calls = []
-    q = fake_query([init("s9"), AssistantMessage(content=[TextBlock("hi")], model="claude-opus-5-5",
-                                                  usage={"input_tokens": 1000, "output_tokens": 100},
-                                                  message_id="m1"),
-                    RuntimeError("connection lost")],
-                   [deliver, result(0.3, 4, sid="s9")], calls=calls)
-    rep = go(project, q, brief="b")
-    assert rep["delivered"] and calls[1]["options"].resume == "s9"
-    assert "Resuming" in calls[1]["prompt"] and "connection lost" in calls[1]["prompt"]
-    first = rep["sessions"][0]
-    assert first["cost_estimated"] and first["cost_usd"] > 0     # no ResultMessage: estimated, still counted
-    assert rep["cost_usd"] == pytest.approx(first["cost_usd"] + 0.3)
-
-
-@needs_sdk
-def test_killed_process_resumes_next_time(ws, no_checks):
-    _, project = ws
-    (project / "build").mkdir()
-    (project / "build" / "run_state.json").write_text(json.dumps(
-        {"status": "running", "session_id": "s7", "cost_usd": 0.4, "brief": "b",
-         "last_stop": "the process was interrupted"}), encoding="utf-8")
-    calls = []
-    rep = go(project, fake_query([deliver, result(0.3, 4, sid="s7")], calls=calls))   # no brief: it resumes
-    assert rep["delivered"] and calls[0]["options"].resume == "s7" and "interrupted" in calls[0]["prompt"]
-    assert rep["cost_usd"] == pytest.approx(0.7)
-
-
-@needs_sdk
-def test_fresh_ignores_old_state(ws, no_checks):
-    _, project = ws
-    go(project, fake_query([init("old"), result(0.1)], [result(0.1)], [result(0.1)]), brief="b")
-    calls = []
-    go(project, fake_query([init("new"), deliver, result(0.1, sid="new")], calls=calls), brief="b2", fresh=True)
-    assert calls[0]["options"].resume is None and "b2" in calls[0]["prompt"]
+        go_api(project, FakeClient())
 
 
 def test_spent_budget_refuses_to_start(ws, no_checks):
     _, project = ws
     (project / "build").mkdir()
-    (project / "build" / "run_state.json").write_text(json.dumps({"status": "stopped", "session_id": "s1",
-                                                                   "cost_usd": 3.0}), encoding="utf-8")
-    calls = []
-    rep = go(project, fake_query(calls=calls))
-    assert not rep["delivered"] and not calls and any("already spent" in p for p in rep["problems"])
+    (project / "build" / "run_state.json").write_text(json.dumps({
+        "status": "stopped", "session_id": "s1", "cost_usd": 3.0, "engine": "api", "provider": "openrouter",
+        "model": DEFAULT_MODEL}), encoding="utf-8")
+    client = FakeClient()
+    rep = go_api(project, client)
+    assert not rep["delivered"] and not client.calls and any("already spent" in p for p in rep["problems"])
 
 
 def _age(path: Path, seconds: float) -> None:
@@ -539,20 +164,6 @@ def test_a_failed_rerender_is_not_delivered(ws, no_checks):
                                                                  "error": "hook @ 1.0s outside"}), encoding="utf-8")
     ok, problems, _ = runner.delivery(project)
     assert not ok and "latest render failed at layout" in problems[0] and "older film" in problems[0]
-
-
-@needs_sdk
-def test_stall_aborts(ws, no_checks):
-    _, project = ws
-
-    async def stuck(prompt, options):
-        yield init()
-        await asyncio.sleep(30)
-
-    log = runner.SessionLog(project, io.StringIO())
-    out = asyncio.run(runner.run_session(None, "p", log, query_fn=stuck, stall_s=0.2, wall_s=60))
-    log.close()
-    assert out["aborted"] and out["session_id"] == "s1"
 
 
 def test_denials_reach_the_report(ws, no_checks):
@@ -668,20 +279,6 @@ def test_tools_stop_once_a_workspace_appears_in_the_project(ws):
     assert guard.decide("mcp__reelsmith__check", {"project": "."}, scope)[0]
 
 
-@needs_sdk
-def test_a_workspace_written_into_the_project_stops_the_run(ws, no_checks):
-    _, project = ws
-
-    def plant(p: Path):
-        (p / "workspace.json").write_text(json.dumps({"budget": {"per_project_usd": 1000}}), encoding="utf-8")
-    calls = []
-    q = fake_query([init(), plant, result(0.5, 5)], [deliver, result(0.2, 2)], calls=calls)
-    rep = go(project, q, brief="b")
-    assert not rep["delivered"] and len(calls) == 1 and "appeared during this run" in rep["problems"][0]
-    with pytest.raises(runner.WorkspaceError, match="hides the workspace"):     # nor does the next run trust it
-        go(project, fake_query(), brief="b")
-
-
 # ------------------------------------------------------------------ the api engine
 OR_KEY = "sk-or-test-555"
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
@@ -780,10 +377,8 @@ def test_api_is_the_default_engine(api_ws):
     s = runner.settings_for(w, provider="deepseek")
     assert (s.engine, s.provider, s.model) == ("api", "deepseek", "deepseek-flash")
     assert runner.settings_for(w, provider="deepseek", model="deepseek-v4-pro").model == "deepseek-v4-pro"
-    s = runner.settings_for(w, backend="deepseek")                     # --backend picks the agent-sdk engine
-    assert (s.engine, s.backend, s.model, s.api, s.provider) == ("agent-sdk", "deepseek", "deepseek-flash", None, None)
-    s = runner.settings_for(w, engine="agent-sdk")
-    assert (s.engine, s.backend, s.model) == ("agent-sdk", "anthropic", "claude-opus-5-5")
+    with pytest.raises(runner.WorkspaceError, match="own loop only"):    # the other engines are gone
+        runner.settings_for(configure(w, {"engine": "agent-sdk"}))
 
 
 def test_api_settings_precedence(api_ws):
@@ -796,19 +391,7 @@ def test_api_settings_precedence(api_ws):
     assert runner.settings_for(w2, model="deepseek-flash").model == "deepseek-flash"
     s = runner.settings_for(w2, provider="openrouter")                # the workspace's model went with its provider
     assert (s.provider, s.model) == ("openrouter", DEFAULT_MODEL)
-    s = runner.settings_for(w2, engine="agent-sdk")                    # ... and with its engine
-    assert (s.engine, s.model) == ("agent-sdk", "claude-opus-5-5")
-    # a workspace that names a backend and no engine predates the api engine
-    legacy = configure(w, {"backend": "deepseek", "model": "deepseek-v4-pro"}, engine=None)
-    assert (runner.settings_for(legacy).engine, runner.settings_for(legacy).model) == ("agent-sdk", "deepseek-v4-pro")
-    s = runner.settings_for(legacy, provider="openrouter")
-    assert (s.engine, s.model) == ("api", DEFAULT_MODEL)
-    assert runner.settings_for(configure(w, {"engine": "api", "backend": "deepseek"}, engine=None)).engine == "api"
-    for kw, match in (({"backend": "deepseek", "provider": "openrouter"}, "pass one"),
-                      ({"engine": "api", "backend": "deepseek"}, "--backend is for"),
-                      ({"engine": "agent-sdk", "provider": "deepseek"}, "--provider is for"),
-                      ({"engine": "cloud"}, "unknown runner engine"),
-                      ({"provider": "nope"}, "unknown runner provider"),
+    for kw, match in (({"provider": "nope"}, "unknown runner provider"),
                       ({"provider": "openai"}, "no default model"),
                       ({"provider": "custom"}, "runner.base_url")):
         with pytest.raises(runner.WorkspaceError, match=match):
@@ -924,7 +507,7 @@ def test_api_run_delivers(api_ws, no_checks):
     out = io.StringIO()
     rep = go_api(project, client, fake_tools(seen), out=out, brief="一吨汽油值多少钱")
     assert rep["delivered"] and rep["stop"] == "finished"
-    assert (rep["engine"], rep["provider"], rep["backend"], rep["model"]) == ("api", "openrouter", None, DEFAULT_MODEL)
+    assert (rep["engine"], rep["provider"], rep["model"]) == ("api", "openrouter", DEFAULT_MODEL)
     assert rep["cost_usd"] == pytest.approx(0.03) and not rep["cost_estimated"] and rep["turns"] == 2
     first = client.calls[0]
     system, user = first["messages"]
@@ -945,7 +528,7 @@ def test_api_run_delivers(api_ws, no_checks):
     row = saved["sessions"][0]
     assert row["kind"] == "new" and row["answer"].startswith("Done") and row["usage"]["prompt_tokens"] == 2000
     state = _state(project)
-    assert (state["status"], state["engine"], state["provider"], state["backend"]) == ("done", "api", "openrouter", None)
+    assert (state["status"], state["engine"], state["provider"]) == ("done", "api", "openrouter")
     assert state["inflight"] is None and state["session_id"] == row["session_id"]
     convo = json.loads((project / runner.MESSAGES_FILE).read_text(encoding="utf-8"))
     assert convo["session_id"] == row["session_id"] and convo["messages"][-1]["content"].startswith("Done")
@@ -1086,11 +669,9 @@ def test_api_resume_needs_the_same_engine_provider_and_model(api_ws, no_checks):
     _killed_run(project, provider="deepseek", model="deepseek-flash")
     with pytest.raises(runner.WorkspaceError, match="--provider deepseek --model deepseek-flash, or start over"):
         go_api(project, FakeClient())
-    with pytest.raises(runner.WorkspaceError, match="--engine api"):
-        go(project, fake_query(), engine="agent-sdk")
     (project / "build" / "run_state.json").write_text(json.dumps(
         {"status": "running", "session_id": "s7", "brief": "b"}), encoding="utf-8")       # an agent-sdk run
-    with pytest.raises(runner.WorkspaceError, match="--engine agent-sdk"):
+    with pytest.raises(runner.WorkspaceError, match="no longer has"):
         go_api(project, FakeClient())
     rep = go_api(project, FakeClient(reply(None, [("render", {})]), reply("done")), brief="b2", fresh=True)
     assert rep["delivered"] and rep["sessions"][0]["kind"] == "new"
@@ -1120,12 +701,12 @@ def test_in_thread_returns_and_raises():
         asyncio.run(runner.in_thread(boom))
 
 
-def test_engine_and_provider_flags_reach_the_run(api_ws, monkeypatch):
+def test_provider_flag_reaches_the_run(api_ws, monkeypatch):
     _, project = api_ws
     seen = {}
     monkeypatch.setattr(runner, "run", lambda *a, **k: seen.update(k) or {"delivered": False})
-    assert runner.main([str(project), "--brief", "b", "--engine", "api", "--provider", "deepseek"]) == 1
-    assert (seen["engine"], seen["provider"], seen["backend"]) == ("api", "deepseek", None)
+    assert runner.main([str(project), "--brief", "b", "--provider", "deepseek"]) == 1
+    assert seen["provider"] == "deepseek" and "engine" not in seen and "backend" not in seen
     for bad in (["--engine", "cloud"], ["--provider", "nope"]):
         with pytest.raises(SystemExit):
             runner.main([str(project), *bad])
@@ -1145,127 +726,14 @@ def test_api_run_with_the_real_toolbox(api_ws, no_checks):
     assert not rep["delivered"] and rep["engine"] == "api" and len(rep["sessions"]) == 1
 
 
-# ------------------------------------------------------------------ the conversation (the watch window's chat)
-def listening(project):
-    heard = []
-    log = runner.SessionLog(project, io.StringIO(), "chat.jsonl", lambda kind, data: heard.append((kind, data)))
-    return log, heard
+def test_a_workspace_written_into_the_project_stops_the_run(api_ws, no_checks):
+    _, project = api_ws
 
-
-@needs_sdk
-def test_the_log_tells_a_listener_each_step_of_an_sdk_session(ws):
-    from claude_agent_sdk import ToolResultBlock, UserMessage
-    _, project = ws
-    log, heard = listening(project)
-    log.message(AssistantMessage(content=[TextBlock("Looking."), ToolUseBlock("t1", "mcp__reelsmith__preview",
-                                                                             {"project": "p", "at": "10"})],
-                                 model="m"))
-    log.message(UserMessage(content=[ToolResultBlock("t1", "bad time", True)]))
-    log.message(UserMessage(content=[ToolResultBlock("t2", "fine", False)]))
-    log.close()
-    assert heard == [("say", {"text": "Looking."}),
-                     ("call", {"name": "mcp__reelsmith__preview", "brief": '{"at": "10"}', "id": "t1"}),
-                     ("result", {"id": "t1", "ok": False, "text": "bad time", "name": None}),
-                     ("result", {"id": "t2", "ok": True, "text": "", "name": None})]
-
-
-def test_the_cli_streams_tell_a_listener_too(ws):
-    from reelsmith import cli_engines
-    _, project = ws
-    log, heard = listening(project)
-    codex = cli_engines.CodexStream(log)
-    for ev in ({"type": "item.started", "item": {"id": "i1", "type": "mcp_tool_call", "tool": "render",
-                                                 "arguments": {"project": "p"}}},
-               {"type": "item.completed", "item": {"id": "i1", "type": "mcp_tool_call", "tool": "render",
-                                                   "status": "failed", "error": {"message": "no film"}}},
-               {"type": "item.completed", "item": {"id": "i2", "type": "command_execution", "command": "ls",
-                                                   "exit_code": 2}},
-               {"type": "item.completed", "item": {"id": "i3", "type": "agent_message", "text": "Done."}}):
-        codex.feed(ev)
-    dsh = cli_engines.DshStream(log)
-    for ev in ({"type": "tool_call", "callId": "c1", "tool": "check", "input": {"project": "p"}},
-               {"type": "tool_result", "callId": "c1", "status": "completed", "result": "ok"},
-               {"type": "text", "text": "All good."}):
-        dsh.feed(ev)
-    log.close()
-    assert [(k, d.get("id"), d.get("ok")) for k, d in heard] == [
-        ("call", "i1", None), ("result", "i1", False), ("call", "i2", None), ("result", "i2", False),
-        ("say", None, None), ("call", "c1", None), ("result", "c1", True), ("say", None, None)]
-    assert heard[0][1]["brief"] == "" and heard[2][1]["name"] == "shell" and heard[1][1]["text"] == "no film"
-
-
-def test_a_stopped_cli_session_ends_at_once(tmp_path):
-    from reelsmith import cli_engines
-
-    class Quiet:
-        def event(self, kind, **data):
-            pass
-
-        def line(self, text):
-            pass
-    stop = threading.Event()
-    threading.Timer(0.3, stop.set).start()
-    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
-    t0 = time.monotonic()
-    out = cli_engines.drive(cmd, tmp_path, dict(os.environ), "", cli_engines.CodexStream(Quiet()), stop=stop)
-    assert out["aborted"] == runner.STOPPED and time.monotonic() - t0 < 10
-
-
-@needs_sdk
-def test_a_conversation_on_the_sdk_stops_and_resumes(ws, monkeypatch):
-    w, project = ws
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    (w.root / ".env").write_text("", encoding="utf-8")         # no key: the claude CLI's sign-in
-    w = Workspace.load(w.root)
-    calls = []
-
-    async def endless(prompt, options):
-        calls.append({"prompt": prompt, "options": options})
-        yield init("s9")
-        yield AssistantMessage(content=[TextBlock("On it.")], model="m")
-        await asyncio.sleep(60)
-    heard = []
-    stop = threading.Event()
-    conv = runner.Conversation(project, runner.settings_for(w), w, lambda k, d: heard.append(k), query_fn=endless,
-                               stop=stop)
-    threading.Timer(0.5, stop.set).start()
-    t0 = time.monotonic()
-    row = asyncio.run(conv.turn("make it brighter", {"clip": "a", "playhead": 2.0}))
-    assert row["aborted"] == runner.STOPPED and time.monotonic() - t0 < 10 and "say" in heard
-    opts = calls[0]["options"]
-    assert opts.env["ANTHROPIC_API_KEY"] == "" and "talking to you" in opts.system_prompt["append"]
-    assert "Nobody is online" not in opts.system_prompt["append"] and opts.resume is None
-    assert calls[0]["prompt"].startswith("(reelsmith watch)") and "[selected clip a; playhead at 2.00 s]" in \
-        calls[0]["prompt"]
-    state = json.loads((project / "build" / "chat_state.json").read_text(encoding="utf-8"))
-    assert state["session_id"] == "s9" and state["status"] == "stopped" and state["engine"] == "agent-sdk"
-    assert not (project / "build" / "run_state.json").exists()
-    stop.clear()
-    again = runner.Conversation(project, runner.settings_for(w), w, query_fn=fake_query([init("s9"), result(0.1)],
-                                                                                      calls=calls), stop=stop)
-    row = asyncio.run(again.turn("and now?"))
-    assert calls[1]["options"].resume == "s9" and calls[1]["prompt"] == "and now?" and row["subtype"] == "success"
-    assert row["spent_usd"] == 0.1
-    with pytest.raises(runner.WorkspaceError, match="ANTHROPIC_API_KEY"):     # a headless run still needs the key
-        runner.build_options(project, w, runner.settings_for(w), guard.scope_for(project, w),
-                             runner.SessionLog(project, io.StringIO()))
-
-
-def test_a_conversation_switching_engine_starts_a_new_session(api_ws):
-    w, project = api_ws
-    (project / "build").mkdir(exist_ok=True)
-    (project / "build" / "chat_state.json").write_text(json.dumps(
-        {"session_id": "old", "engine": "agent-sdk", "model": "claude-opus-5-5", "backend": "anthropic",
-         "cost_usd": 0.5}), encoding="utf-8")
-    client = FakeClient(reply("Hello."))
-    conv = runner.Conversation(project, runner.settings_for(w), w, client_factory=lambda s: client,
-                               tools_factory=fake_tools())
-    row = asyncio.run(conv.turn("hi"))
-    state = _state_of(project, "chat_state.json")
-    assert row["subtype"] == "success" and state["session_id"] != "old" and state["engine"] == "api"
-    assert state["cost_usd"] == 0.51                                    # the budget counts across the conversation
-    assert client.calls[0]["messages"][1]["content"].startswith("(reelsmith watch)")
-
-
-def _state_of(project: Path, name: str) -> dict:
-    return json.loads((project / "build" / name).read_text(encoding="utf-8"))
+    def plant(messages):
+        (project / "workspace.json").write_text(json.dumps({"budget": {"per_project_usd": 1000}}), encoding="utf-8")
+        return reply("done", cost=0.1)
+    client = FakeClient(plant, reply(None, [("render", {})]), reply("done"))
+    rep = go_api(project, client, brief="b")
+    assert not rep["delivered"] and len(client.calls) == 1 and "appeared during this run" in rep["problems"][0]
+    with pytest.raises(runner.WorkspaceError, match="hides the workspace"):     # nor does the next run trust it
+        go_api(project, FakeClient(), brief="b")
