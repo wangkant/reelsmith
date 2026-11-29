@@ -40,6 +40,8 @@ WORD_POP_MAX = 1.04             # StoryFilm's words never pop wider than this
 LIMITS = {"hold_max_s": 3.0, "pose_reuse_max": 4, "cut_every_lines": 2, "quiet_max_s": 2.0}
 OFF = {"off_left": -0.18, "off_right": 1.18}
 LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in range(1, 7)), "hand")
+FRONT_LEVELS = ("waist", "head", "hand")   # things at these levels are drawn in front of people
+LYING_RATIO = 1.4               # a pose wider than this many times its height is lying, sized by its length
 MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
          "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
 AREA_MARKS = ("confetti", "rain", "snow", "petals", "bubbles")
@@ -674,7 +676,9 @@ class Build:
             return None
         inset = image_inset(path) if path.is_file() else None
         m = _FEET.search(str(entry.get("note") or ""))
-        return {"w": size[0], "h": size[1], "feet": float(m.group(1)) if m else 0.5, "inset": inset,
+        # unnoted feet are measured: a mirror turns the drawing about them, so a guess moves the person
+        feet = float(m.group(1)) if m else (measured_feet(path) if path.is_file() else None)
+        return {"w": size[0], "h": size[1], "feet": 0.5 if feet is None else feet, "inset": inset,
                 "bands": image_bands(path) if path.is_file() else None}
 
     def has(self, aid: str, kind: str = "image") -> bool:
@@ -686,28 +690,29 @@ class Build:
         person = self.story.cast[cast]
         h = self.fig_h * person.size * size
         pic = self.picture(f"{cast}_{pose}") or {"w": 2, "h": 3, "feet": 0.5, "inset": None}
-        s = h / pic["h"]
-        w = pic["w"] * s
+        # a lying pose is sized by its long side, so the body matches the standing poses
+        s = h / pic["h"] * pose_scale(pic)
+        w, hh = pic["w"] * s, pic["h"] * s
         feet = 1 - pic["feet"] if flip else pic["feet"]
         left = x - feet * w
         top_pad, bottom_pad = pic["inset"] if pic["inset"] else (0.02 * max(pic["w"], pic["h"]), 0)
         top = self.floor - (pic["h"] - bottom_pad) * s
         head = top + top_pad * s
-        hx, hy = (person.hands.get(pose) or [0.72, 0.45])[:2]
-        if (person.facing == "left") != flip:
+        bands = pic.get("bands")
+        hx, hy = (person.hands.get(pose) or hand_point(bands, person.facing))[:2]
+        if flip:
             hx = 1 - hx
         mid = left + w / 2
         foot = (mid - 0.4 * w, mid + 0.4 * w)
-        bands = pic.get("bands")
         if bands:
-            band_h = pic["h"] * s / len(bands)
+            band_h = hh / len(bands)
             rows = [(top + i * band_h, top + (i + 1) * band_h,
                      left + (1 - b[1] if flip else b[0]) * w, left + (1 - b[0] if flip else b[1]) * w)
                     for i, b in enumerate(bands) if b is not None]
         else:
             rows = [(head, self.floor, *foot)]
-        return {"w": w, "h": h, "left": left, "right": left + w, "foot": foot, "rows": rows,
-                "head": head, "top": top, "hand": (left + hx * w, top + hy * h), "x": x}
+        return {"w": w, "h": hh, "left": left, "right": left + w, "foot": foot, "rows": rows,
+                "head": head, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
 
     # ---------------------------------------------------------- the whole pass
     def run(self) -> Report:
@@ -1127,7 +1132,8 @@ class Build:
                              f"ends ({_s(end)} s), so it never shows: give {fix}, or start the pile on an earlier "
                              "word.")
                     continue
-                level = "shelf" if th.do == "pile" and th.arrange == "shelves" else th.level or "floor"
+                level = "shelf" if th.do == "pile" and th.arrange == "shelves" else \
+                    th.level or ("hand" if holder is not None else "floor")
                 for j, (sx, sy) in enumerate(spots):
                     it = self._item(th.prop, aid, w, h, sx, sy, t + j * step, by, level, len(items))
                     it["pile"] = th.arrange if th.do == "pile" else None
@@ -1167,6 +1173,8 @@ class Build:
                 it["moves"].append({"do": th.do, "t0": t, "t1": t + MOVE_S[th.do], "from": list(start),
                                     "to": list(end), "place": place})
                 it["level"] = level
+                # one layer for the item's life: a thing ever held stays in front, or the handover hides behind bodies
+                it["front"] = it["front"] or level in FRONT_LEVELS
             elif th.do in ("leave", "tip"):
                 if not live:
                     self.err(f'{place}: no "{th.prop}" is on stage at {_s(t)} s to {th.do}: "appear" it first.')
@@ -1186,7 +1194,8 @@ class Build:
 
     def _item(self, prop, aid, w, h, x, y, t, by, level, k) -> dict:
         return {"id": f"{prop}_{k + 1}", "prop": prop, "asset": aid, "w": w, "h": h, "x": x, "y": y, "t": t,
-                "by": by, "level": level, "moves": [], "leave": None, "leave_by": None, "pile": None}
+                "by": by, "level": level, "front": level in FRONT_LEVELS, "moves": [], "leave": None,
+                "leave_by": None, "pile": None}
 
     def pos_at(self, it: dict, t: float) -> tuple[float, float]:
         pos = (it["x"], it["y"])
@@ -1379,16 +1388,29 @@ class Build:
             while size > lo and width > room:
                 size = max(lo, size - 2 * u)
                 width = text_width(row["text"], size) + 2 * frame + 0.8 * size
-        if kind != "strike" and width > room:
+        sub = float(st["tag"]["sub"]) * u if kind == "tag" and row["sub"] else 0.0
+        # StoryFilm's tag: the name, the role under it at the look's sub size, padding and frame
+        sub_w = text_width(row["sub"], sub) + 2 * frame + 0.8 * size if sub else 0.0
+        if sub_w > room:
+            pad = 2 * frame + 0.8 * size
+            keep = max(1, int(len(row["sub"]) * (room - pad) / max(1.0, sub_w - pad)))
+            self.err(f'{row["place"]} "{row["text"]}": the role "{row["sub"]}" is about {sub_w:,.0f} px wide; a tag has '
+                     f'{room:,.0f} px across the safe area. Cut the role (cast "role" or the tag\'s "sub") to {keep} '
+                     "characters.")
+        elif kind != "strike" and width > room:
             smallest = text_width(row["text"], lo) + (2 * frame + 0.8 * lo if kind in ("card", "tag") else 0)
             longest = max(row["text"].split("\n"), key=len)
             keep = max(1, int(len(longest) * room / max(1.0, smallest)))
             self.err(f'{row["place"]} "{row["text"]}": about {smallest:,.0f} px wide at the smallest size '
                      f"({lo:.0f} px); words have {room:,.0f} px across the safe area. Cut it to {keep} characters or split it "
                      'with "\\n".')
-        row["size"], row["w"] = _r(size), _r(width)
         lines = row["text"].count("\n") + 1
-        row["h"] = _r(size * 1.15 * lines + 2 * frame)
+        height = size * 1.15 * lines + 2 * frame
+        if kind == "tag":
+            width = max(width, sub_w)
+            height += 1.15 * sub + 0.12 * size
+        row["size"], row["w"] = _r(size), _r(width)
+        row["h"] = _r(height)
         cx = safe.x + safe.w / 2
         if kind == "card":
             row["x"], row["y"] = cx, None           # the zone row is set by _words_room
@@ -1401,7 +1423,23 @@ class Build:
             if not self.on_stage(people[row["of"]], row["t"], f'{row["place"]} of {row["of"]}'):
                 return
             f = self.fig_at(people[row["of"]], row["t"])
-            row["x"], row["y"] = f["x"], max(safe.y + row["h"] / 2, f["head"] - row["h"] * 0.8)
+            # over the head, held inside the safe area; pushed down onto a tall person, it moves beside the head
+            pop, half = row["h"] * WORD_POP_MAX / 2, row["w"] * WORD_POP_MAX / 2
+            lo, hi = safe.x + half, safe.x + safe.w - half
+            x = min(max(f["x"], lo), hi)
+            y = min(max(safe.y + pop, f["head"] - row["h"] * 0.8), safe.y + safe.h - pop)
+            body = [r for r in f["rows"] if r[0] < y + pop and r[1] > y - pop]
+            if body and min(r[2] for r in body) < x + half and max(r[3] for r in body) > x - half:
+                gap = 0.15 * size
+                sides = [min(r[2] for r in body) - gap - half, max(r[3] for r in body) + gap + half]
+                fits = [sx for sx in sides if lo <= sx <= hi]
+                if fits:
+                    x = min(fits, key=lambda sx: abs(sx - f["x"]))
+                else:
+                    self.err(f'{row["place"]} "{row["text"]}": the tag of {row["of"]} has no room over or beside the '
+                             f'head: give {row["of"]} a smaller "size", another slot, or a shorter '
+                             "name and role.")
+            row["x"], row["y"] = x, y
         elif kind == "label":
             got = self._label_point(row, people)
             if got is None:
@@ -1967,8 +2005,9 @@ class Build:
                     info = self.picture(aid)
                     twins = {k: pic(f"{aid}_{k}") for k in ("shut", "half", "blink", "blink_open")
                              if self.has(f"{aid}_{k}")}
+                    scale = pose_scale(info) if info else 1.0
                     poses[pose] = {"pic": pic(aid), **twins, "feet": _r(info["feet"], 3) if info else 0.5,
-                                   "drawn": self.has(aid)}
+                                   **({"scale": round(scale, 4)} if scale < 1 else {}), "drawn": self.has(aid)}
                 walks = [{"kind": w["kind"], "at": T(w["t0"]), "end_at": T(w["t1"]), "x0": _r(w["x0"]),
                           "x1": _r(w["x1"])} for w in p["walks"]]
                 if "exit_t" in p:
@@ -1989,7 +2028,7 @@ class Build:
                 })
             items = [{"id": it["id"], "prop": it["prop"], "pic": pic(it["asset"]), "drawn": self.has(it["asset"]),
                       "w": _r(it["w"]), "h": _r(it["h"]), "x": _r(it["x"]), "y": _r(it["y"]), "at": T(it["t"]),
-                      "by": it["by"], "front": it["level"] in ("waist", "head", "hand"), "pile": it["pile"],
+                      "by": it["by"], "front": it["front"], "pile": it["pile"],
                       "moves": [{"do": m["do"], "at": T(m["t0"]), "end_at": T(m["t1"]),
                                  "from": [_r(v) for v in m["from"]], "to": [_r(v) for v in m["to"]]}
                                 for m in it["moves"]],
@@ -2177,6 +2216,49 @@ def image_bands(path: Path) -> list | None:
         except (OSError, ValueError):
             pass
     return _BANDS[key]
+
+
+def pose_scale(pic: dict) -> float:
+    """Pose.scale of a picture: height / width for one lying (much wider than tall), else 1."""
+    # near-square poses (arms out, a stride, sitting) keep height sizing, so the head does not jump
+    w, h = pic.get("w"), pic.get("h")
+    return h / w if w and h and w > LYING_RATIO * h else 1.0
+
+
+def hand_point(bands: list | None, facing: str) -> list[float]:
+    """Where a pose holds a thing without cast hands, as shares of its picture: the front-most drawn point between
+    the shoulders and the hips."""
+    fwd = facing != "left"
+    if bands:
+        n = len(bands)
+        rows = [(i, b) for i, b in enumerate(bands) if b is not None and 0.28 * n <= i < 0.6 * n]
+        if rows:
+            i, b = max(rows, key=lambda r: r[1][1] if fwd else -r[1][0])
+            x = b[1] - 0.03 if fwd else b[0] + 0.03
+            return [min(max(x, 0.0), 1.0), (i + 0.5) / n]
+    return [0.72 if fwd else 0.28, 0.45]
+
+
+_FEET_CACHE: dict = {}
+
+
+def measured_feet(path: Path) -> float | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _FEET_CACHE:
+        from PIL import Image
+
+        from .providers.draw import feet_of
+        try:
+            with Image.open(path) as im:
+                alpha = "A" in im.getbands() or "transparency" in im.info
+            _FEET_CACHE[key] = feet_of(path) if alpha else None
+        except (OSError, ValueError):
+            _FEET_CACHE[key] = None
+    return _FEET_CACHE[key]
 
 
 def _extent(rows: list, y0: float, y1: float) -> tuple[float, float] | None:

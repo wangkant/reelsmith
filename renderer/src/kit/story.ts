@@ -67,6 +67,8 @@ export type StoryPose = {
   shut?: string; half?: string; blink?: string; blink_open?: string;
   /** feet as a share of the picture width (Pose.feet) */
   feet: number;
+  /** Pose.scale: a picture wider than tall is sized by its width, so a lying body matches the standing poses */
+  scale?: number;
   drawn: boolean;
 };
 

@@ -133,7 +133,8 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
     const src = refOf(pics, sp.pic);
     if (!src) continue;
     const twin = (k?: string) => refOf(pics, k) ?? undefined;
-    poses[id] = { src, shut: twin(sp.shut), half: twin(sp.half), blink: twin(sp.blink), blinkOpen: twin(sp.blink_open), feet: sp.feet };
+    poses[id] = { src, shut: twin(sp.shut), half: twin(sp.half), blink: twin(sp.blink), blinkOpen: twin(sp.blink_open), feet: sp.feet,
+      scale: sp.scale };
   }
   const beats = p.beats.map((b) => ({ at: b.at, pose: b.pose, flip: b.flip, dir: b.dir }));
   const o: ActOptions = p.idle === "still" ? { breath: 0, sway: 0 } : p.idle === "sway" ? { sway: 2.2, swayPeriod: 2.6 } : {};

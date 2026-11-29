@@ -64,16 +64,21 @@ A scene:
 - **people**: who is in the scene, on which slot, in which pose. `"enter": {"by": "walk", "on": "4:door"}` brings
   someone in (walk, drop or pop); `"exit"` takes them out. `"crowd#2"` is a second copy of the same person. A
   person steps only with walk drawings (cast `walk`, default the poses `walk` and `walk_pass`); without them they
-  glide in their pose.
+  glide in their pose. A pose drawn much wider than tall (over 1.4 to 1: lying, crawling) is sized by its length,
+  so the body stays the size it is standing.
 - **beats**: a new pose on a word; `"nod": "4:never"` instead nods on a stressed word; `"walk": "right"` walks there.
   `"mirror": true` shows the pose the other way round, which counts as a new picture; the person stays turned
   until a beat says `"mirror": false`.
 - **things**: `appear`, `toss` (an arc that lands), `hand` (from one person to another), `drop`, `pile` (`n`
-  copies, `arrange` stack, row, shelves, scatter or grid, one every `every` seconds), `leave`, `tip`.
+  copies, `arrange` stack, row, shelves, scatter or grid, one every `every` seconds), `leave`, `tip`. A thing
+  handed `from` someone starts in their hand, and a thing that is ever held is drawn in front of people. The tool finds the hand on the drawing (its front-most point between
+  shoulders and hips); when a pose holds things elsewhere, give the cast `"hands": {"give": [0.8, 0.4]}`: per pose,
+  where the hand is as shares of that pose's picture (x from its left edge, y from its top).
 - **shots**: `wide`, `mid` or `close` on a person or a thing. Cut on a word, at least every two lines.
 - **words**: a card says the key words of the line (a few words, never the whole line); `stamp` thumps down the key
   number or verdict; `label` writes beside a thing (`"side"`: top, left, right) or `"on"` it; `note` gives a source; `strike` crosses out a card by its `id`. Name
-  tags appear by themselves when a named person first comes on.
+  tags appear by themselves when a named person first comes on, over the head, or beside it when the top of the
+  safe area leaves no room.
 - **marks**: drawn effects by a head or over a thing: shock, anger, sweat, question, exclaim, sparkles, tears, hearts,
   idea, dust, splash, speed, burst, star, poof, steam, flash; confetti, rain, snow, petals and bubbles fill the
   picture.

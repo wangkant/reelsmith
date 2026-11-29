@@ -803,3 +803,144 @@ def test_check_sees_a_timeline_that_does_not_play_story_json(ws):
     assert T.story(str(ws), "write", story=d).ok
     T.undo(str(ws))
     assert "the timeline does not play story.json" in str(T.check(str(ws)))
+
+
+# ------------------------------------------------------------------ a real film's notes
+def add_picture(project: Path, aid: str, im: Image.Image, note: str = "drawn") -> None:
+    im.save(project / "assets" / f"{aid}.png")
+    raw = json.loads((project / "project.json").read_text(encoding="utf-8"))
+    raw["assets"][aid] = {"path": f"assets/{aid}.png", "kind": "image", "alpha": True, "width": im.width,
+                          "height": im.height, "note": note}
+    (project / "project.json").write_text(json.dumps(raw), encoding="utf-8")
+
+
+def crawler(w=600, h=300) -> Image.Image:
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse([w - 110, 60, w - 10, 160], outline=(20, 20, 20, 255), width=8)
+    d.line([20, 150, w - 110, 110], fill=(20, 20, 20, 255), width=8)
+    for x in (40, 140, w - 220, w - 160):
+        d.line([x, 140, x, h - 4], fill=(20, 20, 20, 255), width=8)
+    return im
+
+
+def test_a_lying_pose_is_sized_by_its_length_not_its_height(ws):
+    add_picture(ws, "bob_crawl", crawler(), "drawn (feet 0.50)")
+    d = base()
+    d["cast"]["bob"]["poses"].append("crawl")
+    d["scenes"][1]["beats"].append({"who": "bob", "pose": "crawl", "on": "2:one"})
+    b = S.Build(ws, d)
+    rep = b.run()
+    assert rep.errors == [], rep.errors
+    stand, crawl = b.figure("bob", "smug", 540, False, 1), b.figure("bob", "crawl", 540, False, 1)
+    assert crawl["w"] == pytest.approx(stand["h"]) and crawl["h"] == pytest.approx(stand["h"] / 2)
+    assert crawl["right"] - crawl["left"] < 0.8 * b.W               # was twice the standing height: off both edges
+    poses = rep.compiled["scenes"][1]["people"][0]["poses"]
+    assert poses["crawl"]["scale"] == 0.5 and "scale" not in poses["smug"]
+
+
+def test_a_near_square_standing_pose_keeps_the_head_size(ws):
+    im = Image.new("RGBA", (330, 300), (0, 0, 0, 0))                 # 1.1 to 1: arms flung out
+    d0 = ImageDraw.Draw(im)
+    d0.ellipse([115, 6, 215, 106], outline=(20, 20, 20, 255), width=8)
+    d0.line([4, 130, 326, 130], fill=(20, 20, 20, 255), width=8)
+    d0.line([165, 106, 165, 296], fill=(20, 20, 20, 255), width=8)
+    add_picture(ws, "bob_wide", im, "drawn (feet 0.50)")
+    d = base()
+    d["cast"]["bob"]["poses"].append("wide")
+    b = S.Build(ws, d)
+    b.run()
+    stand, wide = b.figure("bob", "smug", 540, False, 1), b.figure("bob", "wide", 540, False, 1)
+    assert wide["h"] == pytest.approx(stand["h"]) and S.pose_scale({"w": 330, "h": 300}) == 1.0
+
+
+def test_a_handed_thing_starts_in_one_hand_and_lands_in_the_other(ws):
+    d = base()
+    sc = d["scenes"][1]
+    sc["people"]["ann"] = {"at": "far_left", "pose": "think"}
+    sc["things"] = [{"prop": "cake", "do": "hand", "from": "ann", "to": "bob", "on": "2:eats"}]
+    b = S.Build(ws, d)
+    rep = b.run()
+    assert rep.errors == [], rep.errors
+    it = rep.compiled["scenes"][1]["items"][0]
+    move = it["moves"][0]
+    assert it["at"] == move["at"] and it["front"] and [it["x"], it["y"]] == move["from"]
+    # the hand is the drawn arm's tip (ann_think's right arm ends 260 px across, 260 down), not a fixed guess
+    hx, hy = S.hand_point(S.image_bands(ws / "assets" / "ann_think.png"), "right")
+    assert hx == pytest.approx(260 / 300 - 0.03, abs=0.02) and hy == pytest.approx(0.44, abs=0.05)
+    ann = b.figure("ann", "think", 0.2 * b.W, False, 1)
+    assert move["from"] == [round(v, 1) for v in ann["hand"]]
+    # cast hands are picture shares; a mirror turns them with the drawing
+    d["cast"]["ann"]["hands"] = {"think": [0.1, 0.5]}
+    b = S.Build(ws, d)
+    b.run()
+    plain, mirrored = (b.figure("ann", "think", 540, flip, 1) for flip in (False, True))
+    assert plain["hand"][0] == pytest.approx(plain["left"] + 0.1 * plain["w"])
+    assert mirrored["hand"][0] == pytest.approx(mirrored["left"] + 0.9 * mirrored["w"])
+
+
+def test_a_thing_handed_then_tossed_is_in_front_of_people_while_handed(ws):
+    d = base()
+    sc = d["scenes"][1]
+    sc["people"]["ann"] = {"at": "far_left", "pose": "think"}
+    sc["things"] = [{"prop": "cake", "do": "hand", "from": "ann", "to": "bob", "on": "2:eats"},
+                    {"prop": "cake", "do": "toss", "to": "middle", "on": "2:bite"}]
+    rep = built(ws, d)
+    assert rep.errors == [], rep.errors
+    it = rep.compiled["scenes"][1]["items"][0]
+    assert [m["do"] for m in it["moves"]] == ["hand", "toss"] and it["front"]
+    # held from the start: in the hand, in front, and not a floor thing in anyone's way
+    sc["things"] = [{"prop": "cake", "do": "appear", "from": "ann", "on": "2:eats"}]
+    rep = built(ws, d)
+    assert rep.errors == [], rep.errors
+    assert rep.compiled["scenes"][1]["items"][0]["front"]
+
+
+def test_a_name_tag_with_a_role_stays_inside_the_safe_area_beside_a_tall_head(ws):
+    d = base()
+    d["cast"]["bob"].update(role="the tall neighbour", size=1.4)
+    b = S.Build(ws, d)
+    rep = b.run()
+    assert rep.errors == [], rep.errors
+    safe = b.profile.safe
+    tag = next(w for w in b.scenes[0]["words"] if w["kind"] == "tag" and w["text"] == "Bob")
+    f = b.fig_at(next(p for p in b.scenes[0]["people"] if p["key"] == "bob"), tag["t"])
+    assert 0 < f["head"] < safe.y + tag["h"]                         # on the canvas, no room over it
+    # name, role under it, padding and frame: as StoryFilm draws it
+    assert tag["h"] > tag["size"] * 1.15 + 48 * 1.15
+    top, bottom = tag["y"] - tag["h"] * S.WORD_POP_MAX / 2, tag["y"] + tag["h"] * S.WORD_POP_MAX / 2
+    left, right = tag["x"] - tag["w"] * S.WORD_POP_MAX / 2, tag["x"] + tag["w"] * S.WORD_POP_MAX / 2
+    assert top >= safe.y and safe.x <= left and right <= safe.x + safe.w
+    # the face stays clear: no drawn row the tag spans reaches under it
+    for r in f["rows"]:
+        if r[0] < bottom and r[1] > top:
+            assert r[3] <= left or r[2] >= right, (r, left, right)
+
+
+def test_a_role_too_wide_for_a_tag_is_named(ws):
+    d = base()
+    d["cast"]["bob"]["role"] = "the butcher's loud apprentice from the east market"
+    msg = one(ws, d, 'the role "the butcher')
+    assert "Cut the role" in msg and "characters" in msg
+
+
+def test_a_mirror_keeps_the_feet_where_they_stand(ws):
+    im = Image.new("RGBA", (300, 600), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    dr.ellipse([150, 12, 250, 112], outline=(20, 20, 20, 255), width=8)
+    dr.line([200, 112, 120, 400], fill=(20, 20, 20, 255), width=8)
+    dr.line([120, 400, 60, 596], fill=(20, 20, 20, 255), width=8)
+    dr.line([120, 400, 140, 596], fill=(20, 20, 20, 255), width=8)
+    add_picture(ws, "bob_lean", im, "a leaning man")                 # no "(feet ...)" in the note: measured
+    d = base()
+    d["cast"]["bob"]["poses"].append("lean")
+    b = S.Build(ws, d)
+    b.run()
+    feet = b.picture("bob_lean")["feet"]
+    assert feet == pytest.approx(0.33, abs=0.03)
+    for flip in (False, True):
+        f = b.figure("bob", "lean", 540, flip, 1)
+        assert f["left"] + (1 - feet if flip else feet) * f["w"] == pytest.approx(540)
+        # the drawn feet stay at 540: the bottom band is centred on it either way
+        low = f["rows"][-1]
+        assert (low[2] + low[3]) / 2 == pytest.approx(540, abs=4)
