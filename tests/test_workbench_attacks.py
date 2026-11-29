@@ -54,6 +54,9 @@ def test_path_forms_do_not_reach_outside(ws):
         + f"\nawait t('symlink', () => fs.symlinkSync({json.dumps(str(outside))}, 'made/l', 'junction'));"
         + f"\nawait t('hardlink', () => fs.linkSync({json.dumps(s)}, 'made/h.txt'));")
     for key, value in got.items():
+        if sys.platform != "win32" and key in ("long", "unc"):      # Windows path forms: plain missing names elsewhere
+            assert value.startswith("denied:"), (key, value)
+            continue
         assert value.startswith("denied:ERR_ACCESS_DENIED"), (key, value)
 
 

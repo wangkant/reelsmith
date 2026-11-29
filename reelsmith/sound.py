@@ -767,8 +767,15 @@ def make(out: Path, kind: str, seconds: float, seed: int, gain_db: float = 0.0) 
         raw = Path(tmp) / "raw.wav"
         script = Path(tmp) / "graph.txt"
         script.write_text(graph_for(kind, seconds, seed), encoding="utf-8")
-        _ff(["-y", "-loglevel", "error", "-filter_complex_script", str(script), "-map", "[out]", "-ar", str(SR),
-             "-c:a", "pcm_f32le", str(raw)], timeout=120 + 4 * seconds)
+        tail_args = ["-map", "[out]", "-ar", str(SR), "-c:a", "pcm_f32le", str(raw)]
+        try:
+            _ff(["-y", "-loglevel", "error", "-filter_complex_script", str(script), *tail_args],
+                timeout=120 + 4 * seconds)
+        except ProviderError as exc:
+            if "filter_complex_script" not in str(exc):
+                raise
+            # newer ffmpeg dropped the option: a graph file is read with -/filter_complex
+            _ff(["-y", "-loglevel", "error", "-/filter_complex", str(script), *tail_args], timeout=120 + 4 * seconds)
         lufs, peak = measure(raw)
         if peak is None:
             raise ProviderError(f"the {kind} sound came out silent (seed {seed}); try another seed")
