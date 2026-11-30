@@ -1,6 +1,7 @@
 """Delivery at real-world scale: long films (a batched, sparse layout pass and scaled timeouts), sidecar captions,
 chapters, draft renders and the HDR warning. render.mjs is faked here (renderer/test/selftest.mjs covers the real
 one; test_the_real_renderer_measures_a_fifteen_minute_film runs it with REELSMITH_SLOW_TESTS=1)."""
+import re
 import importlib
 import json
 import os
@@ -163,7 +164,7 @@ def test_render_reuses_the_layout_pass_of_the_same_film(tmp_path, monkeypatch):
     swept = len(node.calls)
     rep = R.render(root)
     assert rep["stage"] == "film" and rep["layout_reused"] and len(node.calls) == swept + 1     # the film only
-    assert "layout 0 s (reused" in T._timing_text(rep)
+    assert re.search(r"layout 0(\.\d)? s \(reused", T._timing_text(rep))   # a slow runner rounds to 0.1
     R.render(root)                                              # the film failed: the next try skips the layout too
     assert [c["mode"] for c in node.calls[swept:]] == ["film", "film"]
     data = json.loads((root / "project.json").read_text(encoding="utf-8"))
