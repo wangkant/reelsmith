@@ -1,12 +1,11 @@
 # Making a drawn story film
 
 You make a film in which drawn people act out a narration. You do not write code. You write a small screenplay:
-for each narration line, where it happens, who is there, what each person visibly does, and how the line follows the
-one before. The `story` tool checks that the plot holds together, then a director stages it for you as `story.json`
-(where people stand, which pose on which word, cuts, entrances, name tags, things in hands) and compiles the film.
-Every result says exactly what to change. Work through the steps in order. After every step, look at what you made:
-every tool result shows its pictures; read them before the next call.
-
+for each narration line, the pictures the viewer sees, one every 1.5-2 seconds: who is seen, doing exactly what with
+the body and hands, holding what, where. The `story` tool checks the plan and the plot, then a director stages it as
+`story.json` (who stands where, which drawing on which word, cuts, name tags) and compiles the film. Every result says
+exactly what to change. Work through the steps in order. After every step, look at what you made: every tool result
+shows its pictures; read them before the next call.
 ## 1. Read the workspace
 
 Call `notes(p)` for the owner's rules and `stock(p)` for the drawings that already exist. Kept poses, sets and props
@@ -19,56 +18,181 @@ someone does something, something arrives, breaks, changes hands. Name the peopl
 a person in the narration before the line where they act. Call `speak(p, lines)` with every line. If you change a
 line later, speak all lines again and direct again.
 
-## 3. Write the screenplay
+## 3. Write the screenplay: the picture plan
 
-Call `story(p, "direct", script={...})`. One entry in `lines` for every narration line, with `n` its number. Write
-only what the example shows: nothing about pixels, poses or times.
+Call `story(p, "direct", script={...})`. One entry in `lines` for every narration line, with `n` its number, its
+`part`, its `link` and its `pictures`. Write only what the example shows: nothing about pixels, poses or times.
 
 ```json
-{"cast": {"zhang": {"name": "Zhang", "role": "the envoy", "who": "a Han envoy in a long grey robe and a black cap",
-                    "lead": true},
-          "guard": {"name": "the guard", "who": "a steppe guard in a fur hat and a short coat", "aka": ["guards"]},
-          "king": {"name": "the king", "role": "steppe ruler", "who": "an old steppe king in a fur cloak and a crown"}},
- "sets": {"palace": {"what": "a palace hall: red pillars, a throne, banners, a stone floor"},
-          "steppe": {"what": "a grass steppe: round felt tents, a cart, low hills, horses far off"}},
- "things": {"staff": {"what": "a long envoy's staff with a red tassel"}},
+{"cast": {"perugia": {"name": "佩鲁贾", "role": "意大利工人", "lead": true, "aka": ["工人"],
+                      "who": "a slim Italian workman with a moustache, a dark flat cap, a plain grey jacket"},
+          "poggi": {"name": "波吉", "role": "馆长", "who": "an old museum director with a white beard, round spectacles"},
+          "cop": {"name": "", "who": "a policeman of the 1910s with a kepi cap and a big moustache"}},
+ "sets": {"louvre": {"what": "a museum gallery wall: framed paintings, an empty space with four bare hooks"},
+          "attic": {"what": "a workman's attic: a sloping roof beam, a small window, a shelf, a coat on a hook"},
+          "hotel": {"what": "a hotel room: a tall window with red shutters, a wall lamp, coat hooks, a door"}},
+ "things": {"painting": {"what": "a small portrait of a smiling woman in a wide gold frame", "w": 0.2},
+            "glass": {"what": "a large pane of clear glass, a thin outline with two shine strokes"},
+            "notice": {"what": "a paper reward notice with a sketch of an empty frame", "at": "wall"}},
  "lines": [
-  {"n": 1, "part": "hook", "set": "steppe", "does": [{"who": "zhang", "act": "hold_up", "what": "staff"}]},
-  {"n": 2, "part": "who", "link": "back", "set": "palace", "does": [{"who": "zhang", "act": "bow"}]},
-  {"n": 3, "part": "want", "link": "so", "set": "steppe", "does": [{"who": "zhang", "act": "walk", "to": "right"}],
-   "thing": {"id": "staff", "with": "zhang"}},
-  {"n": 4, "part": "obstacle", "link": "but", "does": [{"who": "guard", "act": "stop", "to": "zhang", "on": "guards"}],
-   "feel": {"zhang": "shock"}},
-  {"n": 5, "link": "then", "does": [{"who": "guard", "act": "take", "what": "staff", "to": "zhang"}]},
-  {"n": 6, "part": "turn", "link": "but", "does": [{"who": "king", "act": "give", "what": "staff", "to": "zhang"}]},
-  {"n": 7, "part": "outcome", "link": "so", "does": [{"who": "zhang", "act": "cheer"}]},
-  {"n": 8, "part": "close", "link": "so", "does": [{"who": "zhang", "act": "look_far"}], "show": "zhang"}]}
+  {"n": 1, "part": "hook", "pictures": [
+   {"where": "louvre", "who": "perugia", "does": "tiptoes in on bent legs, the painting tucked under one arm, looking back over his shoulder", "holds": "painting"},
+   {"on": "不是神偷", "who": "perugia", "does": "faces us hugging the painting to his chest, a guilty grin", "holds": "painting", "mark": "sweat"}]},
+  {"n": 2, "part": "who", "link": "then", "pictures": [
+   {"who": "perugia", "does": "holds a big pane of glass upright in both hands, a proud workman's smile", "holds": "glass"},
+   {"on": "把画", "where": "attic", "who": "perugia", "does": "bends over and lowers the painting into an open trunk with both hands", "holds": "painting", "by": "trunk"},
+   {"on": "两年多", "who": "perugia", "does": "sits on the shut trunk, legs crossed, whistling innocently", "by": "trunk", "card": "两年多"}]},
+  {"n": 6, "part": "want", "link": "because", "pictures": [
+   {"who": "perugia", "does": "cups one hand behind his ear, leaning in to listen"},
+   {"on": "拿破仑", "who": "perugia", "does": "points up in outrage, the other fist clenched", "bubble": "Napoleon in a bicorne hat running off with a small framed portrait"}]},
+  {"n": 10, "part": "turn", "link": "but", "pictures": [
+   {"who": "perugia", "does": "holds the painting out at arm's length, a trusting smile", "holds": "painting", "with": {"who": "poggi", "does": "reaches out with both open hands to take it"}},
+   {"on": "就把画", "who": "poggi", "does": "walks off with the painting tucked under his arm", "holds": "painting"}]},
+  {"n": 12, "part": "close", "link": "so", "pictures": [
+   {"where": "hotel", "who": "cop", "does": "grips his arm, standing stern", "with": {"who": "perugia", "does": "stands with his wrists in handcuffs, head hanging"}, "touch": true},
+   {"on": "亲手", "who": "perugia", "does": "buries his face in his handcuffed hands, one tear on his cheek"}]}]}
 ```
 
-- **cast**: `name` is shown in a name tag the first time the person is on screen; `who` is one sentence (age, time,
-  place, clothes) the drawings follow; `aka` lists the other words the narration uses for the person. One person is
-  the `lead`. A group (soldiers, guards, a crowd) is one person of the cast who stands for it.
-- **a line**: `set` (where; later lines keep it until one names another), `does` (who does which act, at most
-  four), `feel` (a face: `{"zhang": "shock"}`), `thing` (a thing in a hand: `{"id": "staff", "with": "zhang"}`, or
-  `{"id": "staff"}` on the floor), `show` (what the picture closes on: a person, a thing or `"wide"`), `say` (a few key
-  words on a card), `elsewhere` (people the line only talks about, who are not there: `["king"]`;
-  each of them must be on screen in some other line). People who were there in the line before stay one line more,
-  then go.
-- **an act**: `who` and `act`; `to` the person or thing it is done to (or a side: `left`, `right`, `off`); `what` the
-  thing it uses; `on` a word of the line when it must land on that word (else the acts of a line follow each other
-  through it).
+This is how specific a picture must be. A picture:
+
+- `on`: the word of the line it starts on, copied exactly (`"word#2"` for its second time). The first picture of a line
+  starts with the line and has no `on`.
+- `who`: the one person seen. Only the people a picture names are on screen, big. Everyone else present is off screen
+  for that picture.
+- `does`: exactly what the body and the hands do, in plain English words, as you would tell an illustrator: "rubs his
+  hands together, grinning", "cups a hand behind his ear", "holds the letter up to the lamp, squinting". Never
+  "stands", "talks", "looks", "is happy": those are refused, and so is a stock gesture alone ("raises one hand",
+  "points one finger", "holds the crown"): say what the hands do to something, and why. Two pictures in a row with
+  the same `does` are refused. Every object `does` names is a thing of `things`, given in `holds` or `by`; an object
+  named only in words is refused. Hold on to another person (grab, grip, hug, arrest) only with `with` and
+  `"touch": true`. Arms may go up over the head. A sitting, bending or kneeling drawing keeps the person's size.
+- `holds`: the thing of `things` in the hands, drawn into this picture (leave it out: the hands are empty). A thing is
+  in one pair of hands per picture; to hand it over, one holds it out and the other reaches (`with`), and in the next
+  picture the other holds it.
+- `with`: a second person in the same picture, facing the first: `{"who", "does", "holds"}`. Two people at most.
+  `"touch": true` when they touch (handcuffs, a hug, a handshake, carrying someone): both are drawn together in one
+  picture. Hands that meet over a thing handed over are fine without it.
+- `where`: the place, a set of `sets`; later pictures keep it. A new place is a new picture of its own, with its
+  floor clear. Give each part of the story its place: one place may hold at most 40 % of the film.
+- `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, tears, hearts, idea...
+- `card` (optional): a number, a date or a sum on a card, at most 6 characters or 3 words. Never the narration's own
+  words: the captions show them already.
+- `bubble` (optional): a thought bubble beside the person, what it shows ("Napoleon running off with the portrait").
+  A key fact the person did not see (who bought it, what it cost, what they hope for) goes in a bubble.
+- `stamp` (optional): a short red stamp across the picture's bubble or thing ("假", "FAKE"): the line says "that is not
+  so".
+- `by` (optional): a thing of `things` drawn with the person, not held: the trunk he sits on, the tub she stands in.
+  A thing drawn into several pictures gets its own picture first, so it looks the same in each.
+- `wears` (optional): clothes other than the model sheet's, for this picture only ("wrapped in a white towel").
+- `thing` (optional): a thing of `things` seen in the place, not held; its `at` in `things` says where it sits: `floor`,
+  `wall` or `table`.
+
+- **cast**: `name` is shown in a name tag on the picture where the narration first says it (else a word of `aka`), and
+  never earlier; keep `name` and `role` a word or two each, `"name": ""` for someone never named. `who` is one sentence
+  (age, time, place, clothes) every drawing of the person follows; the person wears the same clothes in every picture
+  unless the picture says `wears`. Colours in `who` keep to the look's colours, and a thing the person holds is not also
+  in their `who`.
+  One person is the `lead`. A group (soldiers, a crowd) is one person of the cast who stands for it.
+- **things**: `what` is the one description every drawing of the thing uses, the same words each time.
+- **sets**: `what` names the place and four or more things in it, by the walls; two places must not describe the same
+  things.
+- **a line**: `part`, `link`, `pictures`, and `elsewhere` (people the line only talks about, who are not there:
+  `["king"]`; each of them must be in a picture of some other line).
 - **parts and links**: a line may start a `part`. Every film has, in this order: `hook` (line 1), `who` (who the lead
   is), `want` (what the lead wants), `obstacle` (what stands in the way), `turn` (what changes), `outcome` (how it
   ends), `close` (the last line). Every line after the first says how it follows the one before in `link`: `so`,
   `but`, `then`, `because`, `meanwhile`, `back`. A hook that shows a later moment (the ending first; write
-  `"ahead": true` on it) is followed by a line that goes `back` and says when; a hook whose place or people come
-  back only after the `want` line, or a line 2 that says "years ago", is such a moment. `close` is the last line
-  alone, `outcome` starts in the second half, and no middle part runs over 40 % of the lines. From the `obstacle`
-  to the `turn`, someone on screen acts against the lead (stop, grab, push, argue, take, turn_away), or the lead
-  fights someone: a captor, an army or the police is a person of `cast`. A thing is used by whoever has it: it
-  changes hands with `give` or `take`, or, off screen, by `"thing": {"id": ..., "with": ...}`.
+  `"ahead": true` on it) is followed by a line that goes `back` and says when. `close` is the last line alone,
+  `outcome` starts in the second half, and no middle part runs over 40 % of the lines. From the `obstacle` to the
+  `turn`, someone on screen acts against the lead (stops, grabs, pushes, argues with, takes from): a captor, an army or
+  the police is a person of `cast`.
 
-Acts (an act that uses a thing needs `what`):
+## 4. Read what the screenplay check says
+
+The screenplay is refused, with the exact fix, when the picture plan or the plot does not hold. The picture plan:
+a line without pictures; a picture on screen over 3 seconds ("add a picture with "on": "<a word>"..."); a picture under
+0.8 seconds (the message names as many `on` words as the picture needs); the same picture twice in a row; more than one
+picture in ten that says nothing visible ("say what the hands and body do..."); an object named only in words; a hold
+on someone drawn alone; one place for over 40 % of the film (the message names the lines that move, the new place to
+add and the pictures to write it on); a thin or repeated place; a card that repeats the narration; a thing in two
+pairs of hands or also worn; a person the line names who is in none of its pictures. Every kind of problem is shown
+at once, the film's shape first. The plot: a part missing or out of order, a line with no `link`, a hook that shows the ending with
+no way back, a person the line names who is in none of its pictures, a person on screen before the narration
+introduces them (by `name` or `aka`), the lead acting before the `who` line, a new person, set or thing in the last two
+lines, the lead in the pictures of fewer than two thirds of the lines. Change the screenplay and direct again; nothing
+else changes until it passes. A workspace sets its own parts in `rules.json` (`"story": {"parts": [...]}`), and may set
+how many lines and seconds its films have (`"lines": [16, 20]`, `"length_s": [55, 75]`).
+
+Once it passes, the director writes `story.json` and compiles it: a scene for each run of pictures in one place with
+the same people, one person in the middle or two facing each other, a drawing for every picture landing on its word
+with the thing drawn in the hands, mid shots on the people, a wide shot on a person beside a bubble or a thing and on
+one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. One person
+stands where the wall behind the head is quiet; two people keep their sides from cut to cut; someone who walks in or
+off walks in or off. It says how many drawings the film needs and how many
+drawing tries are left: when they do not cover it, repeat a picture's exact `does` (the same words reuse its drawing).
+
+## 5. Draw in two steps
+
+Call `story(p, "plan")`. It ends with the drawing calls, written for you: each prompt is built from the person's model
+sheet, the picture's `does`, the thing's one description (its own picture is sent beside the sheet) and the look.
+
+1. **Step 1**: the places, the model sheets, the things and three key moments. Run those calls, then look at the
+   contact sheet the result shows, picture by picture, and answer for every step 1 picture, the ones that were
+   already drawn too: `story(p, "looked", answers={"louvre_plate": "ok: a gallery with four empty hooks in the middle",
+   "perugia_tiptoes_bent_legs_painting": "the painting is not in his hands"})`. "ok: " and what the picture shows, in
+   words of its own for each picture, or what is wrong in one sentence: that one comes back as a draw call with
+   your sentence added as the fix; run it and answer again. Check: does the place have nothing standing on the floor
+   where people stand, and no thing the story removes (a painting on a wall it was stolen from)? Is the person the one
+   of the model sheet, in the same clothes? Is the thing in the hands, the same thing every time?
+2. **Step 2**: after every step 1 picture was answered "ok", `story(p, "plan")` lists the rest. `draw` and `draw_many`
+   refuse every other drawing until then, whatever its id.
+
+Then direct again (`story(p, "direct")`): the director stages the film with the drawings.
+
+## 6. Read the plan
+
+The plan's table has a row per line: every line has a pose change, no hold over three seconds, a cut at least every
+two lines, something new on screen every two seconds. The plan marks every problem.
+
+## 7. Look at it
+
+Call `preview(p)`. It shows one still per scene and per shot. Check each still as a viewer would: who is this, what
+is happening, can I read the words, is anyone cut off or hidden behind a thing or behind the captions? Fix it in the
+picture plan and direct again.
+
+## 8. Check, render, and answer for every sheet
+
+Call `check(p)`, fix what it reports, then `render(p)`. Render watches the film and shows its review sheets. Look at
+every sheet at full size and answer for each in one sentence: `story(p, "seen", answers={"1": "nothing: the
+policeman searches the floor, then shrugs under the notice", "2": "the policeman stands with his back to Peruggia"})`.
+"nothing: " says what the sheet shows. Fix what you named from the picture itself: draw a drawing again, give a place
+its own plate, or change the picture row and direct again. The next render is refused until every sheet was answered,
+and refused again while a sheet you named has no drawing, place or picture row of its own changed.
+
+## 9. Note what you learned
+
+One line with `note(p, ...)` about anything the next film should do differently.
+
+## What makes it good
+
+- Something lands every one or two seconds, on the word that names it.
+- People act: what the line says happens on screen, done by the person the line names.
+- The plot holds together: the viewer always knows who this is and why it follows from the line before.
+- Objects have weight: they are handed over, taken and shown instead of just appearing.
+- Few words on screen, large, the key word of the line.
+- People are always drawn poses. Never draw a person in code, not even in a custom component.
+
+## Acts instead of pictures
+
+A workspace whose `rules.json` says `"story": {"pictures": false}` writes a line's `does` instead of its pictures; the
+director then stages whole scenes of everyone present. Each line: `set`, `does` (who does which act, at most four),
+`feel` (a face: `{"zhang": "shock"}`), `thing` (`{"id": "staff", "with": "zhang"}`), `show`, `say`, `elsewhere`.
+
+Call `story(p, "direct", script={...})`. One entry in `lines` for every narration line, with `n` its number. Write
+only what the example shows: nothing about pixels, poses or times. For each line you say who does what, to whom, with
+what; an act is a word of the table below or what the person does in a few plain words.
+
+Acts of the table (an act that uses a thing needs `what`; any other act can be written in plain words):
 
 | act | what it shows | "to" | poses it draws (the first one drawn is used) |
 |---|---|---|---|
@@ -92,7 +216,7 @@ Acts (an act that uses a thing needs `what`):
 | `stop` | holds a palm out: stop; blocks the way | a person | stop, cross_x; the one acted on: recoil, surprised |
 | `grab` | seizes someone or something | a person or a thing | grab, push; the one acted on: scared, recoil |
 | `push` | pushes someone away | a person | push; the one acted on: recoil |
-| `argue` | argues, jabbing a finger | a person | argue, angry, nope; the one acted on: argue, angry |
+| `argue` | argues, jabbing a finger | a person | argue, angry, nope; the one acted on: worried, recoil |
 | `cheer` | cheers, arms up | - | celebrate, excited |
 | `laugh` | laughs | - | laugh, big_smile |
 | `cry` | cries | - | cry, sad |
@@ -103,59 +227,6 @@ Acts (an act that uses a thing needs `what`):
 Feelings: `shock`, `surprised`, `happy`, `proud`, `sad`, `angry`, `scared`, `worried`, `think`, `confused`, `doubt`,
 `relieved`, `determined`, `love`, `idea`, `tired`. Each is a face, and most add a drawn mark by the head.
 
-## 4. Read what the screenplay check says
-
-The screenplay is refused, with the field to change, when the plot does not hold together: a part missing or out of
-order, a line with no `link`, a hook that shows the ending with no way back, a person the line names who is not on
-screen, a person on screen before the narration introduces them (by `name` or `aka`), the lead acting before the
-`who` line, three lines running where nobody does anything, a new person, set or thing in the last two lines, the
-lead on screen in fewer than two thirds of the lines. Change the screenplay and direct again; nothing else changes
-until it passes. A workspace sets its own parts in `rules.json` (`"story": {"parts": [...]}`), and may set how many
-lines and seconds its films have (`"lines": [16, 20]`, `"length_s": [55, 75]`): a narration outside them is refused.
-
-Once it passes, the director writes `story.json` and compiles it: everyone gets a place where nobody overlaps, the
-poses change on the words, the camera cuts wide on a new set and close on a feeling, on a thing in use and on a
-newcomer, and a thing is in a hand only on the lines that say so. What it cannot stage comes back as a `director:`
-line naming the line to simplify. `story(p, "direct")` with no script directs the saved screenplay again.
-
-## 5. Draw what is missing
-
-Call `story(p, "plan")`. It ends with a list of what is not drawn yet, already written as the calls that draw it:
-one `take` per person for the poses the acts need, one `draw_many` for the rest, one for the sets and things. Run them
-as given. Look at every sheet that comes back: the same person must look the same in every pose; the pose must read at
-a glance; nothing may be cut off. Redraw a bad one by its id. Until a drawing exists the film shows a dashed box in
-its place, so you can already check the staging. After drawing, direct again (`story(p, "direct")`): the director
-prefers poses that are drawn, so the film uses the new drawings.
-
-## 6. Read the plan
-
-The plan's table has a row per line: every line has a pose change, no hold over three seconds, a cut at least every
-two lines, something new on screen every two seconds. The plan marks every problem.
-
-## 7. Look at it
-
-Call `preview(p)`. It shows one still per scene and per shot. Check each still as a viewer would: who is this, what
-is happening, can I read the words, is anyone cut off or hidden behind a thing or behind the captions? Fix it in the
-screenplay (who is there, what they do, what the picture shows) and direct again.
-
-## 8. Check and render
-
-Call `check(p)`, fix what it reports, then `render(p, draft=true)` for a quick look at the motion, then `render(p)`.
-Render watches the film and shows you its cuts; look at them. When something is wrong, change the screenplay, direct
-and render again.
-
-## 9. Note what you learned
-
-One line with `note(p, ...)` about anything the next film should do differently.
-
-## What makes it good
-
-- Something lands every one or two seconds, on the word that names it.
-- People act: what the line says happens on screen, done by the person the line names.
-- The plot holds together: the viewer always knows who this is and why it follows from the line before.
-- Objects have weight: they are handed over, taken and shown instead of just appearing.
-- Few words on screen, large, the key word of the line.
-- People are always drawn poses. Never draw a person in code, not even in a custom component.
 
 ## Adjusting a scene by hand
 
@@ -174,7 +245,9 @@ is that form.
  "scenes": [{"id": "open", "start": "1", "set": "kitchen", "people": {"ann": {"at": "left", "pose": "think"}}}]}
 ```
 
-A person's `poses` are the drawings the scenes use. A scene starts on a line or on a word, and lasts until the next
+A person's `poses` are the drawings the scenes use; `draw` says, for a pose drawn for this film, what the drawing shows,
+`holds` names the prop drawn in its hands and `beside` a prop drawn into its picture but not held. A person with
+`"tag": false` in a scene gets their name tag in a later scene. A scene starts on a line or on a word, and lasts until the next
 scene starts.
 
 **Times are anchors.** `"4"` is the start of line 4, `"4:sweeter"` the moment "sweeter" is said in line 4,
@@ -235,7 +308,10 @@ A scene:
   picture.
 - **sounds**: a sound effect on a word; make one with `sound(p, id, kind, seconds)`.
 - **sets**: every scene happens in a set, so the picture is never empty paper. A set the catalogue lacks needs
-  `"what"`: one sentence naming the place and four or more things in it; its plate is drawn from it. A plate that
+  `"what"`: one sentence naming the place and four or more things in it, the furniture at the sides; its plate is drawn
+  from it with the middle of the floor and the wall behind it clear, where the people stand. A plate with things
+  standing in the middle is drawn once more and then reported: people in front of a table or a statue look as if they
+  stood on it or held it. A plate that
   comes back with a blank or faint floor, an empty upper half, or painted over (strong colour or a hue outside the
   palette over much of it, so the paper no longer shows) is drawn once more and then reported as a problem to fix; the
   film lays a plain tinted ground under a blank floor meanwhile. Only a scene meant to show nothing writes

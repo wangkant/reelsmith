@@ -1,7 +1,8 @@
 """The screenplay (screenplay.json) and the automatic director. The agent writes, per narration line, who is there,
-where, what each person visibly does (a fixed vocabulary of acts) and how the line follows the one before; this module
-checks that the plot holds together, then stages it as a complete story.json: scenes, positions, poses on words,
-cuts, entrances and exits, things in hands, marks and sounds, fixing what the story rules would refuse by itself.
+where, what each person visibly does (an act of the table, or any action in plain words) and how the line follows the
+one before; this module checks that the plot holds together, then stages it as a complete story.json: scenes,
+positions, a pose drawn for every acted moment (a thing in use drawn in the hands), cuts, entrances and exits, marks
+and sounds, fixing what the story rules would refuse by itself.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import document as D
+from . import picplan as P
 from . import story as S
 from .workspace import rules_for
 
@@ -29,6 +31,11 @@ STAGE_MAX = 3                   # people on stage at once
 CUT_MIN_S = 1.2                 # no two cuts closer than this
 SAME_FRAME_S = 4.0              # no framing held longer than this
 SAY_MAX_S = 4.2                 # a line's card stays at most this long
+REACT_S = 1.8                   # a new drawn moment at least this often
+ACT_EVERY_S = 4.0               # a line this long needs another act
+FREE_MAX = 80                   # characters of an act in plain words
+HAND_S = 0.9                    # from holding a thing out to the other person holding it
+REACT_NEW_LEAD, REACT_NEW = 5, 3    # undrawn reaction drawings a film may ask for, per person
 WHEN = re.compile(r"\d|\b(?:earlier|before|ago|years?|months?|days?|once|back then|when|until|since)\b|"
                   r"年|月|那时|当年|当初|之前|以前|起初|原来|早在|那天|那年|回到|前", re.I)
 # words that take the story back in time (a bare year or "two years" does not)
@@ -76,7 +83,7 @@ ACTS: dict[str, Act] = {
                 close="actor", sound="thump"),
     "grab": Act(("grab", "push"), "seizes someone or something", "any", ("scared", "recoil"), sound="whoosh"),
     "push": Act(("push",), "pushes someone away", "person", ("recoil",), sound="thump"),
-    "argue": Act(("argue", "angry", "nope"), "argues, jabbing a finger", "person", ("argue", "angry")),
+    "argue": Act(("argue", "angry", "nope"), "argues, jabbing a finger", "person", ("worried", "recoil")),
     "cheer": Act(("celebrate", "excited"), "cheers, arms up", sound="chime"),
     "laugh": Act(("laugh", "big_smile"), "laughs"),
     "cry": Act(("cry", "sad"), "cries"),
@@ -84,6 +91,49 @@ ACTS: dict[str, Act] = {
     "shock": Act(("shock", "recoil"), "jumps in shock", close="actor", mark="exclaim"),
     "wait": Act(("worried", "bored"), "waits"),
 }
+HIDDEN = {"use", "toward", "do"}                                    # staging of free acts only
+ACTS.update({
+    "use": Act((), "uses the thing in the hands", "any", thing=True, close="thing"),
+    "toward": Act((), "does something to someone", "any"),
+    "do": Act((), "does something"),
+})
+TABLE = tuple(k for k in ACTS if k not in HIDDEN)
+# how a pose drawn for a person using a thing shows it; {thing} names it (the prompt describes it once)
+DRAW = {"give": "turned to the right and leaning forward, holding {thing} out at arm's length in both hands toward "
+                "someone at the right",
+        "hold": "standing turned a little to the right, holding {thing} close against the chest in both hands",
+        "hold_up": "holding {thing} up in both hands at face height for everyone to see, chin up",
+        "read": "holding {thing} open in both hands at chest height, the head bent reading it",
+        "write": "holding {thing} at chest height in one hand and writing on it with a pen in the other, head bent",
+        "take": "standing turned a little to the right, holding {thing} close against the chest in both hands",
+        "grab": "standing turned a little to the right, holding {thing} close against the chest in both hands"}
+MOVE_S = 0.9                    # a moving act in plain words shows its drawing this long before it moves
+# a free act is staged like the first table act whose words it uses
+LIKE = [("leave", r"\b(?:leaves?|exits?|(?:walks?|goes|storms?|hurr(?:y|ies)|rush(?:es)?|steps?) (?:out|off|away))\b|"
+                  r"离开|走出|出门|离去"),
+        ("enter", r"\b(?:enters?|comes? in|walks? in|arrives?)\b|进来|走进|来到|赶到|进门"),
+        ("run", r"\b(?:runs?|flees?|rush(?:es)?|dash(?:es)?)\b|跑|逃|冲"),
+        ("give", r"\b(?:gives?|hands? over|pass(?:es)?|offers?)\b|交给|递给|交出|递"),
+        ("grab", r"\b(?:grabs?|seizes?|snatch(?:es)?|arrests?|catch(?:es)?|handcuffs?)\b|抓|抢|逮"),
+        ("take", r"\b(?:takes?|receives?|picks? up)\b|拿走|接过|带走|拿起"),
+        ("push", r"\b(?:push(?:es)?|shoves?)\b|推"),
+        ("stop", r"\b(?:stops?|blocks?)\b|拦|阻止|挡住"),
+        ("argue", r"\b(?:argues?|shouts?|yells?|scolds?)\b|争|吵|骂|喊"),
+        ("write", r"\bwrites?\b|写"),
+        ("read", r"\breads?\b|读|念"),
+        ("hold_up", r"\b(?:shows?|holds? up|raises?|lifts?)\b|举起|展示|亮出"),
+        ("bow", r"\bbows?\b|鞠躬"),
+        ("kneel", r"\bkneels?\b|跪"),
+        ("sit", r"\b(?:sits?|lies|lie down|sleeps?)\b|坐|躺|睡"),
+        ("walk", r"\b(?:walks?|goes|steps?)\b|走向|走到"),
+        ("cheer", r"\b(?:cheers?|celebrates?)\b|欢呼"),
+        ("laugh", r"\blaughs?\b|大笑"),
+        ("cry", r"\b(?:cries|cry|weeps?|sobs?)\b|哭"),
+        ("shock", r"\b(?:startles?|jumps? back)\b|吓|惊")]
+PUT_AWAY = re.compile(r"\b(?:hides?|puts?|places?|drops?|stuffs?|slips?|tucks?|throws?|buries|bury|lays?|"
+                      r"sets? down|stashes?|locks?|lowers?)\b|藏|放|塞|扔|丢|埋|锁", re.I)
+STOP_WORDS = {"the", "a", "an", "his", "her", "their", "its", "of", "to", "in", "on", "at", "into", "with", "and",
+              "him", "them", "it", "up", "from", "under", "inside", "for", "by"}
 ALIASES = {"block": "stop", "say": "talk", "tell": "talk", "ask": "talk", "show": "hold_up", "hand": "give",
            "receive": "take", "seize": "grab", "arrest": "grab", "flee": "run", "go": "walk", "come": "enter",
            "exit": "leave", "celebrate": "cheer", "weep": "cry", "look": "look_far"}
@@ -97,6 +147,8 @@ FEELS: dict[str, tuple[tuple[str, ...], str]] = {
     "love": (("clasp", "big_smile"), "hearts"), "idea": (("point_up",), "idea"), "tired": (("sleepy", "sad"), "sweat"),
 }
 FILL = ("neutral", "hands_hips", "think", "explain")      # what a person does while the others act
+ACT_FEEL = {"cry": "sad", "laugh": "happy", "cheer": "happy", "shock": "shock", "argue": "angry", "think": "think",
+            "wait": "worried", "push": "angry", "stop": "determined", "grab": "angry", "kneel": "sad"}
 CALM = {"neutral", "hands_hips", "think", "explain", "doubt", "smug", "clasp", "look_up"}   # may also fill
 SIDES = {"left": 0.3, "right": 0.7, "far_left": 0.2, "far_right": 0.8, "middle": 0.5, "off": None, "out": None,
          "off_left": None, "off_right": None}
@@ -122,15 +174,19 @@ class SetIn(_M):
 class ThingIn(_M):
     what: Optional[str] = Field(None, max_length=200)
     w: Optional[float] = Field(None, gt=0.02, le=1)
+    at: Optional[Literal["floor", "wall", "table"]] = Field(None, description="where it is seen when nobody holds it")
 
 
 class DoIn(_M):
-    who: str
-    act: str
-    to: Optional[str] = None
+    who: str = Field(description="a person of cast")
+    act: str = Field(description="an act of the table, or what the person does in a few plain words "
+                                 "(\"hides the painting under the bed\"); each act gets a drawing of its own")
+    to: Optional[str] = Field(None, description="the person or thing it is done to, or a side: left, right, off")
     whom: Optional[str] = None
-    what: Optional[str] = None
-    on: Optional[str] = None
+    what: Optional[str] = Field(None, description="the thing of things it uses: drawn in the hands")
+    on: Optional[str] = Field(None, description="a word of the line it lands on")
+    like: Optional[str] = Field(None, description="for an act in plain words: the table act it moves like (walk, "
+                                                  "leave, give, take, grab, stop...), when its words do not say it")
 
 
 class HoldIn(_M):
@@ -150,6 +206,9 @@ class LineIn(_M):
     say: Optional[str] = Field(None, max_length=40)
     ahead: bool = False
     elsewhere: list[str] = Field(default_factory=list, max_length=4)
+    pictures: list[P.PicIn] = Field(default_factory=list, max_length=8,
+                                    description="what the viewer sees, one picture every 1.5-2 s; this specific: "
+                                                + json.dumps(P.EXAMPLE, ensure_ascii=False))
 
 
 class Script(_M):
@@ -207,6 +266,7 @@ class Directed:
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)       # what the director changed, or could not stage
     story: dict | None = None
+    drawings: str = ""                                    # how many drawings the film needs, before drawing
 
 
 @dataclass
@@ -219,6 +279,8 @@ class Do:
     on: str | None
     t: float = 0.0
     k: int = 0
+    free: str | None = None     # the act in the screenplay's own words; act is then how it is staged
+    at: str | None = None       # a thing the act is done in, on or at: drawn into its picture, not held
 
 
 @dataclass
@@ -256,6 +318,7 @@ class Director:
         self.limits = {**S.LIMITS, **st}
         parts = st.get("parts")
         self.script_facing = "right"
+        self._need = self._order = None
         self.parts = tuple(parts) if isinstance(parts, list) and all(isinstance(p, str) for p in parts) else PARTS
 
     def err(self, text: str) -> None:
@@ -278,15 +341,48 @@ class Director:
         if why:
             self.err(why)
             return self.out
+        self.pics: list[P.Pic] = []
+        self.picmode = any(ln.pictures for ln in self.script.lines)
+        if not self.picmode and P.required(self):
+            self.err('the screenplay has no "pictures": every line needs its picture plan, one picture every 1.5-2 s '
+                     '(who is seen, doing exactly what, holding what, where). Example: "lines": [{"n": 1, "part": '
+                     '"hook", "pictures": [{"where": "louvre", "who": "perugia", "does": "tiptoes in, the painting '
+                     'under one arm, looking back", "holds": "painting"}, {"on": "不是神偷", "who": "perugia", "does": '
+                     '"hugs the painting to his chest, a guilty grin", "holds": "painting"}]}]; see the manual.')
+            return self.out
         self._resolve()
         if self.out.errors:
+            if self.picmode and len(getattr(self, "lines", [])) == len(self.voice):
+                P.check(self)           # every kind of problem at once: a fix never uncovers a hidden one
             return self.out
         self._presence()
         self._plot()
+        if self.picmode:
+            P.check(self)
         if self.out.errors or not stage:
             return self.out
-        self._stage_all()
+        if self.picmode:
+            P.stage(self)
+        else:
+            self._stage_all()
         return self.out
+
+    def like_of(self, text: str, kind: str | None, what: str | None) -> str:
+        """How a free act is staged: the first table act its words name, else a use of its thing, an act on
+        someone, a walk to a side, or a still act."""
+        for act, words in LIKE:
+            a = ACTS[act]
+            if not re.search(words, text, re.I):
+                continue
+            if (a.thing and what is None) or (act == "give" and kind != "person") \
+                    or (kind == "side" and a.to != "place"):
+                continue
+            return act
+        if kind == "side":
+            return "walk"
+        if what is not None:
+            return "use"
+        return "toward" if kind == "person" else "do"
 
     def names_of(self, cid: str) -> list[str]:
         c = self.script.cast[cid]
@@ -326,6 +422,26 @@ class Director:
         for v in self.voice:
             src = by_n[v.i]
             place = f"line {v.i}"
+            if self.picmode:
+                if src.set is not None and src.set not in sets:
+                    self.err(f'{place} "set": "{src.set}" is not in sets ({", ".join(sets)}).')
+                extra = [k for k in ("does", "feel", "thing", "show", "say") if getattr(src, k)]
+                if extra:
+                    self.err(f'{place}: with "pictures", what is seen goes in the pictures only; take '
+                             f'{", ".join(extra)} out.')
+                pics, cur_set = P.read_line(self, v, src, src.set if src.set in sets else cur_set)
+                self.pics += pics
+                self.lines.append(Ln(v.i, v.t0, v.t1, v.text, pics[0].where if pics else (cur_set or next(iter(sets))),
+                                     src.part.strip().lower() if src.part else None,
+                                     src.link.strip().lower() if src.link else None, P.does_of(self, pics), {}, {},
+                                     None, None, src.ahead, set(src.elsewhere) & set(cast)))
+                for key, val, allowed in (("part", src.part, self.parts), ("link", src.link, LINKS)):
+                    if val is not None and val.strip().lower() not in allowed:
+                        self.err(f'{place} "{key}": "{val}" is not a {key}; {key}s: {", ".join(allowed)}.')
+                for c in src.elsewhere:
+                    if c not in cast:
+                        self.err(f'{place} "elsewhere": "{c}" is not in cast ({", ".join(cast)}).')
+                continue
             if src.set is not None:
                 if src.set not in sets:
                     self.err(f'{place} "set": "{src.set}" is not in sets ({", ".join(sets)}).')
@@ -337,13 +453,29 @@ class Director:
             does = []
             for k, d in enumerate(src.does, 1):
                 where = f'{place} does {k}'
-                act = ALIASES.get(d.act.strip().lower(), d.act.strip().lower())
-                if act not in ACTS and act in FEELS:
+                raw = " ".join(d.act.split())
+                act = ALIASES.get(raw.lower(), raw.lower())
+                free = None
+                if act in FEELS and act not in ACTS:
                     self.err(f'{where} "act": "{d.act}" is a feeling, not an act: write "feel": {{"{d.who}": "{act}"}} '
-                             f'on line {v.i}, and give {d.who} an act from the list only if they also do something.')
+                             f'on line {v.i}, and give {d.who} an act only if they also do something.')
                     continue
-                if act not in ACTS:
-                    self.err(f'{where} "act": "{d.act}" is not an act; acts: {", ".join(ACTS)}.')
+                if act not in ACTS or act in HIDDEN:
+                    if not 2 <= len(raw) <= FREE_MAX:
+                        self.err(f'{where} "act": say what {d.who} does in 2-{FREE_MAX} characters, or use an act '
+                                 f'of the table ({", ".join(TABLE)}).')
+                        continue
+                    free = raw
+                    act = None
+                    if d.like is not None:
+                        act = ALIASES.get(d.like.strip().lower(), d.like.strip().lower())
+                        if act not in TABLE:
+                            self.err(f'{where} "like": "{d.like}" is not an act of the table; acts: '
+                                     f'{", ".join(TABLE)}.')
+                            continue
+                elif d.like is not None:
+                    self.err(f'{where} "like" goes with an act in plain words; "{d.act}" is an act of the table '
+                             'already: leave "like" out.')
                     continue
                 if d.who not in cast:
                     self.err(f'{where} "who": "{d.who}" is not in cast ({", ".join(cast)}).')
@@ -364,12 +496,27 @@ class Director:
                     if to == d.who:
                         self.err(f'{where} "to": {d.who} cannot act on itself; name the other person.')
                         continue
+                at = None
+                if free is not None and act is None:
+                    act = self.like_of(free, kind, d.what)
+                    if d.what is None and kind == "thing":
+                        # a thing the words pick up, read or show is held; one sat in or looked at is in the picture
+                        held = self.like_of(free, kind, to)
+                        if held != "use" and ACTS[held].thing:
+                            act = held
+                        else:
+                            at = to
+                elif free is not None and d.what is None and kind == "thing" and not ACTS[act].thing:
+                    at = to
+                if free is not None and d.what is not None and kind == "thing" and to != d.what:
+                    at = to             # "hides the painting in the trunk": the trunk is in the picture too
+                if to is not None:
                     want = ACTS[act].to
                     if kind == "side" and want not in ("place",):
                         self.err(f'{where}: "{act}" acts on a person or a thing, not on a side; for going somewhere '
                                  'use "walk", "run" or "leave".')
                         continue
-                what = d.what if d.what is not None else (to if kind == "thing" else None)
+                what = d.what if d.what is not None else (to if kind == "thing" and at is None else None)
                 if what is not None and what not in things:
                     self.err(f'{where} "what": "{what}" is not in things ({", ".join(things) or "none yet"}): add '
                              "it to things.")
@@ -386,7 +533,7 @@ class Director:
                     self.err(f'{where} "on": "{d.on}" is not in line {v.i}: "{v.text}". Quote a word of the line '
                              'exactly, or leave "on" out.')
                     continue
-                does.append(Do(d.who, act, to, kind, what, d.on, k=k))
+                does.append(Do(d.who, act, to, kind, what, d.on, k=k, free=free, at=at))
             feel = {}
             for who, f in src.feel.items():
                 f2 = f.strip().lower()
@@ -445,6 +592,11 @@ class Director:
                 if s in self.script.cast:
                     doing.add(s)
             ln.doing = doing
+        if self.picmode:
+            # a picture shows only the people it names
+            for ln in self.lines:
+                ln.present = list(dict.fromkeys(c for p in self.pics if p.n == ln.n for c in p.people))
+            return
         for i, ln in enumerate(self.lines):
             doing = ln.doing
             named = set(self.named_in(ln.text))
@@ -457,10 +609,11 @@ class Director:
             stay = []
             if prev is not None and prev.set == ln.set and ln.link not in ("meanwhile", "back"):
                 # whoever left, ran off, or carried a thing away or handed it over has finished here
-                gone = {d.who for d in prev.does if d.act == "leave" or (d.act == "run" and d.kind != "person")
-                        or (d.act in ("take", "give") and d.who != self.lead)}
+                left = {d.who for d in prev.does if d.act == "leave" or (d.act == "run" and d.kind != "person")}
+                done = {d.who for d in prev.does if d.act in ("take", "give") and d.who != self.lead}
                 for c in prev.present:
-                    if c in doing or c in gone:
+                    # one who handed a thing over has finished here, unless this line still names them
+                    if c in doing or c in left or (c in done and c not in named):
                         continue
                     soon = any(c in nxt.doing for nxt in run_on[:2])
                     lead_back = c == self.lead and any(c in nxt.doing for nxt in run_on)
@@ -540,7 +693,8 @@ class Director:
             if ln.link is None:
                 self.err(f'line {ln.n} has no "link": say how it follows line {ln.n - 1}: {", ".join(LINKS)}.')
         ahead = self._hook(lines, first)
-        self._continuity(lines, ahead)
+        if not self.picmode:
+            self._continuity(lines, ahead)
         self._obstacle(lines, first)
         # people named are on screen
         intro: dict[str, int] = {}
@@ -555,13 +709,16 @@ class Director:
                              '"elsewhere".')
                 elif c not in shown:
                     self.err(f'line {ln.n} "elsewhere" lists {c}, but {c} is never on screen: the people the story '
-                             f'talks about act in it; put {c} in the "does" of the line where they do it.')
+                             f'talks about act in it; put {c} in the ' + ('pictures' if self.picmode else '"does"')
+                             + ' of the line where they do it.')
             for c in self.named_in(ln.text):
                 if c not in ln.present and c not in ln.elsewhere:
                     nm = cast[c].name or c
                     said = next((w for w in self.names_of(c) if S.occurrences(ln.text, w)), nm)
+                    add = (f'a picture of {c} ({{"on": "{said}", "who": "{c}", "does": ...}}) to line {ln.n} '
+                           '"pictures"') if self.picmode else f'{{"who": "{c}", "act": ...}} to line {ln.n} "does"'
                     self.err(f'line {ln.n} names {said} ({c}) but {c} is not on screen: add '
-                             f'{{"who": "{c}", "act": ...}} to line {ln.n} "does", doing what the line says (when the '
+                             f'{add}, doing what the line says (when the '
                              f'line only talks about {c}, who is not there, write "elsewhere": ["{c}"] on line '
                              f"{ln.n}).")
         for c in cast:
@@ -603,20 +760,30 @@ class Director:
         for ln in lines:
             news = []
             news += [f"person {c}" for c in ln.present if c not in seen_c]
-            news += [f"set {ln.set}"] if ln.set not in seen_s else []
+            here = {p.where for p in self.pics if p.n == ln.n} if self.picmode else {ln.set}
+            news += [f"set {s}" for s in sorted(here) if s not in seen_s]
             ts = set(ln.hold) | {d.what for d in ln.does if d.what}
+            if self.picmode:
+                # what someone already seen carries in (a policeman's handcuffs) is theirs, not new to the story
+                ts = {t for t in ts if not any(d.what == t and d.who in seen_c for d in ln.does)}
             news += [f"thing {t}" for t in ts if t not in seen_t]
             if ln.n > last - 2 and news and ln.n > 2:
                 self.err(f"line {ln.n} brings in a new {', a new '.join(news)} in the last two lines: an ending uses "
                          "what the film has shown; bring it in earlier or leave it out.")
             seen_c |= set(ln.present)
-            seen_s.add(ln.set)
+            seen_s |= here
             seen_t |= ts
-        # a long line needs more than one thing to happen in it
+        # a long line needs more than one act: each is a new drawing of the moment
         for ln in lines:
-            if ln.t1 - ln.t0 > 5.5 and len(ln.does) + len(ln.feel) < 2:
-                self.warn(f"line {ln.n} lasts {ln.t1 - ln.t0:.1f} s and shows one act: give it a second act (or a "
-                          "feel) on a later word of the line.")
+            dur = ln.t1 - ln.t0
+            need = math.ceil(dur / ACT_EVERY_S)
+            if dur > ACT_EVERY_S + 0.5 and len(ln.does) < need and not self.picmode:
+                who = ln.does[-1].who if ln.does else lead
+                word = self.later_word(ln)
+                on = f', "on": "{word}"' if word else ""
+                self.warn(f'line {ln.n} lasts {dur:.1f} s and shows {len(ln.does)} act(s); it needs {need}: add '
+                          f'{{"who": "{who}", "act": "<what {who} does next, in a few plain words>"{on}}} to line '
+                          f'{ln.n} "does".')
         # the lead carries the film
         on = sum(1 for ln in lines if lead in ln.present)
         if on * 3 < 2 * len(lines):
@@ -634,6 +801,21 @@ class Director:
                                   "feel there.")
                 else:
                     idle[c] = []
+
+    def later_word(self, ln: Ln) -> str | None:
+        """A word in the second half of the line, after the acts' own words: where a further act can land."""
+        text = ln.text
+        taken = [S.occurrences(text, d.on)[0] + len(d.on) for d in ln.does if d.on and S.occurrences(text, d.on)]
+        start = max([len(text) // 2] + taken)
+        for pos in range(start, len(text) - 1):
+            m = re.match(r"[^\s,.;:!?，。；：！？、—–\"“”'‘’]+", text[pos:])
+            if not m or (pos > 0 and re.match(r"[A-Za-z]", text[pos - 1]) and re.match(r"[A-Za-z]", text[pos])):
+                continue
+            word = m.group(0)
+            word = word[:4] if re.match(r"[\u3400-\u9fff]", word) else word
+            if len(word) >= 2 and len(S.occurrences(text, word)) == 1:
+                return word
+        return None
 
     def _hook(self, lines: list[Ln], first: dict) -> bool:
         """Whether line 1 shows a later moment; then it says so ("ahead") and line 2 goes back ("back") and says when.
@@ -728,7 +910,8 @@ class Director:
                         self.err(f'line {ln.n}: {d.who} uses {tid} ("{d.act}"), but {tid} is with {has} since line '
                                  f'{since}: add a give first ({{"who": "{has}", "act": "give", "what": "{tid}", "to": '
                                  f'"{d.who}"}} on line {ln.n} or before), {off}.')
-                    held[tid] = (d.who, ln.n)
+                    # a thing hidden or put down is in nobody's hands afterwards
+                    held[tid] = (None if d.free and PUT_AWAY.search(d.free) else d.who, ln.n)
 
     def _obstacle(self, lines: list[Ln], first: dict) -> None:
         """What stands in the lead's way is someone on screen: from the obstacle to the turn, a person acts against
@@ -748,6 +931,13 @@ class Director:
                     return
         span = f"line {start}" if len(sec) == 1 else f"lines {start}-{sec[-1].n}"
         acts = ", ".join(sorted(OPPOSE))
+        if self.picmode:
+            self.err(f"{span} (from the obstacle to the turn): nobody on screen stands in the way of "
+                     f"{self.script.cast[lead].name or lead} ({lead}). Who stops them? Put that person in cast and in a "
+                     f'picture of line {start} with {lead}: {{"who": "<them>", "does": "grabs {lead} by the arm" (or '
+                     f'stops, blocks, pushes, argues with, takes from), "with": {{"who": "{lead}", "does": "..."}}}}; '
+                     "a crowd, an army or the police is one person of cast who plays them.")
+            return
         self.err(f"{span} (from the obstacle to the turn): nobody on screen stands in the way of "
                  f"{self.script.cast[lead].name or lead} ({lead}). Who stops them? Put that person in cast and in the "
                  f'"does" of line {start}, acting on {lead}: {{"who": "<them>", "act": "stop", "to": "{lead}"}} '
@@ -756,7 +946,7 @@ class Director:
     # ---------------------------------------------------------- staging
     def _stage_all(self) -> None:
         self.fix = {"shrink": {}, "nowalk": set(), "hold": 1.0, "nocard": set(), "spent": {}, "namecard": set(),
-                    "shortname": set(), "noname": set(), "noshot": set()}
+                    "shortname": set(), "noname": set(), "noshot": set(), "norole": set()}
         story, rep = None, None
         for _ in range(7):
             story = self._stage()
@@ -768,14 +958,69 @@ class Director:
             if not rep.errors or not self._repair(rep.errors):
                 break
         self.out.story = story
+        self._count(story)
         for c in sorted(self.fix["noname"]):
-            first = next((ln.n for ln in self.lines if c in ln.present), None)
-            self.out.notes.append(f"line {first}: {self.script.cast[c].name} ({c}) gets no name on screen: no place "
-                                  "for a tag or a card left the face clear; give that line fewer people or a wide "
-                                  '"show" if the name must be seen.')
+            self.out.notes.append(f"line {self.name_n.get(c)}: {self.script.cast[c].name} ({c}) gets no name on "
+                                  "screen: no place for a tag or a card left the face clear; give that line fewer "
+                                  'people or a wide "show" if the name must be seen.')
+        for c in sorted(self.fix["norole"]):
+            self.warn(f'cast.{c}.role "{self.script.cast[c].role}" is too wide for a name tag, so the tag shows the '
+                      f"name alone: cut cast.{c}.role to a word or two.")
         for e in (rep.errors if rep else []):
             self.out.notes.append(self._for_model(e))
         self._turners(story)
+
+    def _count(self, story: dict) -> None:
+        """How many drawings the film needs before any is drawn, and whether the project's tries cover them."""
+        from .providers.draw import tries_left
+        need = []
+        for cid, c in story["cast"].items():
+            need += [f"{cid}_{p}" for p in c["poses"]]
+            if any(not self.b.has(f"{cid}_{p}") for p in c["poses"]):
+                need.append(f"{cid}_sheet")
+        need += [s.get("plate") or f"{sid}_plate" for sid, s in story["sets"].items()]
+        held = {t for c in story["cast"].values() for t in (c.get("holds") or {}).values()}
+        floor = {it["prop"] for sc in story["scenes"] for it in sc.get("things") or []}
+        need += [p.get("asset") or tid for tid, p in story["props"].items() if tid in held or tid in floor]
+        need = list(dict.fromkeys(need))
+        todo = [a for a in need if not self.b.has(a)]
+        mine = {f"{c}_{p}" for c, ps in self.drawn_for.items() for p in ps}
+        acts = [a for a in todo if a in mine]
+        faces = [a for a in todo if a not in mine and not a.endswith(("_sheet", "_plate")) and a.split("_", 1)[0]
+                 in story["cast"]]
+        text = (f"the film needs {len(need)} drawings: {len(need) - len(todo)} drawn, {len(todo)} to draw ({len(acts)} "
+                f"acts drawn for this film, {len(faces)} reactions and walks, {len(todo) - len(acts) - len(faces)} "
+                "sets, things and model sheets)")
+        self._prompts(story)
+        left = tries_left(self.root)
+        if left is not None:
+            free = max(0, left[1] - left[0])
+            text += f"; this project has {free} drawing tries left"
+            if len(todo) > free:
+                self.warn(f"the film needs {len(todo)} new drawings and the project has {free} tries left: give fewer "
+                          "different acts in plain words (the same person doing the same act again reuses its "
+                          f"drawing), or use acts of the table; drawn for this film: {', '.join(acts[:12])}.")
+        self.out.drawings = text
+
+    def _prompts(self, story: dict) -> None:
+        """Every drawing made for this film fits the draw tool's prompt; else which words to shorten."""
+        from . import stock
+        look, _ = S._look_of(self.root)
+        if not look:
+            return
+        for cid, c in story["cast"].items():
+            for pid, text in (c.get("draw") or {}).items():
+                if self.b.has(f"{cid}_{pid}"):
+                    continue
+                tid, near = (c.get("holds") or {}).get(pid), (c.get("beside") or {}).get(pid)
+                entry = {"id": pid, "view": "front", "pose": text,
+                         **({"hold": self.thing_of(tid)} if tid else {}),
+                         **({"beside": self.thing_of(near)} if near else {})}
+                n = len(stock.pictures_for("pose", entry, look, True, {"id": cid, "who": c["who"]})[0]["prompt"])
+                if n > stock.PROMPT_MAX:
+                    words = [f"things.{t}.what" for t in (tid, near) if t] + ["the act's words"]
+                    self.warn(f"the drawing {cid}_{pid} needs a {n}-character prompt and drawings take "
+                              f"{stock.PROMPT_MAX}: shorten {' or '.join(words)} by {n - stock.PROMPT_MAX} characters.")
 
     def _turners(self, story: dict) -> None:
         """People who between acts can only turn round (one calm drawing): a note that names what to draw."""
@@ -806,6 +1051,8 @@ class Director:
         self.b = b
         self.catalogue = set(S._catalogue()["pose"])
         self.W, self.H = b.W, b.H
+        safe = b.profile.safe
+        self.safe_x = (float(safe.x), float(safe.x + safe.w))
         self.hold_max = float(b.limits["hold_max_s"])
         self.reuse_max = int(b.limits["pose_reuse_max"])
 
@@ -814,14 +1061,16 @@ class Director:
 
     BIN = 16
 
-    def _env(self, cid: str, size: float) -> tuple[dict, dict, float]:
-        """A person's outline over every pose they may take in the scene, both ways round: per height bin the
+    def _env(self, cid: str, size: float, flips: tuple = (False, True)) -> tuple[dict, dict, float]:
+        """A person's outline over every pose they may take in the scene, turned the ways given: per height bin the
         furthest drawn point left and right of the feet's anchor, and the feet's half width."""
-        key = (cid, round(size, 3), tuple(sorted(self.likely.get(cid) or ())))
+        key = (cid, round(size, 3), tuple(sorted(self.likely.get(cid) or ())), flips)
         if key not in self._ext:
             left, right, fw = {}, {}, 0.0
-            for p in self.likely.get(cid) or {"neutral"}:
-                for flip in (False, True):
+            likely = self.likely.get(cid) or {"neutral"}
+            # an undrawn pose has no outline yet: the drawn ones decide until it is drawn and directed again
+            for p in [q for q in likely if self.drawn(cid, q)] or likely:
+                for flip in flips:
                     f = self.b.figure(cid, p, 0.0, flip, size)
                     for r0, r1, a, b in f["rows"]:
                         for k in range(int(r0 // self.BIN), int(r1 // self.BIN) + 1):
@@ -836,11 +1085,14 @@ class Director:
         left, right, fw = self._env(cid, size)
         return max([0.0, *(-v for v in left.values()), *right.values()]), fw
 
-    def sep(self, a: str, b: str, size: float) -> float:
+    def sep(self, a: str, b: str, size: float, a_first: bool = False, b_last: bool = False) -> float:
         """How far right of a's feet b's feet must stand for no height to have the two bodies meet (the story rule
-        lets the narrower foot be covered 15 %)."""
-        _, ra, fa = self._env(a, size)
-        lb, _, fb = self._env(b, size)
+        lets the narrower foot be covered 15 %). The one standing first on the left always faces right, the last
+        one on the right faces left: only that way round counts for them."""
+        if self._need and (a, b) in self._need:
+            return self._need[(a, b)] * size + 0.015 * self.W
+        _, ra, fa = self._env(a, size, (False,) if a_first else (False, True))
+        lb, _, fb = self._env(b, size, (True,) if b_last else (False, True))
         need = max([0.0, *(ra[k] - lb[k] for k in ra if k in lb)])
         # the rule lets bodies meet a little; a viewer reads two drawings that touch as one, so keep a gap
         return need + 0.015 * self.W
@@ -855,8 +1107,13 @@ class Director:
             for c in ln.present:
                 out.setdefault(c, set()).update(self.fill_options(c))
             for d in ln.does:
-                out.setdefault(d.who, set()).update(first(d.who, ACTS[d.act].poses))
-                if d.kind == "person" and ACTS[d.act].reply:
+                out.setdefault(d.who, set()).update(first(d.who, self.act_options(d)))
+                if d.what and d.act in ("give", "take") and d.kind == "person":
+                    # a handover: the giver holds it out, the other reaches, then holds it
+                    giver, getter = (d.who, d.to) if d.act == "give" else (d.to, d.who)
+                    out.setdefault(giver, set()).add(self.thing_pose(giver, "give", d.what))
+                    out.setdefault(getter, set()).update({"take", self.thing_pose(getter, "hold", d.what)})
+                elif d.kind == "person" and ACTS[d.act].reply and d.to not in ln.feel:
                     out.setdefault(d.to, set()).update(first(d.to, ACTS[d.act].reply))
             for c, f in ln.feel.items():
                 out.setdefault(c, set()).update(first(c, FEELS[f][0]))
@@ -888,16 +1145,30 @@ class Director:
         return v.at_char(S.occurrences(v.text, word)[0])
 
     def _stage(self) -> dict:
+        self.out.notes = []
         self._measure()
         self._ext: dict = {}
         self.count: dict[tuple, int] = {}
         self.used: dict[str, set] = {c: set() for c in self.script.cast}
+        self.drawn_for: dict[str, dict[str, str]] = {}
+        self.held_in: dict[str, dict[str, str]] = {}
+        self.beside_in: dict[str, dict[str, str]] = {}
+        self.fresh: dict[str, set] = {c: set() for c in self.script.cast}
         self._prechoose()
-        scenes, self.memory, self.first_seen, self.carded = [], {}, set(), set()
+        self._name_lines()
+        scenes, self.memory, self.first_seen, self.named = [], {}, set(), set()
         groups = self._scene_groups()
         for k, group in enumerate(groups):
             end = self.lines[groups[k + 1][0] - 1].t0 - 0.07 if k + 1 < len(groups) else math.inf
             scenes.append(self._scene(k, group, end))
+        # only the drawings the scenes show: a pose replaced later (a thing came into the hands) is not drawn
+        self.used = {c: set() for c in self.script.cast}
+        for sc in scenes:
+            for key, p in sc["people"].items():
+                self.used[key.split("#")[0]].add(p["pose"])
+            for b in sc["beats"]:
+                if b.get("pose"):
+                    self.used[b["who"].split("#")[0]].add(b["pose"])
         cast = {}
         for cid, c in self.script.cast.items():
             poses = sorted(self.used[cid]) or ["neutral"]
@@ -905,6 +1176,17 @@ class Director:
             entry = {"name": c.name, "role": c.role, "who": c.who, "poses": sorted(set(poses) | set(walk))}
             if walk:
                 entry["walk"] = walk
+            mine = {p: t for p, t in self.drawn_for.get(cid, {}).items() if p in entry["poses"]}
+            if mine:
+                entry["draw"] = dict(sorted(mine.items()))
+            held = {p: t for p, t in self.held_in.get(cid, {}).items() if p in entry["poses"]}
+            if held:
+                entry["holds"] = dict(sorted(held.items()))
+            beside = {p: t for p, t in self.beside_in.get(cid, {}).items() if p in entry["poses"]}
+            if beside:
+                entry["beside"] = dict(sorted(beside.items()))
+            if cid in self.fix["norole"]:
+                entry["role"] = ""
             cast[cid] = entry
         sets = {}
         for sid, s in self.script.sets.items():
@@ -912,18 +1194,106 @@ class Director:
                 sets[sid] = {"what": s.what} if s.what else {}
         props = {}
         for tid, t in self.script.things.items():
-            if not any(tid in ln.hold or any(d.what == tid for d in ln.does) for ln in self.lines):
+            if not any(tid in ln.hold or any(tid in (d.what, d.at) for d in ln.does) for ln in self.lines):
                 continue
             asset = tid if self.b.has(tid) else f"prop_{tid}" if self.b.has(f"prop_{tid}") else tid
             props[tid] = {"w": t.w or 0.16, **({"asset": asset} if asset != tid else {}),
                           **({"what": t.what} if t.what else {})}
         return {"story": 1, "cast": cast, "sets": sets, "props": props, "scenes": scenes}
 
+    def _name_lines(self) -> None:
+        """The line on which each named person is named on screen: the first line that says their name while they
+        are there, else one that says a word for them, else their first line."""
+        self.name_n = {}
+        for c, who in self.script.cast.items():
+            on = [ln for ln in self.lines if c in ln.present]
+            if not on or not who.name:
+                continue
+            said = next((ln for ln in on if S.occurrences(ln.text, who.name)), None) or \
+                next((ln for ln in on if any(S.occurrences(ln.text, w) for w in self.names_of(c))), None)
+            self.name_n[c] = (said or on[0]).n
+
     def walk_of(self, cid: str) -> list[str]:
         if not self.walkers.get(cid):
             return []
         have = [p for p in ("walk", "walk_pass") if self.drawn(cid, p)]
         return have or ["walk", "walk_pass"]
+
+    # ---------------------------------------------------------- poses drawn for a moment
+    def thing_of(self, tid: str) -> str:
+        t = self.script.things.get(tid)
+        return ((t.what if t and t.what else tid.replace("_", " "))).rstrip(".")
+
+    @staticmethod
+    def short(tid: str) -> str:
+        return "the " + tid.replace("_", " ")
+
+    def _moment(self, cid: str, pid: str, text: str, tid: str | None, at: str | None = None) -> str:
+        """Register a pose drawn for this film: what the drawing shows, the thing in its hands and the thing it is
+        drawn in, on or at."""
+        self.drawn_for.setdefault(cid, {})[pid] = text
+        if tid:
+            self.held_in.setdefault(cid, {})[pid] = tid
+        if at:
+            self.beside_in.setdefault(cid, {})[pid] = at
+        return pid
+
+    def thing_pose(self, cid: str, kind: str, tid: str) -> str:
+        """The drawing of cid doing kind (give, hold, read...) with the thing tid in the hands."""
+        return self._moment(cid, f"{kind}_{tid}"[:32], DRAW[kind].format(thing=self.short(tid)), tid)
+
+    def free_pose(self, d: Do) -> str:
+        """The drawing of an act written in plain words: one per person and act, reused when it comes again."""
+        words = [w for w in re.findall(r"[a-z]+", d.free.lower()) if w not in STOP_WORDS]
+        slug = ""
+        for w in words[:4]:
+            if len(slug) + len(w) + 1 > 24:
+                break
+            slug = f"{slug}_{w}" if slug else w
+        if not slug:
+            slug = "act_" + hashlib.sha1(d.free.encode("utf-8")).hexdigest()[:6]
+        if slug in self.catalogue:
+            slug = f"do_{slug}"
+        if d.what and d.what not in slug:
+            slug = f"{slug}_{d.what}"
+        if d.at and d.at not in slug:
+            slug = f"{slug}_{d.at}"
+        text = d.free
+        if d.kind == "person":
+            # drawings face right; the film turns them toward whoever is acted on
+            text += ", turned to the right toward someone there"
+        if d.what:
+            text += f", {self.short(d.what)} in the hands"
+        return self._moment(d.who, slug[:32].rstrip("_"), text, d.what, d.at)
+
+    def act_options(self, d: Do) -> tuple[str, ...]:
+        """The poses an act may show: its own drawing for an act in plain words or one that uses a thing, else the
+        table's."""
+        a = ACTS[d.act]
+        if d.free and (not a.move or self.shows_more(d)):
+            return (self.free_pose(d),)
+        if d.what and d.act in DRAW and (a.thing or d.act == "grab"):
+            return (self.thing_pose(d.who, "hold" if d.act == "take" else d.act, d.what),)
+        return a.poses
+
+    MOVING = re.compile(r"\b(?:walks?|runs?|goes|go|comes?|enters?|leaves?|exits?|steps?|storms?|hurr(?:y|ies)|"
+                        r"rush(?:es)?|dash(?:es)?|flees?|out|off|away|in|back|over|across|toward|towards|"
+                        r"left|right|door|room|hall)\b", re.I)
+
+    def go_t(self, d: Do) -> float:
+        """When a moving act starts to move: after its own drawing, when it has one."""
+        return d.t + (MOVE_S if d.free and self.shows_more(d) else 0.0)
+
+    def shows_more(self, d: Do) -> bool:
+        """A moving act in plain words that says more than where it goes ("runs off waving his arms") gets a drawing
+        of its own before it moves."""
+        rest = [w for w in re.findall(r"[a-z]+", self.MOVING.sub(" ", d.free or "").lower()) if w not in STOP_WORDS]
+        rest += re.findall(r"[㐀-鿿]", re.sub(LIKE[0][1] + "|" + "|".join(w for _, w in LIKE), "",
+                                                      d.free or ""))
+        return len(rest) >= 2
+
+    def pose_thing(self, cid: str, pose: str) -> str | None:
+        return self.held_in.get(cid, {}).get(pose)
 
     # ---------------------------------------------------------- poses
     def _prechoose(self) -> None:
@@ -939,14 +1309,19 @@ class Director:
         """The pose for an act: a drawn one first, never the one held now, within the reuse limit; mirrored when
         every option is used up."""
         spent = self.fix["spent"]
+        fresh = self.fresh.setdefault(cid, set())
+        cap = REACT_NEW_LEAD if cid == self.lead else REACT_NEW
 
         def score(p: str, fl: bool) -> tuple:
             n = self.count.get((cid, p, fl), 0)
             limit = self.reuse_max - spent.get((cid, p, fl), 0)
             # the same drawing turned round reads as a twitch: another drawing first
             same = cur is not None and cur[0] == p
-            return (cur == (p, fl), n >= limit, same, p == avoid, not self.drawn(cid, p) and not fill, fl != flip,
-                    options.index(p), n)
+            # reactions keep to a few new drawings per person, so the film stays within the drawing budget
+            new = fill and not self.drawn(cid, p) and p not in fresh and p not in self.drawn_for.get(cid, {}) \
+                and len(fresh) >= cap
+            return (cur == (p, fl), n >= limit, new, same, p == avoid, not self.drawn(cid, p) and not fill,
+                    fl != flip, options.index(p), n)
         cands = [(p, flip) for p in options] + [(p, not flip) for p in options]
         p, fl = min(cands, key=lambda c: score(*c))
         if score(p, fl)[1]:
@@ -961,17 +1336,33 @@ class Director:
                     p, fl = best
         self.count[(cid, p, fl)] = self.count.get((cid, p, fl), 0) + 1
         self.used[cid].add(p)
+        if fill and not self.drawn(cid, p) and p not in self.drawn_for.get(cid, {}):
+            fresh.add(p)
         return p, fl
 
-    def fill_options(self, cid: str) -> tuple[str, ...]:
-        """What a person does between acts: calm drawings first (neutral is drawn for anyone who has none), then
-        the person's other drawings."""
-        # nothing drawn yet: two calm drawings to ask for, so nobody only turns round between acts
-        calm = [p for p in FILL if self.drawn(cid, p)] or ["neutral", "hands_hips"]
+    def fill_options(self, cid: str, ln: Ln | None = None, t: float | None = None) -> tuple[str, ...]:
+        """How a person reacts between acts: the face of the line's feeling first (once what causes it has
+        happened), then calm drawings (three, so nobody only turns round), then the person's other calm drawings."""
+        react = []
+        feel = ln.feel.get(cid) if ln is not None else None
+        if feel and t is not None and t < getattr(self, "feel_t", {}).get((cid, ln.n), -1.0) - 0.1:
+            feel = None
+        if ln is not None and feel is None:
+            # no feeling written: the one the person's own act of the line shows
+            feel = next((ACT_FEEL[d.act] for d in ln.does if d.who == cid and d.act in ACT_FEEL
+                         and (t is None or d.t <= t + 0.1)), None)
+        if feel:
+            # the drawing the person's own act shows is not shown again as the reaction
+            mine = {next((p for p in ACTS[d.act].poses if self.drawn(cid, p)), ACTS[d.act].poses[0])
+                    for d in ln.does if d.who == cid and ACTS[d.act].poses} if ln is not None else set()
+            opts = tuple(p for p in FEELS[feel][0] if p not in mine)
+            react = [p for p in opts if self.drawn(cid, p)] or list(opts[:1])
+        calm = [p for p in FILL if self.drawn(cid, p)]
+        calm += [p for p in FILL if p not in calm][:max(0, 3 - len(calm))]
         mine = [p for p in self.catalogue if self.drawn(cid, p) and p not in calm and p in CALM]
         # the narrowest drawings: a fill never pushes the neighbours apart
         mine.sort(key=lambda p: self.b.figure(cid, p, 0.0, False, 1.0)["w"])
-        return tuple(dict.fromkeys(calm + mine[:2]))
+        return tuple(dict.fromkeys(react + calm + mine[:2]))
 
     # ---------------------------------------------------------- scenes
     def _scene_groups(self) -> list[list[int]]:
@@ -1009,11 +1400,17 @@ class Director:
                 if x in at:
                     there = [at[o] for o in order if o != x and enters.get(o, -1.0) < te]
                     c += min(sum(1 for i in there if i < at[x]), sum(1 for i in there if i > at[x])) * 6
-            return c + (at[self.lead] if self.lead in at else 0) * 0.5
+            # the narrowest row first: the people who reach far stand at the ends, facing in
+            width = sum(self.sep(a, b, size, i == 0, i + 2 == len(order))
+                        for i, (a, b) in enumerate(zip(order, order[1:])))
+            return c + (at[self.lead] if self.lead in at else 0) * 0.5 + 3 * width / self.W
 
         from itertools import permutations
         start = sorted(people, key=lambda c: (c != self.lead, mem.get(c, math.inf), people.index(c)))
-        order = list(min(permutations(start), key=cost)) if len(start) <= 5 else start
+        if self._order and set(self._order) == set(people):
+            order = list(self._order)       # staged once already: the same order, so everyone faces the same way
+        else:
+            order = list(min(permutations(start), key=cost)) if len(start) <= 5 else start
         n = len(order)
         base = {1: [0.5], 2: [0.3, 0.7], 3: [0.2, 0.5, 0.8]}.get(n) or [(i + 0.5) / n for i in range(n)]
         xs = [b * self.W for b in base]
@@ -1023,7 +1420,7 @@ class Director:
         for _ in range(40):
             moved = False
             for i in range(n - 1):
-                need = self.sep(order[i], order[i + 1], size)
+                need = self.sep(order[i], order[i + 1], size, i == 0, i + 1 == n - 1)
                 gap = xs[i + 1] - xs[i]
                 if gap < need:
                     d = (need - gap) / 2
@@ -1031,8 +1428,9 @@ class Director:
                     xs[i + 1] += d
                     moved = True
             for i in range(n):
-                # the whole drawn body stays on the canvas, not only the feet
-                lo, hi = ext[i][0] + 2, self.W - ext[i][0] - 2
+                # the body stays inside the platform's safe area (an arm flung out may reach past it)
+                core = self.core(order[i], size)
+                lo, hi = self.safe_x[0] + core, self.safe_x[1] - core
                 x = min(max(xs[i], lo), hi)
                 moved = moved or abs(x - xs[i]) > 0.5
                 xs[i] = x
@@ -1043,11 +1441,63 @@ class Director:
     def fits(self, xs: dict[str, float], size: float) -> bool:
         order = sorted(xs, key=xs.get)
         for a, b in zip(order, order[1:]):
-            if xs[b] - xs[a] < self.sep(a, b, size) - 1:
+            if xs[b] - xs[a] < self.sep(a, b, size, a == order[0], b == order[-1]) - 1:
                 return False
-        return all(self.ext(c, size)[0] - 3 <= x <= self.W - self.ext(c, size)[0] + 3 for c, x in xs.items())
+        return all(self.safe_x[0] + self.core(c, size) - 3 <= x <= self.safe_x[1] - self.core(c, size) + 3
+                   for c, x in xs.items())
+
+    def core(self, cid: str, size: float) -> float:
+        """Half the width of the person standing at ease: what must stay inside the safe area."""
+        pose = next((p for p in FILL if self.drawn(cid, p)), "neutral")
+        f = self.b.figure(cid, pose, 0.0, False, size)
+        # the drawn body, not the picture's empty margins
+        reach = [max(-a, b) for _, _, a, b in f["rows"]] + [-f["foot"][0], f["foot"][1]]
+        return max(reach) if f["rows"] else (f["right"] - f["left"]) / 2
 
     def _scene(self, k: int, group: list[int], end: float) -> dict:
+        """Stage a scene; when its people were made smaller to fit every pose they might take, stage it again
+        spaced for the poses they really show side by side at the same moments."""
+        import copy
+        keep = copy.deepcopy((self.count, self.fresh, self.used, self.memory, self.first_seen, self.named,
+                              self.out.notes, self.out.warnings, self.drawn_for, self.held_in, self.beside_in))
+        self._need, self._order = None, None
+        scene = self._scene_once(k, group, end)
+        need, order, size = self._seen_need, self._seen_order, self._seen_size
+        if size < self.fix["shrink"].get(f"l{group[0]}", 1.0) - 1e-3 and need:
+            (self.count, self.fresh, self.used, self.memory, self.first_seen, self.named, self.out.notes,
+             self.out.warnings, self.drawn_for, self.held_in, self.beside_in) = keep
+            self._need, self._order = need, order
+            scene = self._scene_once(k, group, end)
+            self._need, self._order = None, None
+        return scene
+
+    def _pair_need(self, beats, on_t, off_t, order) -> dict:
+        """At size 1, how far apart each two neighbours' feet must stand for the drawings they show at the same
+        moments never to meet."""
+        need = {}
+        for a, b in zip(order, order[1:]):
+            ts = sorted({x["t"] for c in (a, b) for x in beats[c]})
+            worst = 0.0
+            for t in ts:
+                if not (on_t[a] <= t < off_t[a] and on_t[b] <= t < off_t[b]):
+                    continue
+                pa, pb = self._pose_at(beats[a], t), self._pose_at(beats[b], t)
+                if not (pa["pose"] and pb["pose"]):
+                    continue
+                fa = self.b.figure(a, pa["pose"], 0.0, pa["flip"], 1.0)
+                fb = self.b.figure(b, pb["pose"], 0.0, pb["flip"], 1.0)
+                ra, lb = {}, {}
+                for r0, r1, x0, x1 in fa["rows"]:
+                    for k in range(int(r0 // self.BIN), int(r1 // self.BIN) + 1):
+                        ra[k] = max(ra.get(k, 0.0), x1)
+                for r0, r1, x0, x1 in fb["rows"]:
+                    for k in range(int(r0 // self.BIN), int(r1 // self.BIN) + 1):
+                        lb[k] = min(lb.get(k, 0.0), x0)
+                worst = max([worst, *(ra[k] - lb[k] for k in ra if k in lb)])
+            need[(a, b)] = worst
+        return need
+
+    def _scene_once(self, k: int, group: list[int], end: float) -> dict:
         lines = [self.lines[n - 1] for n in group]
         sid = lines[0].set
         scene_id = f"l{group[0]}"
@@ -1073,25 +1523,50 @@ class Director:
             for j, d in enumerate(free):
                 d.t = lo + (hi - lo) * 0.7 * j / max(1, len(free))
             for d, t in fixed:
-                d.t = min(max(t, lo), hi - 0.3)
+                # a handover needs time in the line for the other hand to hold it
+                late = HAND_S + 0.4 if d.what and d.act in ("give", "take") and d.kind == "person" else 0.3
+                d.t = min(max(t, lo), hi - late)
             for d in ln.does:
                 acts_t.append((d.t, d, ln))
         acts_t.sort(key=lambda r: r[0])
+        # when each line's feeling shows: after what the person does or has done to them
+        self.feel_t = getattr(self, "feel_t", {})
+        for ln in lines:
+            for c in ln.feel:
+                mine = [d.t for d in ln.does if d.who == c or d.to == c]
+                t = (max(mine) + 0.55) if mine else ln.t0 + 0.4 * (ln.t1 - ln.t0)
+                self.feel_t[(c, ln.n)] = min(t, ln.t1 - 0.4)
         # who comes and goes
         for c in everyone:
             first = next(ln for ln in lines if c in ln.present)
             lastl = [ln for ln in lines if c in ln.present][-1]
             mine = [r for r in acts_t if r[1].who == c]
-            entering = first is not lines[0] or any(d.act == "enter" for _, d, ln in mine if ln is first)
-            if entering:
-                t = first.t0 + 0.02 if first is not lines[0] else max(t_start + 0.05, next(
-                    d.t for _, d, ln in mine if ln is first and d.act == "enter"))
+            cue = [d.t for _, d, ln in mine if ln is first and d.on and d.act != "enter"]
+            # a newcomer whose first act comes late in the scene's first line comes on just before it
+            late = bool(k and first is lines[0] and cue and c != self.lead and min(cue) - t_start > 2.2)
+            walk_in = [d.t for _, d, ln in mine if ln is first and d.act == "enter"]
+            if first is not lines[0] or late or walk_in:
+                if walk_in:
+                    t = max(t_start + 0.05, walk_in[0]) if first is lines[0] else max(first.t0 + 0.02, walk_in[0])
+                elif cue:
+                    # shortly before the word of their first act, not at the line's start
+                    t = max(first.t0 + 0.02, min(cue) - 1.3)
+                else:
+                    t = first.t0 + 0.02
                 enters[c] = t
             on_t[c] = enters.get(c, t_start)
             leave = next((r for r in mine if r[1].act == "leave" or (r[1].act == "run" and r[1].kind != "person")),
                          None)
             if leave is not None:
-                exits[c] = max(leave[0], on_t[c] + 0.6)
+                go = self.go_t(leave[1])
+                # what the person does after leaving in the same line is shown first, then they go
+                later = [r for r in mine if r[0] > leave[0] and r[2] is leave[2] and r[1] is not leave[1]]
+                if later:
+                    go = max(go, max(r[0] for r in later) + MOVE_S)
+                    self.warn(f'line {leave[2].n}: {c} goes off ("{leave[1].free or leave[1].act}") before '
+                              f'"{later[0][1].free or later[0][1].act}" in the same line, so {c} does that first and '
+                              f'then goes: put the act that leaves last in line {leave[2].n} "does".')
+                exits[c] = max(go, on_t[c] + 0.6)
             elif lastl is not lines[-1]:
                 exits[c] = max(self.lines[lastl.n].t0 + 0.02, on_t[c] + 0.6)
             off_t[c] = exits.get(c, t_end)
@@ -1112,6 +1587,7 @@ class Director:
             xs = self._layout(everyone, sid, place_size)
             tries += 1
         size = place_size
+        self._seen_size = size
         if not self.fits(xs, size):
             self.out.notes.append(f"line {group[0]}: {len(everyone)} people do not fit side by side even made "
                                   "smaller; fewer people on screen at once would read better.")
@@ -1151,7 +1627,7 @@ class Director:
         for c in everyone:
             t = on_t[c]
             flip = face(c, None, t)
-            p, fl = self.pick(c, self.fill_options(c), None, flip, fill=True)
+            p, fl = self.pick(c, self.fill_options(c, self.ln_at(t), t), None, flip, fill=True)
             beats[c].append({"t": t, "pose": p, "flip": fl, "kind": "start"})
             state[c] = (p, fl)
         # the acts
@@ -1160,25 +1636,43 @@ class Director:
             a = ACTS[d.act]
             c = d.who
             target_x = x_now.get(d.to) if d.kind == "person" else None
+            opts = self.act_options(d)
+            if a.move and opts:
+                # a moving act in plain words: its own drawing first, then the move
+                beat(c, max(t, on_t[c] + 0.3) if c in enters else t, opts, target_x)
+                opts = ()
             if a.move and scene_id not in self.fix["nowalk"]:
+                tm = self.go_t(d)
                 if d.act == "leave" or (d.act == "run" and d.kind != "person"):
                     side = d.to if d.to in ("left", "right") else None
-                    exits[c] = max(t, on_t[c] + 0.6)
+                    exits[c] = exits.get(c, max(tm, on_t[c] + 0.6))
                     off_t[c] = exits[c]
                     exit_side[c] = side
                 elif c in enters and abs(enters[c] - t) < 0.6:
                     pass                    # the walk in is the act
                 else:
-                    goal = self._goal(c, d, x_now, everyone, size, on_t, off_t, t)
+                    goal = self._goal(c, d, x_now, everyone, size, on_t, off_t, tm)
                     if goal is not None and abs(goal - x_now[c]) > 0.05 * self.W:
-                        walks.append({"who": c, "t": t, "to": goal})
+                        walks.append({"who": c, "t": tm, "to": goal})
                         x_now[c] = goal
-            if a.poses:
-                beat(c, t, a.poses, target_x)
-            if d.kind == "person" and a.reply and d.to in beats:
-                beat(d.to, t + 0.35, a.reply, x_now[c], "reply")
+            if d.what and d.act in ("give", "take") and d.kind == "person" and d.to in beats:
+                # a handover: one holds it out, the other reaches, then holds it; nothing slides between hands
+                if d.act == "give":
+                    beat(c, t, opts, target_x)
+                    beat(d.to, t + 0.35, ("take",), x_now[c], "reply")
+                    beat(d.to, t + HAND_S, (self.thing_pose(d.to, "hold", d.what),), x_now[c], "act")
+                else:
+                    beat(d.to, t - 0.45, (self.thing_pose(d.to, "give", d.what),), x_now[c], "reply")
+                    beat(c, t, ("take",), target_x)
+                    beat(c, t + HAND_S, opts, target_x)
+            else:
+                if opts:
+                    beat(c, t, opts, target_x)
+                # the one acted on answers, unless the line says how they feel
+                if d.kind == "person" and a.reply and d.to in beats and d.to not in ln.feel:
+                    beat(d.to, t + 0.35, a.reply, x_now[c], "reply")
             if a.mark:
-                marks.append({"mark": a.mark, "of": c, "t": t + 0.1})
+                marks.append({"mark": a.mark, "of": c, "t": t + 0.1, "end": ln.t1})
             if a.sound:
                 sounds.append({"sound": f"sfx_{a.sound}", "t": t, "line": ln.n})
         for ln in lines:
@@ -1189,15 +1683,41 @@ class Director:
                 t = (max(mine) + 0.55) if mine else ln.t0 + 0.4 * (ln.t1 - ln.t0)
                 t = min(t, ln.t1 - 0.4)
                 opts, mk = FEELS[f]
-                beat(c, t, opts, None, "feel")
+                # an act drawn for this moment keeps it: the feeling shows as its mark
+                if not any(abs(b["t"] - t) < 0.6 and b["kind"] == "act" and b["pose"] in self.drawn_for.get(c, {})
+                           for b in beats[c]):
+                    beat(c, t, opts, None, "feel")
                 if mk:
-                    marks.append({"mark": mk, "of": c, "t": t + 0.1})
+                    marks.append({"mark": mk, "of": c, "t": t + 0.1, "end": ln.t1})
         for c in beats:
             beats[c].sort(key=lambda b: b["t"])
         self._fill(beats, state, on_t, off_t, walks, lines, everyone, face, scene_id)
-        self._unrepeat(beats)
-        # things in hands
-        items = self._things(lines, beats, walks, on_t, off_t, everyone, xs, size)
+        # a thing is in a hand only in drawings made with it, and only while the screenplay has it there
+        hands = self._holding(lines, on_t, off_t)
+        self._hands(beats, hands, off_t, everyone)
+        self._unrepeat(beats, hands)
+        self._one_holder(beats, off_t)
+        self._seen_order = sorted(xs, key=xs.get)
+        self._seen_need = None if walks else self._pair_need(beats, on_t, off_t, self._seen_order)
+        # things not in a hand: on the floor
+        items = self._things(lines, hands, xs, size)
+        self.held_lines = hands
+        # a name is shown on the line where the narration says it
+        name_ev = {}
+        for c in everyone:
+            n = self.name_n.get(c)
+            if n is None or n not in group or c in self.named:
+                continue
+            ln = self.lines[n - 1]
+            hit = S.occurrences(ln.text, self.script.cast[c].name)
+            t = self.word_t(ln, self.script.cast[c].name) if hit else ln.t0 + 0.1
+            # a name said late in its line is tagged early enough to be read before the line ends
+            t = max(ln.t0 + 0.1, min(t, ln.t1 - 2.0))
+            t = max(t, on_t[c] + (0.6 if c in enters else 0.1), beats[c][0]["t"] + 0.1)
+            if t < min(off_t[c], t_end) - 1.0:
+                name_ev[c] = t
+                self.named.add(c)
+        self.name_ev = name_ev
         # the camera
         shots = self._shots(lines, k, beats, on_t, off_t, items, everyone, t_start, scene_id)
         # write the scene
@@ -1207,6 +1727,8 @@ class Director:
             entry = {"at": round(xs[c] / self.W, 3), "pose": first["pose"]}
             if first["flip"]:
                 entry["mirror"] = True
+            if c in name_ev or (c in self.name_n and self.name_n[c] > group[-1]):
+                entry["tag"] = False         # named on the line that says the name, not before
             if abs(size - 1.0) > 1e-3:
                 entry["size"] = round(size, 3)
             if c in enters:
@@ -1238,7 +1760,7 @@ class Director:
                                       "mirror": cur["flip"], "on": self.anc(w["t"])})
         scene = {"id": scene_id, "start": "1" if k == 0 else str(group[0]), "set": sid, "people": people,
                  "beats": out_beats, "things": items, "shots": shots,
-                 "marks": [{"mark": m["mark"], "of": m["of"], "on": self.anc(m["t"])} for m in marks
+                 "marks": [self._mark(m) for m in marks
                            if m["of"] in beats and on_t[m["of"]] <= m["t"] < off_t[m["of"]] - 0.2]}
         snd, said = [], set()
         for s in sounds:
@@ -1256,28 +1778,29 @@ class Director:
                 if end > ln.t0 + 1.2:
                     row["until"] = self.anc(end)
                 words.append(row)
-        for c in everyone:
-            if c in self.fix["namecard"] and c not in self.carded:
-                # no room for a tag by the head when this person first comes on: the name goes on a card instead
-                self.carded.add(c)
+        for c, t in name_ev.items():
+            who = self.script.cast[c]
+            role = "" if c in self.fix["norole"] else who.role
+            if c in self.fix["namecard"]:
+                # no room for a tag by the head: the name goes on a card, over a close shot of this person alone
                 if c in self.fix["noname"]:
                     continue
-                who = self.script.cast[c]
-                t = max(on_t[c], beats[c][0]["t"]) + 0.1
                 last = S.TAG_MIN_S if c in self.fix["shortname"] else 2.0
-                row = {"text": who.name + (f" · {who.role}" if who.role else ""), "on": self.anc(t),
-                       "until": self.anc(min(t + last, off_t[c] - 0.1, t_end - 0.1))}
-                if any(o != c and on_t[o] <= t < off_t[o] for o in everyone):
-                    # with company a centred card names the wrong person: the narration names this one
-                    self.out.notes.append(f"{who.name} ({c}) has no room for a name tag by the head when they come "
-                                          f"on, so the picture does not name them; a line where {c} is alone or "
-                                          "stands nearer the middle gives the tag room.")
-                    continue
-                words.append(row)
+                words.append({"text": who.name + (f" · {role}" if role else ""), "on": self.anc(t),
+                              "until": self.anc(min(t + last, off_t[c] - 0.1, t_end - 0.1))})
+            else:
+                words.append({"kind": "tag", "of": c, "on": self.anc(t),
+                              "until": self.anc(min(t + 2.2, off_t[c] - 0.1, t_end - 0.1))})
         if words:
             scene["words"] = words
         self._nods(scene, beats, walks, on_t, off_t, t_start, t_end, everyone)
         return scene
+
+    def _mark(self, m: dict) -> dict:
+        """A mark belongs to its line: it is gone when the next line starts."""
+        row = {"mark": m["mark"], "of": m["of"], "on": self.anc(m["t"])}
+        row["until"] = self.anc(max(m["t"] + 0.4, min(m["t"] + 1.6, m["end"] + 0.05)))
+        return row
 
     def _nods(self, scene, beats, walks, on_t, off_t, t_start, t_end, everyone) -> None:
         """Something lands every two seconds: a nod in each longer stretch where nothing else does."""
@@ -1305,21 +1828,14 @@ class Director:
         out = set()
         if not rep.compiled:
             return out
-        seen = set()
-        for sc in rep.compiled["scenes"]:
-            for p in sc["people"]:
-                c = p["cast"]
-                if c in seen or not self.script.cast[c].name or c in self.fix["namecard"]:
-                    continue
-                seen.add(c)
-                name = self.script.cast[c].name
-                first = next(ln.n for ln in self.lines if c in ln.present)
-                # a tag by the person's own head a line late beats a card nobody can tell whose it is
-                if any(w["kind"] == "tag" and str(w.get("of") or "").split("#")[0] == c for w in sc["words"]):
-                    continue
-                if not any(w["kind"] in ("tag", "card") and name in w["text"]
-                           and int(re.match(r"line:(\d+)", w["at"]).group(1)) == first for w in sc["words"]):
-                    out.add(c)
+        words = [w for sc in rep.compiled["scenes"] for w in sc["words"]]
+        for c in self.name_n:
+            if c in self.fix["namecard"]:
+                continue
+            name = self.script.cast[c].name
+            if not any((w["kind"] == "tag" and str(w.get("of") or "").split("#")[0] == c)
+                       or (w["kind"] == "card" and name in (w.get("text") or "")) for w in words):
+                out.add(c)
         return out
 
     def _pose_at(self, bl: list[dict], t: float) -> dict:
@@ -1345,13 +1861,13 @@ class Director:
             near = self.sep(c, o, size) if goal < x_now[o] else self.sep(o, c, size)
             if lo - 1 <= x_now[o] <= hi + 1 or abs(x_now[o] - goal) < near:
                 return None
-        fw = self.ext(c, size)[1]
-        return min(max(goal, fw + 2), self.W - fw - 2)
+        bw = self.core(c, size)
+        return min(max(goal, self.safe_x[0] + bw), self.safe_x[1] - bw)
 
     def _fill(self, beats, state, on_t, off_t, walks, lines, everyone, face, scene_id) -> None:
         """No pose held over the limit and every line with a pose change: whoever holds too long takes another pose."""
-        limit = min(self.hold_max, 3.0) * self.fix["hold"] - 0.45
-        limit = max(1.2, limit)
+        # a new drawn moment every REACT_S: an act, its next drawing, or a reaction
+        limit = max(1.2, min(REACT_S, min(self.hold_max, 3.0) * self.fix["hold"] - 0.45))
         for c in everyone:
             bl = beats[c]
             k = 0
@@ -1364,14 +1880,15 @@ class Director:
                     nxt = bl[k + 1]["pose"] if k + 1 < len(bl) else None
                     cur = (bl[k]["pose"], bl[k]["flip"])
                     opts = bl[k].get("opts") if bl[k]["kind"] in ("act", "feel", "reply", "more") else None
-                    if opts and self._line_of(t0) is self._line_of(t):
-                        # the act goes on: its next drawing, else the same one turned round
-                        # only drawn drawings: an act going on never asks for another drawing
-                        opts = tuple(q for q in opts if self.drawn(c, q)) or (cur[0],)
-                        p, fl = self.pick(c, opts, cur, bl[k]["flip"], avoid=nxt)
+                    # the act goes on in another drawn drawing of it; else the person reacts (never the same
+                    # drawing turned round)
+                    more = tuple(q for q in opts or () if self.drawn(c, q) and q != cur[0])
+                    if more and self._line_of(t0) is self._line_of(t):
+                        p, fl = self.pick(c, more, cur, bl[k]["flip"], avoid=nxt)
                         bl.insert(k + 1, {"t": t, "pose": p, "flip": fl, "kind": "more", "opts": opts})
                     else:
-                        p, fl = self.pick(c, self.fill_options(c), cur, bl[k]["flip"], fill=True, avoid=nxt)
+                        p, fl = self.pick(c, self.fill_options(c, self.ln_at(t), t), cur, bl[k]["flip"], fill=True,
+                                          avoid=nxt)
                         bl.insert(k + 1, {"t": t, "pose": p, "flip": fl, "kind": "fill"})
                 k += 1
         for ln in lines:
@@ -1384,7 +1901,7 @@ class Director:
             t = (ln.t0 + ln.t1) / 2
             cur = self._pose_at(beats[who], t)
             nxt = next((b["pose"] for b in beats[who] if b["t"] > t), None)
-            p, fl = self.pick(who, self.fill_options(who), (cur["pose"], cur["flip"]), cur["flip"], fill=True,
+            p, fl = self.pick(who, self.fill_options(who, ln, t), (cur["pose"], cur["flip"]), cur["flip"], fill=True,
                               avoid=nxt)
             beats[who].append({"t": t, "pose": p, "flip": fl, "kind": "fill"})
             beats[who].sort(key=lambda b: b["t"])
@@ -1392,134 +1909,251 @@ class Director:
     def _line_of(self, t: float):
         return next((v for v in reversed(self.voice) if v.t0 <= t + 1e-6), self.voice[0])
 
-    def _unrepeat(self, beats) -> None:
-        """A beat that shows what the person already shows is no change: another drawing, else turned round."""
+    def _unrepeat(self, beats, hands=()) -> None:
+        """A beat that shows what the person already shows is no change: another drawing, else turned round (a
+        person holding a thing turns round with it)."""
         for c, bl in beats.items():
             for k in range(1, len(bl)):
                 a, b = bl[k - 1], bl[k]
                 if (a["pose"], a["flip"]) != (b["pose"], b["flip"]):
                     continue
+                if self.pose_thing(c, b["pose"]):
+                    b["flip"] = not b["flip"]
+                    continue
                 nxt = bl[k + 1]["pose"] if k + 1 < len(bl) else None
                 self.count[(c, b["pose"], b["flip"])] = max(0, self.count.get((c, b["pose"], b["flip"]), 1) - 1)
-                p, fl = self.pick(c, self.fill_options(c), (a["pose"], a["flip"]), a["flip"], fill=True, avoid=nxt)
+                p, fl = self.pick(c, self.fill_options(c, self.ln_at(b["t"]), b["t"]), (a["pose"], a["flip"]), a["flip"],
+                                  fill=True, avoid=nxt)
                 b.update(pose=p, flip=fl)
 
+    def _one_holder(self, beats, off_t) -> None:
+        """One thing is in one pair of hands at a time: whoever gets it holds it once the other has let go."""
+        def spans(c):
+            bl = beats[c]
+            for k, b in enumerate(bl):
+                tid = self.pose_thing(c, b["pose"]) if b["pose"] else None
+                if tid:
+                    yield tid, b, bl[k + 1]["t"] if k + 1 < len(bl) else off_t[c]
+        for _ in range(3):
+            moved = False
+            rows = [(c, tid, b, end) for c in beats for tid, b, end in spans(c)]
+            for c, tid, b, end in rows:
+                for o, t2, b2, end2 in rows:
+                    if o == c or t2 != tid or not (b2["t"] < b["t"] < end2):
+                        continue
+                    # c takes it while o still shows it: c's drawing waits until o's ends
+                    if end2 + 0.02 < end - 0.2:
+                        b["t"] = end2 + 0.02
+                        moved = True
+            if not moved:
+                break
+        for c in beats:
+            beats[c].sort(key=lambda b: b["t"])
+
     # ---------------------------------------------------------- things
-    def _things(self, lines, beats, walks, on_t, off_t, everyone, xs, size) -> list[dict]:
-        """A thing is in a hand only on the lines that say so: it appears in the hand, follows the hand through pose
-        changes, goes hand to hand on give and take, and goes away after its last line."""
-        out = []
-        span: dict[str, dict] = {}     # thing -> {"holder", "since"}
-        floor_x = self._floor_spots(xs, size)
+    def _holding(self, lines, on_t, off_t) -> list[list]:
+        """[person, thing, from, to, moment]: who has a thing in the hands when. Only on a line whose does uses it or
+        whose "thing" gives it to someone, until that person does something else; a handover moves it at HAND_S after
+        the act; an act in plain words holds it for its own drawing only (moment)."""
+        ivs = []
+        ends: dict[tuple, float] = {}
         for ln in lines:
-            lo, hi = ln.t0 + 0.02, ln.t1 - 0.1
-            want: dict[str, str | None] = dict(ln.hold)
-            hand_events = []
-            for d in ln.does:
-                if not d.what:
+            cur: dict[str, list] = {}
+
+            def close(tid, t):
+                c, t0, moment = cur.pop(tid)
+                if t > t0 + 0.05:
+                    ivs.append([c, tid, t0, t, moment])
+                    ends[(c, tid)] = t
+
+            def since(c, tid, t):
+                # still in the hands from the line before: no putting down in between
+                return ln.t0 if abs(ends.get((c, tid), -9) - ln.t0) < 0.6 else t
+            for tid, w in ln.hold.items():
+                if w and w in on_t:
+                    cur[tid] = [w, ln.t0, False]
+            for d in sorted(ln.does, key=lambda d: d.t):
+                tid, a = d.what, ACTS[d.act]
+                for other in [x for x, v in cur.items() if v[0] == d.who and x != tid and ln.hold.get(x) != d.who]:
+                    close(other, d.t)
+                if not tid:
                     continue
-                a = d.act
-                if a == "give":
-                    want.setdefault(d.what, d.who)
-                    hand_events.append((d.t + 0.05, d.what, d.who, d.to))
-                elif a == "take":
-                    src = d.to if d.kind == "person" else ln.hold.get(d.what)
-                    want.setdefault(d.what, src if src in everyone else None)
-                    hand_events.append((d.t + 0.15, d.what, src, d.who))
+                if d.act in ("give", "take") and d.kind == "person":
+                    src, dst = (d.who, d.to) if d.act == "give" else (d.to, d.who)
+                    start = d.t - (0.45 if d.act == "take" else 0.0)
+                    if tid in cur and cur[tid][0] != src:
+                        close(tid, start)
+                    if tid not in cur:
+                        cur[tid] = [src, since(src, tid, start), False]
+                    cur[tid][2] = "give"
+                    close(tid, d.t + HAND_S)
+                    cur[tid] = [dst, d.t + HAND_S, False]
+                elif a.thing or d.free or (d.act == "grab" and d.kind != "person"):
+                    if tid in cur and cur[tid][0] == d.who and not cur[tid][2]:
+                        continue
+                    if tid in cur:
+                        close(tid, d.t)
+                    # a thing put away is gone after that drawing; one in use stays in the hands to the line's end
+                    moment = bool(d.free and PUT_AWAY.search(d.free)) and ln.hold.get(tid) != d.who
+                    cur[tid] = [d.who, d.t if moment else since(d.who, tid, d.t), moment]
+            for tid in list(cur):
+                close(tid, ln.t1)
+        out: list[list] = []
+        for c, tid, a, b, moment in sorted(ivs, key=lambda r: (r[0], r[1], r[2])):
+            if c not in on_t:
+                continue
+            a, b = max(a, on_t[c]), min(b, off_t[c])
+            if b <= a + 0.05:
+                continue
+            if out and out[-1][:2] == [c, tid] and a - out[-1][3] < 0.5 and moment is not True \
+                    and out[-1][4] is not True:
+                out[-1][3] = max(out[-1][3], b)
+                out[-1][4] = moment or out[-1][4]
+            else:
+                out.append([c, tid, a, b, moment])
+        return out
+
+    @staticmethod
+    def held_at(hands: list[list], c: str, t: float) -> str | None:
+        return next((h[1] for h in hands if h[0] == c and h[2] - 1e-6 <= t < h[3] - 1e-6), None)
+
+    def _hands(self, beats, hands, off_t, everyone) -> None:
+        """Every drawing shows the hands as they are: while a thing is held, the act's own drawing with it or the
+        person holding it, by turns; an empty-handed reaction otherwise; a change where the thing comes and goes."""
+        own: dict[int, str] = {}
+        for k, h in enumerate(hands):
+            c, tid = h[0], h[1]
+            bl = beats.get(c)
+            if not bl:
+                continue
+            # the act's own drawing starts the holding, even when it landed a moment earlier
+            mine = [x for x in bl if x["pose"] and self.pose_thing(c, x["pose"]) == tid
+                    and h[2] - 0.6 <= x["t"] < h[3]]
+            if mine:
+                h[2] = min(h[2], mine[0]["t"])
+                own[k] = mine[0]["pose"]
+            if h[4] == "give":
+                # holding it out until the other hand has it: no other drawing in between
+                out = next((x["t"] for x in bl if x["pose"] and x["pose"].startswith("give_")
+                            and self.pose_thing(c, x["pose"]) == tid and h[2] - 0.1 <= x["t"] < h[3]), None)
+                if out is not None:
+                    bl[:] = [x for x in bl if not (out < x["t"] < h[3] and x["kind"] in ("fill", "more", "feel"))]
+            elif h[4]:
+                # an act in plain words: the thing is in the hands for that one drawing
+                nxt = [x["t"] for x in bl if x["t"] > h[2] + 0.3]
+                h[3] = min(h[3], nxt[0]) if nxt else h[3]
+            a, b = h[2], h[3]
+            if not any(a - 0.05 <= x["t"] <= a + 0.3 for x in bl):
+                bl.append({"t": a, "pose": None, "flip": self._pose_at(bl, a)["flip"], "kind": "hold"})
+            if b < off_t[c] - 0.4 and not any(b - 0.05 <= x["t"] <= b + 0.4 for x in bl):
+                bl.append({"t": b + 0.02, "pose": None, "flip": self._pose_at(bl, b)["flip"], "kind": "fill"})
+            bl.sort(key=lambda x: x["t"])
+        for c in everyone:
+            prev = None
+            last: dict[str, str] = {}
+            for x in beats[c]:
+                k = next((k for k, h in enumerate(hands)
+                          if h[0] == c and h[2] - 1e-6 <= x["t"] + 1e-3 < h[3] - 1e-6), None)
+                h = hands[k][1] if k is not None else None
+                th = self.pose_thing(c, x["pose"]) if x["pose"] else None
+                if h and th == h and x["kind"] in ("act", "reply", "start") and not x["pose"].startswith("hold_"):
+                    last[h] = x["pose"]
+                if h and th != h:
+                    # by turns: the latest act's own drawing and the person holding it
+                    act = last.get(h) or own.get(k)
+                    hold = self.thing_pose(c, "hold", h)
+                    x["pose"] = act if act and prev is not None and prev["pose"] != act else hold
+                    self.used[c].add(x["pose"])
+                elif not h and (th or x["pose"] is None):
+                    cur = (prev["pose"], prev["flip"]) if prev and prev["pose"] else None
+                    x["pose"], x["flip"] = self.pick(c, self.fill_options(c, self.ln_at(x["t"]), x["t"]), cur, x["flip"],
+                                                     fill=True)
+                    x["kind"] = "fill"
+                prev = x
+
+    def ln_at(self, t: float) -> Ln:
+        return self.lines[self._line_of(t).i - 1]
+
+    def _things(self, lines, hands, xs, size) -> list[dict]:
+        """A thing that is not in a hand is a picture of its own: it lies on the floor on the lines that put it there
+        or point at it, and goes when someone picks it up (into a drawing of them holding it) or the line ends."""
+        floor_x = self._floor_spots(xs, size)
+        ivs: dict[str, list[list[float]]] = {}
+        for k, ln in enumerate(lines):
+            lo = ln.t0 + 0.02
+            hi = lines[k + 1].t0 + 0.02 if k + 1 < len(lines) else math.inf
+            picked = {d.what: d.t for d in ln.does if d.what and d.act in ("take", "grab") and d.kind != "person"}
+            lying = {tid for tid, w in ln.hold.items() if w is None}
+            lying |= {d.what for d in ln.does if d.what and d.kind == "thing" and not ACTS[d.act].thing
+                      and not d.free and d.act not in ("take", "grab")}
+            lying |= set(picked)
+            for tid in lying:
+                ivs.setdefault(tid, []).append([lo, picked[tid] + 0.05 if tid in picked else hi])
+        # a thing put down and used again later in the scene lies there in between: things have weight
+        by_thing: dict[str, list] = {}
+        for h in hands:
+            by_thing.setdefault(h[1], []).append(h)
+        for tid, hs in by_thing.items():
+            hs.sort(key=lambda h: h[2])
+            for a, b in zip(hs, hs[1:]):
+                if b[2] - a[3] > 0.3 and a[4] is not True:
+                    ivs.setdefault(tid, []).append([a[3], b[2]])
+        out = []
+        for tid in sorted(ivs):
+            held = sorted((h[2], h[3]) for h in hands if h[1] == tid)
+            spans = []
+            for a, b in sorted(ivs[tid]):
+                # never on the floor while in a hand
+                for ha, hb in held:
+                    if ha < b and hb > a:
+                        if ha > a + 0.3:
+                            spans.append([a, ha])
+                        a = max(a, hb)
+                if b > a + 0.3:
+                    spans.append([a, b])
+            merged: list[list[float]] = []
+            for a, b in sorted(spans):
+                if merged and a <= merged[-1][1] + 0.05:
+                    merged[-1][1] = max(merged[-1][1], b)
                 else:
-                    want.setdefault(d.what, d.who if ACTS[a].thing or a in ("point", "grab") else None)
-                    if ACTS[a].thing:
-                        want[d.what] = d.who
-            for tid in list(span):
-                if tid not in want:
-                    # a thing handed over at the very end of a line stays long enough to be seen in the new hand
-                    late = span[tid].get("handed", -9) + 0.45 + 1.0 - lo
-                    t = min(lo + max(0.0, late), ln.t1 - 0.3)
-                    out.append({"prop": tid, "do": "leave", "on": self.anc(t), "by": "poof"})
-                    del span[tid]
-            for tid, holder in want.items():
-                if holder is not None and not (holder in on_t and on_t[holder] <= lo + 0.6 < off_t[holder]):
-                    holder = None
-                if tid in span and span[tid]["holder"] == holder:
-                    continue
-                if tid in span:
-                    if holder is not None:
-                        out.append({"prop": tid, "do": "hand", "on": self.anc(lo), "to": holder})
-                    else:
-                        out.append({"prop": tid, "do": "leave", "on": self.anc(lo), "by": "poof"})
-                        out.append(self._floor(tid, lo + 0.05, floor_x))
-                    span[tid] = {"holder": holder}
-                    continue
-                t = max(lo, on_t.get(holder, lo) + 0.1) if holder else lo
-                if holder is not None:
-                    first = next((e[0] for e in hand_events if e[1] == tid), None)
-                    act_t = next((d.t for d in ln.does if d.what == tid and d.who == holder), None)
-                    t = min(t, (act_t or t))
-                    if first is not None:
-                        t = min(t, first - 0.3)
-                    t = max(t, on_t[holder] + 0.05, lo)
-                    out.append({"prop": tid, "do": "appear", "on": self.anc(t), "from": holder, "by": "pop"})
-                else:
-                    out.append(self._floor(tid, t, floor_x))
-                span[tid] = {"holder": holder}
-            for t, tid, src, dst in sorted(hand_events):
-                if dst is None or dst not in on_t or not (on_t[dst] <= t + 0.5 < off_t[dst]):
-                    continue
-                if tid not in span:
-                    continue
-                out.append({"prop": tid, "do": "hand", "on": self.anc(t), "to": dst})
-                span[tid]["holder"] = dst
-                span[tid]["handed"] = t
-        # the hand moves with the holder: a held thing follows each new pose and is put away for a walk
-        moves = []
-        held_by: list[tuple[str, str, float, float]] = []      # thing, holder, from, to
-        cur: dict[str, tuple[str | None, float]] = {}
-        for row in sorted(out, key=lambda r: self._t_of(r)):
-            t = self._t_of(row)
-            tid = row["prop"]
-            if tid in cur and cur[tid][0] is not None:
-                held_by.append((tid, cur[tid][0], cur[tid][1], t))
-            if row["do"] == "leave":
-                cur.pop(tid, None)
-            elif row["do"] == "appear":
-                cur[tid] = (row.get("from"), t + 0.01)
-            elif row["do"] == "hand":
-                cur[tid] = (row["to"], t + 0.5)
-        end = max(off_t.values()) if off_t else 0
-        for tid, (h, t) in cur.items():
-            if h is not None:
-                held_by.append((tid, h, t, min(end, off_t.get(h, end))))
-        for tid, h, a, b in held_by:
-            for bt in beats.get(h, []):
-                if a + 0.05 < bt["t"] < b - 0.2:
-                    moves.append({"prop": tid, "do": "hand", "on": self.anc(bt["t"] + 0.02), "to": h})
-            for w in walks:
-                if w["who"] == h and a < w["t"] < b - 0.3:
-                    moves.append({"prop": tid, "do": "leave", "on": self.anc(w["t"]), "by": "cut"})
-                    moves.append({"prop": tid, "do": "appear", "on": self.anc(w["t"] + 1.0), "from": h, "by": "none"})
-            if h in off_t and off_t[h] < b - 0.05:
-                moves.append({"prop": tid, "do": "leave", "on": self.anc(off_t[h] - 0.05), "by": "cut"})
-        rows = sorted(out + moves, key=lambda r: self._t_of(r))
-        return rows
+                    merged.append([a, b])
+            for a, b in merged:
+                out.append(self._floor(tid, a, floor_x))
+                if not math.isinf(b):
+                    picked_up = any(abs(ha - b) < 0.1 for ha, _ in held) or any(
+                        d.what == tid and d.act in ("take", "grab") and abs(d.t + 0.05 - b) < 0.1
+                        for ln in lines for d in ln.does)
+                    out.append({"prop": tid, "do": "leave", "on": self.anc(b), "by": "cut" if picked_up else "poof"})
+        return sorted(out, key=lambda r: self._t_of(r))
 
     def _t_of(self, row: dict) -> float:
         b = self.b
         return b.anchor(row["on"], "word", "director") or 0.0
 
-    def _floor_spots(self, xs: dict, size: float) -> list[float]:
+    def _floor_spots(self, xs: dict, size: float) -> list[tuple[float, float]]:
+        """Places on the floor clear of everyone's feet, best first: (x, room to the nearest feet)."""
         taken = [(x - self.ext(c, size)[1], x + self.ext(c, size)[1]) for c, x in xs.items()]
         spots = []
-        for v in (0.5, 0.15, 0.85, 0.3, 0.7):
-            x = v * self.W
-            if all(not (a - 0.1 * self.W < x < b + 0.1 * self.W) for a, b in taken):
-                spots.append(x)
-        return spots
+        for k in range(41):
+            x = self.safe_x[0] + (self.safe_x[1] - self.safe_x[0]) * k / 40
+            room = min([abs(x - (a + b) / 2) - (b - a) / 2 for a, b in taken] or [self.W])
+            spots.append((x, room))
+        # the middle first when it is free, else the place furthest from the feet
+        return sorted(spots, key=lambda s: (s[1] < 0.1 * self.W, -min(s[1], 0.1 * self.W),
+                                            abs(s[0] - self.W / 2)))
 
-    def _floor(self, tid: str, t: float, spots: list[float]) -> dict:
-        if spots:
-            return {"prop": tid, "do": "appear", "at": round(spots[0] / self.W, 3), "level": "floor",
-                    "on": self.anc(t), "by": "drop"}
-        return {"prop": tid, "do": "appear", "at": "middle", "level": "wall", "on": self.anc(t), "by": "pop"}
+    def _floor(self, tid: str, t: float, spots: list[tuple[float, float]]) -> dict:
+        """A thing on the floor, wholly inside the safe area."""
+        w = (self.script.things[tid].w or 0.16) * self.W
+        lo, hi = self.safe_x[0] + w / 2 + 4, self.safe_x[1] - w / 2 - 4
+        inside = [s for s in spots if lo <= s[0] <= hi]
+        clear = [s for s in inside if s[1] >= w / 2 + 0.02 * self.W]
+        if clear:
+            x = min(clear, key=lambda s: abs(s[0] - self.W / 2))[0]
+        else:
+            x = max(inside, key=lambda s: s[1])[0] if inside else min(max(self.W / 2, lo), hi)
+        return {"prop": tid, "do": "appear", "at": round(x / self.W, 3), "level": "floor", "on": self.anc(t),
+                "by": "drop"}
 
     # ---------------------------------------------------------- the camera
     def _shots(self, lines, k, beats, on_t, off_t, items, everyone, t_start, scene_id) -> list[dict]:
@@ -1529,13 +2163,18 @@ class Director:
         things_on = []
         for row in items:
             if row["do"] == "appear":
-                things_on.append((row["prop"], self._t_of(row)))
+                things_on.append([row["prop"], self._t_of(row), math.inf])
+            elif row["do"] == "leave":
+                for k in things_on:
+                    if k[0] == row["prop"] and k[2] == math.inf:
+                        k[2] = self._t_of(row)
 
         def up(c, t):
             return c in on_t and on_t[c] + 0.05 <= t < off_t[c] - 0.3
 
         def thing_up(tid, t):
-            return any(p == tid and a <= t + 0.5 for p, a in things_on)
+            # on stage from a moment before the shot to after it
+            return any(p == tid and a <= t + 0.1 and b > t + 1.0 for p, a, b in things_on)
 
         for ln in lines:
             want = []
@@ -1551,6 +2190,13 @@ class Director:
                                  "of": ppl[0] if len(ppl) == 1 else ppl, "pri": 8})
                 elif th and thing_up(th[0], ln.t0 + 0.4):
                     want.append({"t": ln.t0 + 0.4, "kind": "close", "of": th[0], "pri": 8})
+                elif th:
+                    who = next((h[0] for h in self.held_lines if h[1] == th[0] and h[2] < ln.t1 and h[3] > ln.t0
+                                and up(h[0], max(ln.t0, h[2]) + 0.1)), None)
+                    if who:
+                        t = max(ln.t0, next(h[2] for h in self.held_lines if h[0] == who and h[1] == th[0]
+                                            and h[2] < ln.t1 and h[3] > ln.t0))
+                        want.append({"t": t + 0.1, "kind": "mid", "of": who, "pri": 8})
             elif ln is not lines[0]:
                 last = cuts[-1]
                 if last["kind"] == "wide" and main:
@@ -1574,8 +2220,16 @@ class Director:
                     want.append({"t": d.t - 0.3, "kind": "mid", "of": [d.who, d.to], "pri": 7})
                 elif a.close == "thing" and d.what and thing_up(d.what, d.t + 0.5):
                     want.append({"t": d.t + 0.6, "kind": "close", "of": d.what, "pri": 5})
+                elif (a.close == "thing" or d.free) and d.what and up(d.who, d.t):
+                    # the thing is in the drawing of the hands: the shot takes in the person down to the hands
+                    want.append({"t": d.t + 0.1, "kind": "mid", "of": d.who, "pri": 5})
                 elif a.close == "actor" and up(d.who, d.t):
                     want.append({"t": d.t, "kind": "close", "of": d.who, "pri": 5})
+            for c, t in self.name_ev.items():
+                if ln.t0 <= t < ln.t1 and up(c, t):
+                    # the one named fills the picture: a card then names nobody else
+                    card = c in self.fix["namecard"]
+                    want.append({"t": t - 0.1, "kind": "close" if card else "mid", "of": c, "pri": 9 if card else 7})
             for c in ln.feel:
                 fb = [b for b in beats.get(c, []) if b["kind"] == "feel" and ln.t0 - 0.2 <= b["t"] < ln.t1]
                 if fb and up(c, fb[0]["t"]):
@@ -1652,6 +2306,23 @@ class Director:
                     over = int(m2.group(3)) - int(m2.group(5))
                     self.fix["spent"][key] = self.fix["spent"].get(key, 0) + max(1, over)
                     changed = True
+            elif "px wide at the smallest size" in e and any(
+                    w.name and w.role and f'"{w.name} · {w.role}"' in e for w in self.script.cast.values()):
+                for c, who in self.script.cast.items():
+                    if who.role and f'"{who.name} · {who.role}"' in e and c not in self.fix["norole"]:
+                        self.fix["norole"].add(c)
+                        changed = True
+            elif re.search(r'the role "[^"]*" is about', e):
+                for c, who in self.script.cast.items():
+                    if who.role and f'the role "{who.role}"' in e and c not in self.fix["norole"]:
+                        self.fix["norole"].add(c)
+                        changed = True
+            elif "has no room over or beside the head" in e:
+                m2 = re.search(r"the tag of (\S+?) has no room", e)
+                c = m2.group(1).split("#")[0] if m2 else None
+                if c in self.script.cast and c not in self.fix["namecard"]:
+                    self.fix["namecard"].add(c)
+                    changed = True
             elif "lies on a face" in e and "card" in e:
                 for ln in self.lines:
                     if ln.say and ln.say in e:
@@ -1670,17 +2341,36 @@ class Director:
         lm = re.search(r"\bline (\d+)", e)
         ln = int(lm.group(1)) if lm else ln
         where = f"line {ln}" if ln else "the film"
-        if "overlap" in e or "edge of the canvas" in e or "do not fit" in e:
+        thing = next((t for t in self.script.things if f"and {t} (" in e or f"{t} reaches" in e), None)
+        if thing and ("overlap" in e or "edge" in e):
+            fix = f"make things.{thing}.w smaller, or put it on a line with fewer people"
+        elif ("overlap" in e or "edge of the canvas" in e or "do not fit" in e) and \
+                any(f"{p} at" in e or f"{p}'s" in e or f" {p} " in e for p in self.script.cast):
             fix = f"put fewer people on screen at once around {where}"
+        elif "edge of the canvas" in e or "overlap" in e:
+            fix = f'take the thing out of {where}\'s "thing" (it lies on the floor), or give the line fewer people'
         elif " holds " in e:
             fix = f"give {where} a second act or a feel on a later word"
         elif "is not on stage" in e:
             fix = f'give {where} a "show" of someone who is there from its start'
         elif "lies on a face" in e:
             fix = f'leave out the "say" card of {where}, or give it a wide "show"'
+        elif "role" in e or "name tag" in e or "tag of" in e:
+            fix = "make cast.<person>.name and cast.<person>.role shorter (a word or two each)"
         else:
             fix = f"change what {where} shows (its does, show or say)"
         return f"{where}: the director could not stage this: {e} The screenplay is fine; to get round it, {fix}."
+
+
+def for_screenplay(text: str) -> str:
+    """A compile warning about a directed film, said as what to change in the screenplay."""
+    m = re.match(r'nothing new lands from (.*?) \(scene \S+\): add a mark, a nod or a word on "(\d+)(?::([^"#]+))?',
+                 text)
+    if m:
+        on = f' with "on": "{m.group(3)}"' if m.group(3) else ""
+        return (f"nothing new lands from {m.group(1)}: give line {m.group(2)} one more act{on} in the screenplay "
+                '"does" (or a "feel").')
+    return text
 
 
 # ------------------------------------------------------------------ the file

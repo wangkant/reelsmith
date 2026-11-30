@@ -488,7 +488,20 @@ export function PopMark({ x, y, at, kind = "!", size = 170, len = 36, r = 10, co
   const k = life(f, at, len);
   if (k < 0) return null;
   const j = f - at, s = size * (1 - Math.exp(-j / 2.5) * Math.cos(j * 0.9)), w = s * 0.14;
-  const body = kind === "!" ? `M0 ${-s * 0.5} L0 ${s * 0.12}` : `M${-s * 0.2} ${-s * 0.3} Q${-s * 0.2} ${-s * 0.55} 0 ${-s * 0.55} Q${s * 0.22} ${-s * 0.55} ${s * 0.22} ${-s * 0.33} Q${s * 0.22} ${-s * 0.15} 0 ${-s * 0.05} L0 ${s * 0.1}`;
+  if (kind === "!") {
+    // a filled wedge over a separate dot: a thick stroke read as a bar floating over the head
+    const wedge = `M${-s * 0.13} ${-s * 0.52} L${s * 0.13} ${-s * 0.52} L${s * 0.035} ${s * 0.14} L${-s * 0.035} ${s * 0.14} Z`;
+    const fillC = color ?? ink.spark;
+    return (
+      <Canvas opacity={k > 0.8 ? (1 - k) / 0.2 : 1}>
+        <g transform={`translate(${x} ${y}) rotate(${r + 6 * Math.exp(-j / 6) * Math.sin(j * 0.7)})`}>
+          <path d={wedge} fill={fillC} stroke={ink.color} strokeWidth={ink.weight * 1.4} strokeLinejoin="round" />
+          <circle cx={0} cy={s * 0.34} r={s * 0.085} fill={fillC} stroke={ink.color} strokeWidth={ink.weight * 1.4} />
+        </g>
+      </Canvas>
+    );
+  }
+  const body = `M${-s * 0.2} ${-s * 0.3} Q${-s * 0.2} ${-s * 0.55} 0 ${-s * 0.55} Q${s * 0.22} ${-s * 0.55} ${s * 0.22} ${-s * 0.33} Q${s * 0.22} ${-s * 0.15} 0 ${-s * 0.05} L0 ${s * 0.1}`;
   const fill = color ?? ink.spark;
   return (
     <Canvas opacity={k > 0.8 ? (1 - k) / 0.2 : 1}>

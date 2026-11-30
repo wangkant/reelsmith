@@ -28,7 +28,7 @@ from .ledger import utc_now
 
 TIMEOUT_S = 6 * 60
 MIN_IMAGE_SIDE = 512
-MAX_PROMPT_CHARS = 2000
+MAX_PROMPT_CHARS = 3200
 BLOCK_S = 10 * 60               # after a logged-out or out-of-quota answer, no tries for a while
 NETWORK_BLOCK_S = 2 * 60        # real drops clear in about two minutes; still down after that, BLOCK_S
 # aspect -> (size asked of image_gen, size delivered)
@@ -83,7 +83,15 @@ CUT_PAD = 0.02                  # trim pad, as a share of the longer side
 FEET_BAND = 0.04                # the bottom share of a figure's height that its feet span
 BATCH_MAX = 8                   # pictures in one draw_many
 BATCH_THREADS = 3               # draws running at once in a draw_many
-BATCH_KEYS = {"id", "prompt", "size", "cutout", "style_ref_asset", "match_asset", "twin_of"}
+BATCH_KEYS = {"id", "prompt", "size", "cutout", "style_ref_asset", "match_asset", "twin_of", "hold_asset"}
+HOLD_NOTE = ("The attached image has two parts. On the left is the character's model sheet: draw that same character "
+             "(face, build, outfit, proportions) in that style; take the pose from the description above. On the "
+             "right is the one thing the character holds: draw exactly that object (its shape, colours and the "
+             "picture or marks on it) in the character's hands, at a size that fits the hands, and nothing else in "
+             "the hands.")
+PAIR_NOTE = ("The attached image has two parts: on the left the first character's model sheet, on the right the "
+             "second character's. Draw both characters together in one picture, each with exactly the face, build, "
+             "outfit and proportions of their own sheet, in that style; take the poses from the description above.")
 SHEET_TILE_W = 360
 SHEET_COLS = 4
 SHEETS_KEPT = 5                 # contact sheets left under build/draws
@@ -459,9 +467,17 @@ def head_of(path: Path) -> tuple[float, float, float, float] | None:
 # tint, the upper half real things, and the paper must still show. Calibrated on an approved film's plates (floor
 # pixels 10+ luminance under the paper: 0.99-1.0, painted share 0.00-0.15), kept stock (1.0, 0.02-0.07), a faint floor
 # (0.08), blank plates (0.03) and over-painted ones (painted 0.63-0.69)
-PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64}
+PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15}
+# middle: drawn share behind the standing bodies; an open steppe 0.12, a skeleton display 0.18, a table 0.32, a bed 0.69
 PLATE_TINT, PLATE_THING = 10, 14     # floor: luminance this far under the paper; things: a channel this far off it
 PLATE_STRONG = 90                    # a pixel is painted when its channels spread this far (a strong colour)
+PLATE_INK = 100                      # a darker pixel is a drawn line
+MIDDLE = (0.3, 0.36, 0.7, 0.52)      # x0, y0, x1, y1 shares: behind the bodies of the people of a scene
+PLATE_CLEAR = ("Keep the middle half of the picture's width clear from the floor up to head height: no furniture, "
+               "table, bed, statue or display stands there and nothing hangs low on the wall behind it; furniture "
+               "and large things stand only near the left and right edges or high on the back wall.")
+PLATE_EMPTY_FLOOR = ("Nothing stands on the floor: every piece of furniture and every object hangs on the wall or is "
+                     "built into it.")
 PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The place fills the upper half with real "
                 "things (walls, furniture, buildings or several landscape features) drawn right to both side edges. "
                 "The floor or ground runs from just below the middle of the picture to the very bottom edge and is "
@@ -519,8 +535,12 @@ def plate_fill(path: Path, floor_from: float = PLATE_RULE["from"]) -> dict | Non
         if sum(1 for c in px[y * W:(y + 1) * W] if sum(c) < 330) > 0.55 * W:
             horizon = round(y / H, 3)
             break
+    # where people stand: the middle of the width, from head height to the feet
+    mid = [c for y in range(int(MIDDLE[1] * H), int(MIDDLE[3] * H))
+           for c in px[y * W + int(MIDDLE[0] * W):y * W + int(MIDDLE[2] * W)]]
+    middle = sum(1 for c in mid if lum(c) < PLATE_INK or (max(c) - min(c) > 70 and lum(c) < 200)) / max(1, len(mid))
     out = {"floor": round(seen, 3), "back": round(share(0.03, 0.45, PLATE_THING), 3), "paint": round(paint, 3),
-           "horizon": horizon, "paper": "#%02x%02x%02x" % paper}
+           "horizon": horizon, "paper": "#%02x%02x%02x" % paper, "middle": round(middle, 3)}
     _PLATES[key] = out
     return out
 
@@ -561,12 +581,17 @@ def plate_problem(fill: dict | None, rule: dict) -> str:
     if fill.get("paint", 0) > rule.get("paint", 1):
         bad.append(f"it is painted over ({fill['paint']:.0%} strong or off-palette colour, at most {rule['paint']:.0%}: "
                    "the paper must show and only small things take the accent colours)")
+    if fill.get("middle", 0) > rule.get("middle", 1):
+        bad.append(f"things stand in the middle where people stand ({fill['middle']:.0%} drawn there, at most "
+                   f"{rule['middle']:.0%}: people would look as if they stood on or held them)")
     return " and ".join(bad)
 
 
 def plate_fix(problem: str) -> str:
     """The instruction a redraw adds for a plate's problem."""
-    return PLATE_CALM if "painted over" in problem else PLATE_REDRAW
+    if "painted over" in problem:
+        return PLATE_CALM
+    return PLATE_CLEAR if "middle" in problem and "blank" not in problem and "empty" not in problem else PLATE_REDRAW
 
 
 def _flat_ref(ref: Path, workdir: Path) -> Path:
@@ -596,6 +621,43 @@ def _ref_jpeg(ref: Path, workdir: Path) -> Path:
     except ProviderError:
         return ref
     return jpg if rc == 0 and jpg.is_file() else ref
+
+
+def _beside(left: Path, right: Path, workdir: Path) -> Path:
+    """One reference picture: the model sheet on the left, the held thing on the right, both on a light ground."""
+    from PIL import Image
+    workdir.mkdir(parents=True, exist_ok=True)
+    tiles = []
+    for p in (left, right):
+        with Image.open(p) as im:
+            img = im.convert("RGBA")
+        flat = Image.new("RGBA", img.size, (238, 238, 238, 255))
+        flat.alpha_composite(img)
+        tiles.append(flat.convert("RGB"))
+    h = 768
+    tiles = [t.resize((max(1, round(t.width * h / t.height)), h)) for t in tiles]
+    # the thing is shown smaller than the sheet so it does not read as a second character
+    thing = tiles[1]
+    thing.thumbnail((h // 2, h // 2))
+    gap = 48
+    out = Image.new("RGB", (tiles[0].width + gap + thing.width + gap, h), (238, 238, 238))
+    out.paste(tiles[0], (0, 0))
+    out.paste(thing, (tiles[0].width + gap, (h - thing.height) // 2))
+    path = workdir / "ref-hold.png"
+    out.save(path, "PNG")
+    return path
+
+
+def tries_left(project) -> tuple[int, int] | None:
+    """(drawing tries used, the project's max_draws), or None outside a readable project."""
+    try:
+        ctx = context(project)
+        cap = int(ctx.providers["image"].get("max_draws") or 30)
+        used = sum(1 for rows in ctx.ledger().calls(ctx.project_key, "draw").values()
+                   if rows[-1].get("status") != "refused")
+    except Exception:  # noqa: BLE001 - only a count for a message
+        return None
+    return used, cap
 
 
 def _style_ref(ctx: Context, ref_id, what: str = "style_ref_asset",
@@ -667,23 +729,29 @@ def _blocked(name: str) -> str:
 
 
 @safe_tool
-def draw(project, id, prompt, style_ref_asset=None, size=None, cutout=False, match_asset=None, twin_of=None, *,
-         provider: ImageProvider | None = None, fit=fit_image, measure=image_size, cut=cut_out):
+def draw(project, id, prompt, style_ref_asset=None, size=None, cutout=False, match_asset=None, twin_of=None,
+         hold_asset=None, *, provider: ImageProvider | None = None, fit=fit_image, measure=image_size, cut=cut_out):
     """(text, is_error): an original picture into assets/<id>.png, registered as an image asset; with cutout, an
     isolated subject with a real alpha channel, trimmed to itself; with match_asset, made to sit in that plate; with
-    twin_of, the same cut-out drawing with one change, registered onto that asset's canvas."""
+    twin_of, the same cut-out drawing with one change, registered onto that asset's canvas; with hold_asset (and a
+    model sheet as style_ref_asset), a person drawn holding exactly that thing."""
     ctx = context(project)
     text, is_error, _ = _draw(ctx, provider or make_provider(ctx), id, prompt, style_ref_asset, size, cutout,
-                              match_asset, fit, measure, cut, twin_of)
+                              match_asset, fit, measure, cut, twin_of, hold_asset)
     return text, is_error
 
 
-def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset, fit, measure, cut, twin_of=None):
+def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset, fit, measure, cut, twin_of=None,
+          hold_asset=None):
     """(text, is_error, made): made is {path, width, height, cut, seconds, edges, reg} for a picture that landed."""
     asset_id = check_id(id)
     prompt = str(prompt or "").strip()
     if not prompt or len(prompt) > MAX_PROMPT_CHARS:
         return f"prompt must describe the picture in 1-{MAX_PROMPT_CHARS} characters", True, None
+    if hold_asset not in (None, "") and (style_ref_asset in (None, "") or twin_of not in (None, "")
+                                         or match_asset not in (None, "")):
+        return ("hold_asset goes with style_ref_asset (the person's model sheet) alone: the thing is shown beside "
+                "the sheet"), True, None
     twin_base = None
     if twin_of not in (None, ""):
         if style_ref_asset not in (None, "") or match_asset not in (None, ""):
@@ -709,6 +777,11 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
     gen, out_size = parse_size(size, nearest_aspect(profile.width, profile.height))
     ref = _style_ref(ctx, style_ref_asset)
     note = STYLE_REF_NOTE
+    if hold_asset not in (None, ""):
+        held = _style_ref(ctx, hold_asset, "hold_asset", ("image",))
+        ref = _beside(ref, held, ctx.cache_dir / "hold" / asset_id)
+        # a second model sheet: one drawing of two people
+        note = PAIR_NOTE if str(hold_asset).endswith("_sheet") else HOLD_NOTE
     if match_asset not in (None, ""):
         # a web capture has no camera or light to match
         ref = _style_ref(ctx, match_asset, "match_asset", ("image",))
@@ -721,7 +794,7 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
     # a set plate (<set>_plate) that comes back blank is drawn once more with a stronger instruction
     rule = plate_rule(ctx.project) if asset_id.lower().endswith("_plate") and not cutout and twin_base is None \
         else None
-    last, blank, tries = None, "", 0
+    last, blank, tries, redrawn = None, "", 0, False
     while tries < 2:                      # one retry for a try that drew nothing or no real alpha
         tries += 1
         blocked = _blocked(provider.name)
@@ -738,8 +811,8 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
             _reachable(provider.name)
             if rule is not None:
                 blank = plate_problem(plate_fill(ctx.assets_dir / f"{asset_id}.png", rule["from"]), rule)
-                if blank and PLATE_REDRAW not in asked and PLATE_CALM not in asked:
-                    asked, tries = f"{asked}\n\n{plate_fix(blank)}", tries - 1
+                if blank and not redrawn:
+                    asked, tries, redrawn = f"{asked}\n\n{plate_fix(blank)}", tries - 1, True
                     continue
             twin_line, not_twin = "", None
             if twin_base is not None and last.cut:
@@ -772,6 +845,8 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
             if blank:
                 fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
                        if plate_fix(blank) == PLATE_CALM else
+                       "keeps the middle of the floor and the wall behind it clear, furniture only at the sides"
+                       if plate_fix(blank) == PLATE_CLEAR else
                        "names more things in the place and a tinted, textured floor down to the bottom edge")
                 return (f"Drew {asset_id!r}: assets/{asset_id}.png, {w}x{h}, but even drawn twice {blank}. Redraw it "
                         f"with a prompt that {fix}.{reg}"), False, made
@@ -820,7 +895,7 @@ def draw_many(project, pictures, *, provider: ImageProvider | None = None, fit=f
         try:
             text, err, made = _draw(ctx, provider, item.get("id"), item.get("prompt"), item.get("style_ref_asset"),
                                     item.get("size"), bool(item.get("cutout", False)), item.get("match_asset"),
-                                    fit, measure, cut, item.get("twin_of"))
+                                    fit, measure, cut, item.get("twin_of"), item.get("hold_asset"))
         except ProviderError as exc:
             text, err, made = str(exc), True, None
         except Exception as exc:  # noqa: BLE001 - one picture's failure must not lose the others
@@ -867,7 +942,8 @@ def _in_waves(pictures: list[dict], seen: dict[str, int], one) -> list:
     it, and is not tried when that one failed."""
     deps = []
     for i, item in enumerate(pictures):
-        refs = {seen[r.lower()] - 1 for r in (item.get("match_asset"), item.get("style_ref_asset"), item.get("twin_of"))
+        refs = {seen[r.lower()] - 1 for r in (item.get("match_asset"), item.get("style_ref_asset"), item.get("twin_of"),
+                                              item.get("hold_asset"))
                 if isinstance(r, str) and r.lower() in seen}
         deps.append(refs - {i})
     results: list = [None] * len(pictures)

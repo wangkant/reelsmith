@@ -1,0 +1,1507 @@
+"""The picture plan: per narration line, what the viewer sees every 1.5-2 s (who, doing exactly what, holding what,
+where). The director refuses a plan that is generic, thin or stuck in one place, then stages it picture by picture:
+only the people a picture names, big, two of them facing each other, one drawing per moment with the thing drawn in
+the hands. Drawing goes in two steps (places, sheets and three key moments first, looked at before the rest), and a
+render is followed by one sentence per review sheet before the next render."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import document as D
+from . import story as S
+from .stock import ARMS_UP
+from .timeexpr import TAIL_S
+
+DOES_MAX = 140                  # characters of what a person does in one picture
+STRETCH_MAX = 3.0               # a picture held longer than this needs the next one
+PIC_MIN = S.SCENE_MIN_S         # a picture shorter than this cannot be seen
+GENERIC_SHARE = 0.1             # pictures that say nothing visible a film may have
+PLACE_SHARE = 0.4               # of the film's time, one place at most
+CARD_MAX_HAN, CARD_MAX_WORDS = 6, 3
+KEY_MOMENTS = 3                 # moments drawn with the places and sheets, before the rest
+SIZE_ONE, SIZE_TWO, SIZE_ASIDE = 1.0, 0.9, 1.15
+DRAW_STATE = Path("build") / "drawing.json"
+LOOK_STATE = Path("build") / "looks.json"
+OK_WORDS = {"ok", "okay", "good", "fine", "nothing", "none", "no problem", "好", "没问题", "可以"}
+# words that show nothing on their own: a picture made only of them is a person standing there
+GENERIC = {
+    "stand", "stands", "standing", "talk", "talks", "talking", "look", "looks", "looking", "neutral", "idle", "wait",
+    "waits", "waiting", "say", "says", "saying", "speak", "speaks", "speaking", "explain", "explains", "explaining",
+    "smile", "smiles", "smiling", "nod", "nods", "nodding", "think", "thinks", "thinking", "happy", "sad", "angry",
+    "proud", "proudly", "worried", "shocked", "surprised", "scared", "is", "are", "there", "ease", "still", "calm",
+    "calmly", "listen", "listens", "listening", "feel", "feels", "react", "reacts", "watch", "watches", "pose",
+    "poses", "normal", "be", "being", "seems", "appears", "here", "front", "camera", "viewer", "us", "straight",
+    "ahead", "quietly", "silently", "just", "only", "happily", "sadly", "angrily", "something", "someone", "things",
+    "very", "while", "tells", "story", "about", "present", "presents", "shown", "seen", "himself", "herself",
+}
+STOP = {"the", "a", "an", "his", "her", "their", "its", "of", "to", "in", "on", "at", "into", "with", "and", "him",
+        "them", "it", "up", "from", "for", "by", "as", "he", "she", "they", "who", "that", "this", "out", "one"}
+TOUCH_WORDS = re.compile(r"\b(?:hand(?:s|ing)? (?:over|it|the)|gives?|takes?|reach(?:es|ing)?|offers?|grabs?|"
+                         r"seizes?|shakes? hands|hugs?|handcuffs?|cuffs?|pulls?|pushes?|receives?|"
+                         r"holds? (?:\w+ ){0,3}out)\b", re.I)
+TOWARD = re.compile(r"\b(?:toward|towards|to the right|to the left|walks?|runs?|tiptoes?|strides?|steps?|"
+                    r"leans?|bends?|reach(?:es)?|points?|sits?|writes?|kneels?)\b", re.I)
+# a hold on another person: two people in one drawing ("touch": true)
+GRAB = re.compile(r"\b(?:grab(?:s|bing)?|grip(?:s|ping)?|seiz(?:es|ing|e)|hug(?:s|ging)?|embrac(?:es|ing|e)|"
+                  r"shak(?:es|ing) hands|drag(?:s|ging)?|arrest(?:s|ing)?|collar(?:s|ing))\b", re.I)
+GRAB_PART = re.compile(r"(?:\bby the|'s) (?:arm|collar|hand|wrist|shoulder|ear|sleeve|neck)\b", re.I)
+WALK_IN = re.compile(r"\b(?:walks?|strides?|bursts?|runs?|hurries|hurry|marches|march|storms?|rushes|rush|comes?|"
+                     r"steps?|tiptoes?) (?:in|into|up)\b", re.I)
+WALK_OFF = re.compile(r"\b(?:walks?|strides?|runs?|hurries|marches|storms?|rushes|steps?) (?:off|out|away)\b", re.I)
+# words that move nothing on their own: a picture of only these is a stock gesture, not a moment
+GESTURE = {
+    "raise", "raises", "raising", "raised", "hand", "hands", "arm", "arms", "finger", "fingers", "point", "points",
+    "pointing", "hold", "holds", "holding", "wave", "waves", "waving", "both", "down", "high", "lift", "lifts",
+    "lifting", "move", "moves", "moving", "gesture", "gestures", "gesturing", "forward", "back", "away", "over",
+    "left", "right", "side", "other", "open", "air", "front", "jump", "jumps", "jumping", "walk", "walks", "walking",
+    "run", "runs", "running", "turn", "turns", "turning", "show", "shows", "showing",
+}
+# what an article may name besides a thing of things: the body, the face, clothes, the room itself
+NOT_THINGS = set("""
+hand hands arm arms finger fingers thumb thumbs fist fists palm palms wrist wrists elbow elbows shoulder shoulders head
+face forehead ear ears eye eyes eyebrow eyebrows brow brows nose mouth lips lip teeth tongue chin cheek cheeks neck
+chest back belly stomach waist hip hips leg legs knee knees foot feet toe toes heel heels hair beard moustache
+mustache body side breath grin smile frown scowl look glance expression gaze sigh laugh tear tears sweat step steps
+stride pose way moment time while bit little lot hat cap jacket coat cape sleeve sleeves collar pocket pockets apron
+robe shirt dress waistcoat boots shoes belt trousers glasses spectacles gloves scarf kepi bowler towel floor ground
+wall walls room door doorway window corner sky distance edge middle viewer camera other others one someone everyone
+crowd fear joy shock relief surprise outrage pride anger disgust horror rage delight panic triumph cry shout yell
+whistle wink nod shrug bow salute victory sign thumbs-up dance hop skip kick tiptoe lap tiptoes heart mind idea
+air dark light rain sun wind cold heat smell noise sound news word words name thought dream
+""".split())
+_PHRASE_STOP = {"in", "on", "at", "to", "into", "with", "and", "or", "under", "over", "behind", "beside", "from", "by",
+                "for", "while", "as", "through", "toward", "towards", "across", "near", "against", "up", "down", "off",
+                "out", "but", "then", "like", "until", "onto", "inside", "around", "between", "above", "below"}
+COLOURS = ("red", "orange", "yellow", "green", "blue", "purple", "violet", "pink", "teal", "cyan", "turquoise",
+           "magenta", "lilac", "lavender", "indigo", "navy", "gold", "golden", "silver", "brown", "grey", "gray",
+           "black", "white", "cream", "ochre", "crimson", "scarlet", "maroon", "beige")
+PLACE_PARTS = 4                 # things a place's "what" names, so its plate is drawn full
+SET_ALIKE = 0.45                # two places sharing this much of their words are one place twice
+SFX = {"card": "sfx_ding", "thing": "sfx_pop", "shock": "sfx_thump", "exclaim": "sfx_thump", "anger": "sfx_thump",
+       "question": "sfx_pop", "idea": "sfx_ding", "sparkles": "sfx_ding", "tears": "sfx_tick", "sweat": "sfx_tick"}
+# the benchmark's plan, shortened to the fields a picture has: how specific a row must be
+EXAMPLE = [
+    {"n": 1, "pictures": [
+        {"where": "louvre", "who": "perugia", "does": "tiptoes in on bent legs, the painting tucked under one arm, "
+                                                      "looking back over his shoulder", "holds": "painting"},
+        {"on": "不是神偷", "who": "perugia", "does": "faces us hugging the painting to his chest, a guilty grin",
+         "holds": "painting", "mark": "sweat"}]},
+    {"n": 2, "pictures": [
+        {"who": "perugia", "does": "holds a big pane of glass upright in both hands, a proud workman's smile",
+         "holds": "glass"},
+        {"on": "把画", "where": "attic", "who": "perugia",
+         "does": "bends over and lowers the painting into the open trunk with both hands", "holds": "painting",
+         "by": "trunk"},
+        {"on": "两年多", "who": "perugia", "does": "sits on the shut trunk, legs crossed, whistling innocently",
+         "by": "trunk", "card": "两年多"}]},
+    {"n": 6, "pictures": [
+        {"who": "perugia", "does": "cups one hand behind his ear, leaning in to listen"},
+        {"on": "拿破仑", "who": "perugia", "does": "points up in outrage, the other fist clenched",
+         "bubble": "Napoleon in a bicorne hat running off with a small framed portrait"}]},
+    {"n": 10, "pictures": [
+        {"who": "perugia", "does": "holds the painting out at arm's length, a trusting smile", "holds": "painting",
+         "with": {"who": "poggi", "does": "reaches out with both open hands to take it"}},
+        {"on": "就把画", "who": "poggi", "does": "walks off with the painting tucked under his arm",
+         "holds": "painting"}]},
+    {"n": 11, "pictures": [
+        {"where": "hotel", "who": "perugia", "does": "rubs his hands together, grinning greedily"},
+        {"on": "警察", "who": "cop", "does": "strides in holding up a pair of handcuffs", "mark": "exclaim",
+         "with": {"who": "perugia", "does": "throws both hands up, knees knocking"}}]},
+]
+
+
+# ------------------------------------------------------------------ the screenplay's pictures
+class _M(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+
+class WithIn(_M):
+    who: str = Field(description="the second person in the picture, facing the first")
+    does: str = Field(min_length=2, max_length=DOES_MAX, description="what they visibly do, body and hands")
+    holds: Optional[str] = Field(None, description="the thing of things in their hands; leave out for empty hands")
+    wears: Optional[str] = Field(None, max_length=80, description="clothes other than their model sheet's, for "
+                                                                  'this picture only: "wrapped in a white towel"')
+
+
+class PicIn(_M):
+    on: Optional[str] = Field(None, description="the word of the line it starts on; the first picture of a line "
+                                                 "starts with the line")
+    who: str = Field(description="the one person seen (a second goes in with)")
+    does: str = Field(min_length=2, max_length=DOES_MAX,
+                      description='exactly what the body and hands do, in plain words: "rubs his hands together, '
+                                  'grinning", never "stands" or "talks"')
+    holds: Optional[str] = Field(None, description="the thing of things in the hands; leave out for empty hands")
+    with_: Optional[WithIn] = Field(None, alias="with", description="a second person, facing the first")
+    touch: bool = Field(False, description="the two touch (handcuffs, a hug, a handshake): one drawing of both")
+    where: Optional[str] = Field(None, description="the place (a set); later pictures keep it")
+    mark: Optional[str] = Field(None, description="a drawn mark by the head: " + ", ".join(S.MARKS))
+    card: Optional[str] = Field(None, max_length=80, description="one key word or number on a card, never the "
+                                                                  "narration's own words")
+    bubble: Optional[str] = Field(None, max_length=160, description="a thought bubble beside the person: what it shows")
+    stamp: Optional[str] = Field(None, max_length=12, description='a red stamp across the bubble or the thing: "假", '
+                                                                   '"FAKE"')
+    thing: Optional[str] = Field(None, description="a thing of things seen in the place, not in a hand")
+    by: Optional[str] = Field(None, description="a thing of things drawn with the person, not held: what they sit "
+                                                 "on, write on, stand in (a trunk, a bathtub, a desk)")
+    wears: Optional[str] = Field(None, max_length=80, description="clothes other than the model sheet's, for this "
+                                                                  'picture only: "wrapped in a white towel"')
+
+
+@dataclass(eq=False)
+class Pic:
+    n: int                      # its line
+    k: int                      # 1-based within the line
+    on: str | None
+    t0: float
+    who: str
+    does: str
+    holds: str | None
+    other: str | None
+    odoes: str | None
+    oholds: str | None
+    touch: bool
+    where: str
+    mark: str | None
+    card: str | None
+    bubble: str | None
+    thing: str | None
+    by: str | None = None       # a thing drawn with the person, not held
+    wears: str | None = None
+    owears: str | None = None
+    stamp: str | None = None
+    said_where: bool = False    # the screenplay names its place (else it keeps the one before)
+    t1: float = 0.0
+    last: bool = False          # the last picture of its line
+    anchor: str = ""
+    pose: str = ""
+    opose: str = ""
+    figure: str = ""            # the cast id on stage for one drawing of both
+
+    @property
+    def place(self) -> str:
+        return f"line {self.n} picture {self.k}"
+
+    @property
+    def people(self) -> tuple[str, ...]:
+        return (self.who, self.other) if self.other else (self.who,)
+
+
+def required(director) -> bool:
+    """Whether the screenplay must carry pictures: always, unless the workspace's rules say "pictures": false."""
+    return director.limits.get("pictures", True) is not False
+
+
+def _words_of(text: str, names: set[str]) -> list[str]:
+    words = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in STOP and w not in names]
+    han = re.findall(r"[㐀-鿿]", text)
+    return words + ["".join(han[i:i + 2]) for i in range(0, len(han), 2)]
+
+
+def generic(text: str, names: set[str]) -> bool:
+    """A picture whose words name nothing the viewer can see: fewer than two words beyond standing, talking,
+    looking, bare feelings and stock gestures (raising a hand, pointing, holding the thing)."""
+    return len([w for w in _words_of(text, names) if w not in GENERIC and w not in GESTURE and w != "s"]) < 2
+
+
+def _bare(w: str) -> str:
+    w = w.split("'")[0]
+    return w[:-2] if w.endswith("es") and w[:-2] in NOT_THINGS else w[:-1] if w.endswith("s") else w
+
+
+def objects(text: str, allowed: set[str], ids: frozenset[str] = frozenset()) -> list[str]:
+    """Things an article names in `text` that are none of `allowed` (things, clothes, the place; `ids` the things'
+    own names) nor the body, the face or a feeling: drawn from words alone, they differ in every drawing."""
+    toks = re.findall(r"[a-z][a-z'-]*|[,.;:]", text.lower())
+    out = []
+    for i, t in enumerate(toks):
+        if t not in ("a", "an", "the") or (i and toks[i - 1] in ("like", "if", "as")):
+            continue
+        phrase = []
+        for w in toks[i + 1:i + 5]:
+            # the noun phrase ends at a preposition, a pronoun or a verb form after its first word
+            if not w[0].isalpha() or (phrase and (w in _PHRASE_STOP or w in STOP - {"of"}
+                                                  or re.search(r"(?:ing|ed)$", w))):
+                break
+            phrase.append(w)
+            if len(phrase) == 3 and w != "of":
+                break
+        words = [w for w in phrase if w != "of"]
+        # its last word names it: "a wooden bathtub" is a bathtub, whatever else is wooden
+        if words and not (words[-1] in allowed or _bare(words[-1]) in allowed or any(
+                w in NOT_THINGS or _bare(w) in NOT_THINGS or w in ids or _bare(w) in ids for w in words)):
+            out.append(" ".join(phrase))
+    return out
+
+
+def _content(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in STOP}
+
+
+def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
+    """The pictures of one line, checked against the cast, things and sets; errors go to the director."""
+    sc, out, place_now = d.script, [], where
+    for k, p in enumerate(src.pictures, 1):
+        at = f"line {v.i} picture {k}"
+        bad = False
+        if p.where is not None:
+            if p.where not in sc.sets:
+                d.err(f'{at} "where": "{p.where}" is not in sets ({", ".join(sc.sets)}).')
+                bad = True
+            else:
+                place_now = p.where
+        if place_now is None:
+            d.err(f'{at} needs "where": the place it happens (one of {", ".join(sc.sets)}); later pictures keep it.')
+            place_now = next(iter(sc.sets))
+        for who in [p.who] + ([p.with_.who] if p.with_ else []):
+            if who not in sc.cast:
+                d.err(f'{at} "who": "{who}" is not in cast ({", ".join(sc.cast)}).')
+                bad = True
+        if p.with_ and p.with_.who == p.who:
+            d.err(f'{at} "with" names {p.who} again: "with" is the second person in the picture.')
+            bad = True
+        for tid in (p.holds, p.with_.holds if p.with_ else None, p.thing, p.by):
+            if tid is not None and tid not in sc.things:
+                d.err(f'{at}: "{tid}" is not in things ({", ".join(sc.things) or "none yet"}): add it to things with '
+                      '"what", one sentence of how it looks.')
+                bad = True
+        if p.holds and p.with_ and p.with_.holds == p.holds:
+            d.err(f'{at}: the {p.holds} is in both people\'s hands; one holds it, the other reaches for it (leave the '
+                  'other "holds" out).')
+            bad = True
+        if p.mark is not None and p.mark not in S.MARKS:
+            d.err(f'{at} "mark": "{p.mark}" is not a mark; marks: {", ".join(S.MARKS)}.')
+            bad = True
+        if p.touch and not p.with_:
+            d.err(f'{at} "touch" goes with "with": the two people who touch.')
+            bad = True
+        if p.bubble and p.with_:
+            d.err(f'{at}: a thought bubble needs room beside one person; leave "with" out of this picture.')
+            bad = True
+        if p.stamp and not (p.bubble or p.thing):
+            d.err(f'{at} "stamp" goes across a "bubble" or a "thing" of the same picture; add one or leave it out.')
+            bad = True
+        if p.by and (p.with_ and not p.touch):
+            d.err(f'{at} "by" draws a thing with one person; leave "with" out of this picture or the "by" out.')
+            bad = True
+        _what_is_drawn(d, at, p, place_now)
+        t0, on = v.t0, None
+        if k > 1 and not p.on:
+            d.err(f'{at} needs "on": the word of line {v.i} it starts on ("{v.text}").')
+            bad = True
+        elif p.on:
+            word, _, nth = p.on.partition("#")
+            hits = S.occurrences(v.text, word)
+            n = int(nth) if nth.isdigit() else 1
+            if len(hits) < n:
+                d.err(f'{at} "on": "{p.on}" is not in line {v.i}: "{v.text}". Copy a word of the line exactly.')
+                bad = True
+            elif k > 1:
+                on, t0 = p.on, v.at_char(hits[n - 1])
+        if bad:
+            continue
+        pic = Pic(v.i, k, on, t0, p.who, " ".join(p.does.split()), p.holds,
+                  p.with_.who if p.with_ else None, " ".join(p.with_.does.split()) if p.with_ else None,
+                  p.with_.holds if p.with_ else None, p.touch, place_now, p.mark, p.card, p.bubble, p.thing,
+                  by=p.by, wears=_clean(p.wears), owears=_clean(p.with_.wears) if p.with_ else None, stamp=p.stamp,
+                  said_where=p.where is not None)
+        if out and pic.t0 <= out[-1].t0:
+            d.err(f'{at} "on": "{p.on}" comes before or with picture {k - 1}\'s word; pictures go in the order the '
+                  "line says them.")
+            continue
+        out.append(pic)
+    if out:
+        out[-1].last = True
+    return out, place_now
+
+
+def _clean(text: str | None) -> str | None:
+    return " ".join(text.split()).rstrip(".") if text and text.strip() else None
+
+
+def _who_names(d) -> dict[str, list[str]]:
+    """Each person's id and the names the screenplay gives them."""
+    return {cid: [cid, *(w for w in [c.name, *c.aka] if w)] for cid, c in d.script.cast.items()}
+
+
+def _what_is_drawn(d, at: str, p, place: str | None) -> None:
+    """A picture's words draw only the person, the things of things it names and the place: an object named only in
+    words, a thing of things not given in "holds" or "by", or a hold on someone drawn alone is refused with the fix."""
+    sc = d.script
+    allowed = set(sc.things)
+    for tid, t in sc.things.items():
+        allowed |= set(re.findall(r"[a-z]+", tid)) | _content(t.what)
+    for c in sc.cast.values():
+        allowed |= _content(c.who)
+    if place in sc.sets:
+        allowed |= _content(sc.sets[place].what)
+    names = _who_names(d)
+    for cid, ns in names.items():
+        allowed |= {n.lower() for n in ns}
+    rows = [(p.who, p.does, p.holds)] + ([(p.with_.who, p.with_.does, p.with_.holds)] if p.with_ else [])
+    used = {p.holds, p.by, p.thing, p.with_.holds if p.with_ else None} - {None}
+    used_what = " ".join((sc.things[t].what or "") for t in used if t in sc.things).lower()
+    for who, text, _ in rows:
+        for obj in objects(text, allowed, frozenset(w for t in sc.things for w in t.split("_"))):
+            tid = re.sub(r"[^a-z0-9]+", "_", obj.split()[-1])[:20].strip("_") or "thing"
+            d.err(f'{at} "does" names "{obj}", which is not in things: everything drawn besides the people is a '
+                  f'thing of things, so it looks the same in every drawing. Add "{tid}": {{"what": "<how it looks, one '
+                  f'sentence>"}} to things and write "{tid}" in "holds" (in the hands) or "by" (drawn with the '
+                  'person: sits on it, writes on it, stands in it).')
+        for tid in sc.things:
+            if tid in used or tid in used_what:
+                continue
+            if re.search(rf"\b{re.escape(tid.replace('_', ' '))}s?\b", text, re.I):
+                d.err(f'{at} "does" names the {tid} but the picture does not draw it: write "holds": "{tid}" (in the '
+                      f'hands) or "by": "{tid}" (drawn with the person, not held).')
+        other = [cid for cid, ns in names.items() if cid != who and any(
+            S.occurrences(text, n) for n in ns if n)]
+        if GRAB.search(text) and (other or GRAB_PART.search(text)) or (GRAB_PART.search(text) and other):
+            if not p.with_:
+                o = other[0] if other else "<the other person>"
+                d.err(f'{at} "does" ("{text[:50]}") holds on to another person: draw both in one picture: '
+                      f'"with": {{"who": "{o}", "does": "<what they do>"}}, "touch": true.')
+            elif not p.touch:
+                d.err(f'{at}: {who} holds on to {p.with_.who if who == p.who else p.who}: write "touch": true, so the two '
+                      "are one drawing whose hands really meet.")
+
+
+def does_of(d, pics: list[Pic]) -> list:
+    """The acts the plot checks read, one per person per picture."""
+    from .direct import Do
+    out = []
+    for p in pics:
+        for who, text, held, to in ((p.who, p.does, p.holds, p.other), (p.other, p.odoes, p.oholds, p.who)):
+            if who is None:
+                continue
+            kind = "person" if to else None
+            act = d.like_of(text, kind, held)
+            out.append(Do(who, act, to, kind, held, p.on, k=p.k, free=text[:80]))
+    return out
+
+
+# ------------------------------------------------------------------ what the plan must hold
+def _shown(held: float) -> str:
+    """Seconds as the message shows them: rounded up, so a refused 3.04 s never reads as the allowed 3.0 s."""
+    return f"{math.ceil(held * 10 - 1e-6) / 10:.1f}"
+
+
+def check(d) -> None:
+    """The plan covers every line, says what is seen, moves between places and keeps the narration off cards."""
+    pics: list[Pic] = d.pics
+    if not pics:
+        return
+    lines = {ln.n: ln for ln in d.lines}
+    for ln in d.lines:
+        if not any(p.n == ln.n for p in pics):
+            d.err(f'line {ln.n} has no pictures: write "pictures" for it, one every 1.5-2 s ("{ln.text}").')
+    _places(d)
+    ends = []
+    for i, p in enumerate(pics):
+        nxt = pics[i + 1] if i + 1 < len(pics) else None
+        ends.append(nxt.t0 if nxt is not None and nxt.n == p.n else lines[p.n].t1 if p.n in lines else p.t0)
+        p.t1 = nxt.t0 if nxt is not None else lines[p.n].t1 + TAIL_S     # the last one holds to the film's end
+    # places change with the story
+    film = d.lines[-1].t1
+    share: dict[str, float] = {}
+    for p, end in zip(pics, ends):
+        share[p.where] = share.get(p.where, 0.0) + (end - p.t0)
+    top = max(share, key=share.get)
+    if film >= 15 and share[top] > PLACE_SHARE * film + 1e-6:
+        d.err(_split(d, top, share[top], film, ends))
+    # cards are key words, not the narration again
+    names = _who_names(d)
+    for p in pics:
+        if not p.card:
+            continue
+        text = S.plain(p.card)
+        han = len(re.findall(r"[㐀-鿿]", text))
+        words = len(re.findall(r"[A-Za-z0-9]+", text))
+        said = lines[p.n].text if p.n in lines else ""
+        number = re.search(r"[0-9零一二两三四五六七八九十百千万亿年岁%]", text)
+        name = any(text.strip() == n for ns in names.values() for n in ns)
+        if han > CARD_MAX_HAN or words > CARD_MAX_WORDS or (S.occurrences(said, text) and not number and not name):
+            d.err(f'{p.place} "card": "{p.card}" repeats the narration, which the captions already show: a card is a '
+                  f"number, a date or a sum (at most {CARD_MAX_HAN} characters or {CARD_MAX_WORDS} words) the line "
+                  "says; show anything else in the picture: a mark, a stamp on a bubble, what the hands do. Or leave "
+                  "it out.")
+    # a person the line names is seen in it
+    for ln in d.lines:
+        mine = [p for p in pics if p.n == ln.n]
+        for cid, c in d.script.cast.items():
+            if c.name and S.occurrences(ln.text, c.name) and mine and not any(cid in p.people for p in mine) \
+                    and cid not in ln.elsewhere:
+                w = c.name
+                d.err(f'line {ln.n} says {w} ({cid}) but no picture of it shows {cid}: add a picture with "on": '
+                      f'"{w}" where {cid} is seen doing what the line says, or put {cid} in a picture as "with".')
+    # coverage: a new picture every 1.5-2 s, and a new picture is a new drawing
+    # a drawing lands a little before its word, so it is held that much longer than its picture
+    most = min(STRETCH_MAX, float(d.limits.get("hold_max_s") or STRETCH_MAX) - 0.15)
+    for i, (p, end) in enumerate(zip(pics, ends)):
+        held = p.t1 - p.t0          # on screen until the next picture, the pause after its line too
+        prev = pics[i - 1] if i else None
+        if prev is not None and (prev.who, prev.does, prev.other, prev.odoes, prev.where) == \
+                (p.who, p.does, p.other, p.odoes, p.where):
+            d.err(f'{p.place} is the same as the picture before it ("{p.does[:50]}"): the viewer sees one drawing '
+                  f"for {_shown(prev.t1 - prev.t0 + held)} s. Say what changes (another action, another person, a "
+                  "close look at the thing), or leave this picture out.")
+            continue
+        if held > most + 1e-6:
+            need = max(1, math.ceil(held / 2.0) - 1)
+            words = []
+            for j in range(1, need + 1):
+                at = p.t0 + held * j / (need + 1)
+                w = _word_near(d, p.n, at, at - 0.6, min(at + 0.6, end - 0.6), words)
+                if w:
+                    words.append(w)
+            on = " and ".join(f'"on": "{w}"' for w in words)
+            many = "a picture" if need == 1 else f"{need} pictures"
+            d.err(f'{p.place} ("{p.does[:50]}") is on screen {_shown(held)} s ({p.t0:.1f}-{p.t1:.1f} s): a picture '
+                  f"lasts 1.5-2 s; add {many}" + (f" ({on})" if on else "") + " saying what the viewer sees next "
+                  "(who, doing exactly what, holding what).")
+        elif p.k > 1 and held < PIC_MIN:
+            d.err(f'{p.place} ("{p.does[:50]}") is on screen {held:.1f} s, too short to see: start it on an earlier '
+                  "word or leave it out.")
+    # say what is seen
+    flat = set()
+    for cid, ns in names.items():
+        flat |= {n.lower() for n in ns} | set(d.script.things)
+    vague = [(p, text) for p in pics for text in (p.does, p.odoes) if text and generic(text, flat)]
+    allow = max(1, int(GENERIC_SHARE * len(pics)))
+    if len(vague) > allow:
+        for p, text in vague:
+            d.err(f'{p.place} "does": "{text}" shows nothing the viewer can see: say what the hands and body do to '
+                  'something, and why, like "rubs his hands together, grinning greedily" or "holds the letter up to '
+                  'the lamp, squinting"; a raised hand, a pointing finger or holding the thing is not a moment.')
+    _looks(d)
+
+
+def _places(d) -> None:
+    """Every place is described well enough to draw, and two places look different."""
+    sc, used = d.script, {p.where for p in d.pics}
+    from .story import _catalogue
+    known = _catalogue()["set"]
+    for sid in [s for s in sc.sets if s in used]:
+        what = sc.sets[sid].what
+        parts = [x for x in re.split(r"[,;:]|\band\b|\bwith\b", what or "") if x.strip()]
+        if what is None and sid in known:
+            continue
+        if len(parts) < PLACE_PARTS:
+            d.err(f'sets.{sid} "what" ("{what or ""}") is too thin to draw: name the place and {PLACE_PARTS} or more '
+                  'things in it, by the walls, never on the floor where people stand, e.g. "a Paris attic room: a '
+                  'sloping roof beam, a small window with a red curtain, a wall shelf with books, a plank floor".')
+    ids = [s for s in sc.sets if s in used]
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            wa, wb = _content(sc.sets[a].what), _content(sc.sets[b].what)
+            if wa and wb and len(wa & wb) / len(wa | wb) >= SET_ALIKE:
+                d.err(f'sets.{a} and sets.{b} describe the same place (the same things in their "what"): a second '
+                      "place must look different (other walls, other things, another room or the street outside), "
+                      f"or use {a} for both.")
+
+
+def _split(d, top: str, held: float, film: float, ends: list[float]) -> str:
+    """The exact fix for one place holding too much of the film: the fewest lines, from the end of its stay, that
+    another place takes."""
+    pics = d.pics
+    per: dict[int, float] = {}
+    for p, end in zip(pics, ends):
+        if p.where == top:
+            per[p.n] = per.get(p.n, 0.0) + (end - p.t0)
+    ns = sorted(per)
+    cap = PLACE_SHARE * film
+    # from the end of its stay, a block of lines per new place, each block itself under the cap
+    blocks, cur, cur_t, moved = [], [], 0.0, 0.0
+    for n in reversed(ns):
+        if held - moved <= cap + 1e-6:
+            break
+        if cur and cur_t + per[n] > cap:
+            blocks.append(cur)
+            cur, cur_t = [], 0.0
+        cur.insert(0, n)
+        cur_t += per[n]
+        moved += per[n]
+    if cur:
+        blocks.append(cur)
+    left = (held - moved) / film
+    names = [f"{top}{k}" for k in range(2, 12) if f"{top}{k}" not in d.script.sets]
+    rows = []
+    for take, new in zip(reversed(blocks), names):
+        first = next(p for p in pics if p.n == take[0] and p.where == top)
+        marks = [first] + [p for p in pics if p.n in take and p.where == top and p.said_where and p is not first]
+        rows.append(f'lines {_runs(take)} in another place ("{new}": {{"what": "<another room, the street outside, a '
+                    f'shop: {PLACE_PARTS} or more things in it, unlike {top}>"}} in sets; write "where": "{new}" on '
+                    + ", ".join(p.place for p in marks) + ")")
+    return (f'"{top}" is the place of {held / film:.0%} of the film ({held:.0f} s, lines {_runs(ns)}); one place holds '
+            f"at most {PLACE_SHARE:.0%}. Show " + "; and ".join(rows) + f". That leaves {top} at {left:.0%}.")
+
+
+def _looks(d) -> None:
+    """A thing held is not also worn, and people keep to the look's colours."""
+    sc = d.script
+    held: dict[str, set[str]] = {}
+    for p in d.pics:
+        for who, tid in ((p.who, p.holds), (p.other, p.oholds)):
+            if who and tid:
+                held.setdefault(who, set()).add(tid)
+    for cid, tids in held.items():
+        who = sc.cast[cid].who.lower()
+        for tid in sorted(tids):
+            word = tid.replace("_", " ")
+            if re.search(rf"\b{re.escape(word)}s?\b", who):
+                d.err(f'cast.{cid} "who" has a {word} and things.{tid} is in their hands: every drawing would show '
+                      f'two. Take the {word} out of "who" (it is the thing they hold), or hold another thing.')
+    try:
+        look = S._look_of(d.root)[0] or {}
+    except Exception:  # noqa: BLE001 - no look, no colours to keep to
+        look = {}
+    style = str(look.get("character") or "").lower()
+    named = {c for c in COLOURS if re.search(rf"\b{c}\b", style)} - {"black", "white"}
+    if not named:
+        return                  # a look that names no colours keeps to none
+    allowed = named | {"black", "white", "grey", "gray"}
+    for cid, c in sc.cast.items():
+        bad = [x for x in COLOURS if x not in allowed and re.search(rf"\b{x}\b", c.who.lower())]
+        if bad:
+            d.err(f'cast.{cid} "who" says {", ".join(bad)}, but the look draws only in '
+                  f'{", ".join(sorted(allowed - {"gray"}))}: name their clothes in those colours ("a dull red robe").')
+
+
+KINDS = (    # (kind, words that mark it): the plan's shape first, then pictures, then details
+    ("place", ("is the place of", "describe the same place", "too thin to draw", "has no pictures")),
+    ("story", ("but no picture of it shows", "repeats the narration", '"who" has a', '"who" says')),
+    ("drawn", ("which is not in things", "does not draw it", "holds on to")),
+    ("vague", ("shows nothing the viewer can see",)),
+    ("hold", ("is on screen", "same as the picture before")),
+)
+EACH = 6                        # problems of one kind shown before the rest are counted
+
+
+def order(errors: list[str], cap: int) -> list[str]:
+    """The errors to show: every kind at least once, the film's shape before its details, at most `cap` rows."""
+    def kind(e: str) -> int:
+        return next((i for i, (_, words) in enumerate(KINDS) if any(w in e for w in words)), 1.5)
+    groups: dict[int, list[str]] = {}
+    for e in errors:
+        groups.setdefault(kind(e), []).append(e)
+    out = []
+    for k in sorted(groups):
+        rows = groups[k]
+        keep = rows if k < 2 else rows[:EACH]
+        out += keep
+        if len(rows) > len(keep):
+            out.append(f"(and {len(rows) - len(keep)} more like the one above: fix them the same way)")
+    if len(out) > cap:
+        out = out[:cap] + [f"(and {len(out) - cap} more)"]
+    return out
+
+
+def _runs(ns: list[int]) -> str:
+    out, start = [], None
+    for i, n in enumerate(ns):
+        start = n if start is None else start
+        if i + 1 == len(ns) or ns[i + 1] != n + 1:
+            out.append(f"{start}" if start == n else f"{start}-{n}")
+            start = None
+    return ", ".join(out)
+
+
+FUNCTION_HAN = set("的了在是把给和说就也又都还而被从向对跟与这那个着过得地很才再却便即并")
+
+
+def _word_near(d, n: int, t: float, lo: float, hi: float, taken: list[str] | None = None) -> str | None:
+    """A word of line n said near second t (between lo and hi), unique in the line: in Chinese a name the cast
+    gives, or two characters that start after punctuation or a small word, never inside a name."""
+    v = d.voice[n - 1]
+    text = v.text
+    best = None
+    names = [w for ns in _who_names(d).values() for w in ns if re.search(r"[㐀-鿿]", w)] \
+        if getattr(d, "script", None) else []
+    inside = set()
+    for w in names:
+        for k in S.occurrences(text, w):
+            inside |= set(range(k + 1, k + len(w)))
+    for j in range(len(text)):
+        tj = v.at_char(j)
+        if not lo <= tj <= hi or j in inside:
+            continue
+        if re.match(r"[㐀-鿿]", text[j]):
+            word = next((w for w in names if text.startswith(w, j)), None)
+            if word is None:
+                if text[j] in FUNCTION_HAN or (j and re.match(r"[㐀-鿿]", text[j - 1])
+                                               and text[j - 1] not in FUNCTION_HAN):
+                    continue
+                word = text[j:j + 2]
+                if not re.fullmatch(r"[㐀-鿿]{2}", word) or j + 1 in inside:
+                    continue
+        else:
+            m = re.match(r"[A-Za-z']{3,}", text[j:])
+            if not m or (j > 0 and text[j - 1].isalpha()):
+                continue
+            word = m.group(0)
+        if len(S.occurrences(text, word)) != 1 or (taken and word in taken):
+            continue
+        if best is None or abs(tj - t) < abs(best[0] - t):
+            best = (tj, word)
+    return best[1] if best else None
+
+
+# ------------------------------------------------------------------ staging
+def _slug(text: str, used: set[str]) -> str:
+    words = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in STOP]
+    slug = ""
+    for w in words[:4]:
+        if len(slug) + len(w) + 1 > 22:
+            break
+        slug = f"{slug}_{w}" if slug else w
+    slug = slug or "act_" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:6]
+    base, k = slug, 2
+    while slug in used:
+        slug, k = f"{base}_{k}", k + 1
+    return slug
+
+
+def _anchor(p: Pic, by: float = 0.0) -> str:
+    """An anchor `by` seconds into picture p."""
+    base = str(p.n) if p.k == 1 else f"{p.n}:{p.on}"
+    by = max(0.0, min(by, S.MAX_OFFSET_S))
+    return base if by <= 0 else f"{base}+{by:.2f}"
+
+
+def _end(p: Pic) -> str:
+    """An anchor at the end of picture p."""
+    return f"{p.n}.end" if p.last else _anchor(p, p.t1 - p.t0 - 0.05)
+
+
+class Stager:
+    """story.json from the pictures: a scene per run of pictures in one place with the same people."""
+
+    def __init__(self, d):
+        self.d = d
+        self.sc = d.script
+        self.poses: dict[str, dict[tuple, str]] = {}
+        self.drawn: dict[str, dict[str, str]] = {}
+        self.held: dict[str, dict[str, str]] = {}
+        self.views: dict[str, dict[str, str]] = {}
+        self.pairs: dict[tuple, str] = {}
+        self.shrink: dict[str, float] = {}
+        self.wider: dict[str, float] = {}
+        self.inks: dict = {}
+        self.broad: set[str] = set()
+        self.grow: dict[str, float] = {}            # scenes of one wide drawing, framed a little wider
+        self.untagged: set[str] = set()
+        self.roomy: set[str] = set()            # scenes whose one person stands aside to make room for a tag
+        self.beside: dict[str, dict[str, str]] = {}
+        self.wears: dict[str, dict[str, str]] = {}
+        self.sides: dict[frozenset, str] = {}   # two people seen together keep their sides: who stood left
+
+    # ---------------------------------------------------------- drawings
+    def artist(self, text: str, who: str) -> str:
+        """The words the drawing model gets: another person of the cast is named by what they are, not by an id."""
+        for cid, ns in _who_names(self.d).items():
+            if cid == who:
+                continue
+            what = self.sc.cast[cid].who.split(",")[0].strip().rstrip(".")
+            for n in sorted(ns, key=len, reverse=True):
+                if re.fullmatch(r"[A-Za-z][\w-]*", n):
+                    text = re.sub(rf"\b{re.escape(n)}(?:'s)?\b", lambda m: f"the {_noun(what)}'s"
+                                  if m.group(0).endswith("'s") else f"the {_noun(what)}", text, flags=re.I)
+        return text
+
+    def pose(self, cid: str, text: str, holds: str | None, facing: bool, by: str | None = None,
+             wears: str | None = None) -> str:
+        key = (text, holds, facing, by, wears)
+        mine = self.poses.setdefault(cid, {})
+        if key not in mine:
+            pid = _slug(text, set(mine.values()) | set(self.d.catalogue))
+            if holds and holds not in pid:
+                pid = f"{pid}_{holds}"[:32]
+            mine[key] = pid
+            view = "three-quarter" if facing or by or TOWARD.search(text) else "front"
+            draw = self.artist(text, cid) + (", turned toward the right, facing someone there" if facing else "")
+            self.drawn.setdefault(cid, {})[pid] = draw
+            self.views.setdefault(cid, {})[pid] = view
+            if holds:
+                self.held.setdefault(cid, {})[pid] = holds
+            if by:
+                self.beside.setdefault(cid, {})[pid] = by
+            if wears:
+                self.wears.setdefault(cid, {})[pid] = wears
+        return mine[key]
+
+    def pair(self, a: str, b: str) -> str:
+        if (a, b) not in self.pairs:
+            self.pairs[(a, b)] = f"pair{len(self.pairs) + 1}"
+        return self.pairs[(a, b)]
+
+    def pair_pose(self, fid: str, p: Pic) -> str:
+        key = (f"{p.does}; {p.odoes}", p.holds or p.oholds, False)
+        mine = self.poses.setdefault(fid, {})
+        if key not in mine:
+            pid = _slug(p.does, set(mine.values()) | set(self.d.catalogue))
+            mine[key] = pid
+            self.drawn.setdefault(fid, {})[pid] = (f"on the left, the first character {self.artist(p.does, p.who)}; "
+                                                   "on the right, facing them, the second character "
+                                                   f"{self.artist(p.odoes, p.other)}")
+            self.views.setdefault(fid, {})[pid] = "three-quarter"
+            tid = p.holds or p.oholds
+            if tid:
+                self.held.setdefault(fid, {})[pid] = tid
+        return mine[key]
+
+    def assign(self) -> None:
+        """Each picture's drawings: one per person, or one of both when they touch."""
+        for p in self.d.pics:
+            p.anchor = _anchor(p)
+            if p.other and p.touch:
+                p.figure = self.pair(p.who, p.other)
+                p.pose = self.pair_pose(p.figure, p)
+            elif p.other:
+                p.pose = self.pose(p.who, p.does, p.holds, True, wears=p.wears)
+                p.opose = self.pose(p.other, p.odoes, p.oholds, True, wears=p.owears)
+            else:
+                p.pose = self.pose(p.who, p.does, p.holds, False, p.by, p.wears)
+
+    # ---------------------------------------------------------- the story
+    def run(self) -> dict:
+        d, pics = self.d, self.d.pics
+        self.sides = {}
+        self.assign()
+        runs: list[list[Pic]] = []
+        for p in pics:
+            # a picture with a bubble or a thing beside the person stands them aside: a scene of its own
+            if runs and runs[-1][-1].where == p.where and self._cast(runs[-1][-1]) == self._cast(p) \
+                    and self._aside(runs[-1][-1]) == self._aside(p):
+                runs[-1].append(p)
+            else:
+                runs.append([p])
+        tags = self._tags()
+        scenes, prev_where = [], None
+        for run in runs:
+            scenes.append(self._scene(run, prev_where, tags))
+            prev_where = run[0].where
+        last = pics[-1]
+        if not last.figure and not last.other and len(scenes[-1]["shots"]) and last.t1 - last.t0 > 1.6:
+            scenes[-1]["shots"].append({"shot": "close", "of": last.who, "on": _anchor(last, 0.8)})
+        cast = {}
+        for cid, c in self.sc.cast.items():
+            mine = sorted(set(self.poses.get(cid, {}).values()))
+            if not mine:
+                continue
+            entry = {"name": c.name, "role": c.role, "who": c.who, "poses": mine,
+                     "draw": dict(sorted(self.drawn[cid].items())), "views": dict(sorted(self.views[cid].items()))}
+            if self.held.get(cid):
+                entry["holds"] = dict(sorted(self.held[cid].items()))
+            if self.beside.get(cid):
+                entry["beside"] = dict(sorted(self.beside[cid].items()))
+            if self.wears.get(cid):
+                entry["wears"] = dict(sorted(self.wears[cid].items()))
+            cast[cid] = entry
+        for (a, b), fid in self.pairs.items():
+            ca, cb = self.sc.cast[a], self.sc.cast[b]
+            entry = {"name": "", "who": f"{ca.who.rstrip('.')}; and {cb.who.rstrip('.')}",
+                     "poses": sorted(set(self.poses[fid].values())), "draw": dict(sorted(self.drawn[fid].items())),
+                     "views": dict(sorted(self.views[fid].items())), "pair": [a, b]}
+            if a in cast:
+                entry["scale_as"] = a
+            if self.held.get(fid):
+                entry["holds"] = dict(sorted(self.held[fid].items()))
+            cast[fid] = entry
+        sets = {sid: ({"what": s.what} if s.what else {}) for sid, s in self.sc.sets.items()
+                if any(p.where == sid for p in pics)}
+        props = {}
+        for tid, t in self.sc.things.items():
+            if any(tid in (p.holds, p.oholds, p.thing, p.by) for p in pics):
+                asset = tid if d.b.has(tid) else f"prop_{tid}" if d.b.has(f"prop_{tid}") else tid
+                props[tid] = {"w": t.w or 0.16, **({"asset": asset} if asset != tid else {}),
+                              **({"what": t.what} if t.what else {})}
+        for p in pics:
+            if p.bubble:
+                props[self._bubble(p)] = {"w": 0.44, "what": p.bubble, "bubble": True}
+        d.drawn_for = self.drawn
+        return {"story": 1, "music": {"sound": "bed_room", "volume": 0.16}, "cast": cast, "sets": sets,
+                "props": props, "scenes": scenes}
+
+    @staticmethod
+    def _bubble(p: Pic) -> str:
+        return "bubble_" + _slug(p.bubble or "", set())[:20].rstrip("_")
+
+    @staticmethod
+    def _aside(p: Pic) -> bool:
+        return bool(p.bubble or p.thing) and not p.other
+
+    @staticmethod
+    def _cast(p: Pic) -> tuple:
+        return (p.figure,) if p.figure else tuple(p.people)
+
+    def _tags(self) -> dict[str, tuple[Pic, str]]:
+        """Where each named person's tag goes: the first picture of them in or after the line that says their name
+        (else a word for them), on that word when the picture holds it."""
+        d, out = self.d, {}
+        for cid, c in self.sc.cast.items():
+            mine = [p for p in d.pics if cid in p.people and not p.figure]
+            if not c.name or not mine:
+                continue
+            said = None
+            for words in ([c.name], c.aka):
+                for ln in d.lines:
+                    w = next((w for w in words if w and S.occurrences(ln.text, w)), None)
+                    if w:
+                        said = (ln.n, w)
+                        break
+                if said:
+                    break
+            if said is None:
+                out[cid] = (mine[0], "")
+                continue
+            n, w = said
+            v = d.voice[n - 1]
+            tw = v.at_char(S.occurrences(v.text, w)[0])
+            # alone in the picture the name is said in (else the next one), with time left to read it
+            pic = next((p for p in mine if p.n == n and p.t0 <= tw < p.t1 and not p.other), None)
+            if pic is not None:
+                out[cid] = (pic, f"{n}:{w}" if tw < pic.t1 - S.TAG_MIN_S else "")
+                continue
+            pic = next((p for p in mine if p.t0 >= tw - 1e-6 and not p.other), None) or \
+                next((p for p in mine if p.t1 > tw), None) or mine[-1]
+            out[cid] = (pic, "")
+        return out
+
+    def _level(self, tid: str) -> str:
+        t = self.sc.things.get(tid)
+        return t.at if t is not None and t.at else "floor"
+
+    def _xs(self, run: list[Pic], size: float, sid: str = "") -> dict[str, float]:
+        p = run[0]
+        if p.figure or not p.other:
+            side = any(q.bubble or q.thing for q in run)
+            cid = self._cast(p)[0]
+            if side:
+                return {cid: 0.3}
+            if sid in self.roomy:
+                return {cid: 0.4}
+            fig = _figure(self.d.b, cid, p.pose, False, size)
+            if p.figure or fig.get("w", 0) > 0.7 * fig.get("h", 1):
+                # a wide drawing (two people, a crowd) stands with its middle in the middle, not its feet, and as big
+                # as the frame's width allows, since it is seen wide
+                self.broad.add(sid)
+                k = self.grow.setdefault(sid, max(1.0, min(1.35, 0.8 * self.d.W / max(1.0, fig["w"]))))
+                fig = _figure(self.d.b, cid, p.pose, False, size * k)
+                return {cid: round(0.5 - (fig["left"] + fig["right"]) / 2 / self.d.W, 3)}
+            return {cid: self._quiet_x(p.where, cid, p.pose, size)}
+        left, right = self._order(p)
+        poses = {p.who: [q.pose for q in run], p.other: [q.opose for q in run]}
+        need = self._need(left, poses[left], right, poses[right], size)
+        if any(TOUCH_WORDS.search(f"{q.does} {q.odoes}") for q in run):
+            need *= 0.75                    # hands meet over a thing handed over
+        need *= self.wider.get(sid, 1.0)
+        half = min(0.34, need / self.d.W / 2)
+        self.sides[frozenset((left, right))] = left
+        return {left: 0.5 - half, right: 0.5 + half}
+
+    def _quiet_x(self, where: str, cid: str, pose: str, size: float) -> float:
+        """Where one person stands: the middle, or a little aside when the place's wall is busy behind the middle
+        (hooks, a framed picture) and quiet there, so the head never merges with what hangs behind it."""
+        bld = self.d.b
+        ink = self._ink(where)
+        if ink is None:
+            return 0.5
+        fig = _figure(bld, cid, pose, False, size)
+        hb = fig.get("headbox") or (-0.1 * bld.fig_h, bld.floor - bld.fig_h, 0.1 * bld.fig_h, bld.floor)
+        w, h = ink.size
+        best = None
+        for x in (0.5, 0.42, 0.58, 0.36, 0.64):
+            px = x * self.d.W
+            box = (int((px + hb[0] - 0.06 * bld.fig_h) / self.d.W * w), int((hb[1] - 0.08 * bld.fig_h) / self.d.H * h),
+                   int((px + hb[2] + 0.06 * bld.fig_h) / self.d.W * w), int(hb[3] / self.d.H * h))
+            part = ink.crop(box)
+            dark = sum(part.histogram()[:110]) / max(1, part.width * part.height)
+            score = dark + 0.02 * abs(x - 0.5) / 0.14        # the middle wins a near tie
+            if best is None or score < best[0]:
+                best = (score, x)
+        return best[1]
+
+    def _ink(self, where: str):
+        """The place's plate in grey, canvas-shaped, or None when it is not drawn yet."""
+        if where in self.inks:
+            return self.inks[where]
+        out = None
+        entry = (self.d.b.assets or {}).get(f"{where}_plate")
+        if isinstance(entry, dict):
+            try:
+                from PIL import Image
+                with Image.open(Path(self.d.root) / str(entry.get("path") or "")) as im:
+                    out = im.convert("L").resize((self.d.W // 4, self.d.H // 4))
+            except OSError:
+                out = None
+        self.inks[where] = out
+        return out
+
+    def _order(self, p: Pic) -> tuple[str, str]:
+        """Left and right of two people: the sides they had when last seen together, so a cut never swaps them."""
+        was = self.sides.get(frozenset((p.who, p.other)))
+        return (p.other, p.who) if was == p.other else (p.who, p.other)
+
+    def _need(self, a: str, la: list[str], b: str, rb: list[str], size: float) -> float:
+        """How far right of a's feet b's feet stand so no height has the two bodies meet."""
+        bld = self.d.b
+        left, right = {}, {}
+        for cid, poses, flip, store, pick in ((a, la, False, right, max), (b, rb, True, left, min)):
+            for pose in poses:
+                for r0, r1, x0, x1 in _figure(bld, cid, pose, flip, size)["rows"]:
+                    for k in range(int(r0 // 16), int(r1 // 16) + 1):
+                        v = x1 if pick is max else x0
+                        store[k] = pick(store.get(k, v), v)
+        gaps = [right[k] - left[k] for k in right if k in left]
+        return max([0.2 * bld.fig_h, *gaps]) + 0.03 * self.d.W
+
+    def _scene(self, run: list[Pic], prev_where: str | None, tags: dict) -> dict:
+        first = run[0]
+        sid = f"l{first.n}" + ("" if first.k == 1 else "abcdefghij"[min(first.k - 2, 9)])
+        two = bool(first.other) and not first.figure
+        aside = not two and any(q.bubble or q.thing for q in run)
+        # one person beside a thought or a thing is seen wide, so stands bigger
+        size = (SIZE_TWO if two else SIZE_ASIDE if aside else SIZE_ONE) * self.shrink.get(sid, 1.0)
+        xs = self._xs(run, size, sid)
+        people = {}
+        for key, x in xs.items():
+            pose = first.opose if two and key == first.other else first.pose
+            people[key] = {"at": round(x, 3), "pose": pose, "size": round(size * self.grow.get(sid, 1.0), 3),
+                           "tag": False,
+                           **({"mirror": True} if two and x > 0.5 else {})}
+        scene = {"id": sid, "start": first.anchor, "set": first.where, "people": people, "beats": [],
+                 "shots": [], "words": [], "marks": [], "things": [], "sounds": []}
+        if two:
+            scene["touch"] = [[first.who, first.other]]
+        # someone who walks in comes from the near side; someone who walks off leaves by it
+        for key, text in ((first.who, first.does), (first.other, first.odoes)):
+            if key in people and text and WALK_IN.search(text) and not first.figure and (first.n, first.k) != (1, 1):
+                side = "off_left" if people[key]["at"] <= 0.5 else "off_right"
+                people[key]["enter"] = {"by": "walk", "from": side}
+        for p in run:
+            for key, text in ((p.who, p.does), (p.other, p.odoes)):
+                if key in people and text and WALK_OFF.search(text) and not p.figure and p is run[-1]:
+                    side = "off_right" if people[key]["at"] >= 0.5 else "off_left"
+                    people[key]["exit"] = {"by": "walk", "on": _anchor(p, min(0.5, (p.t1 - p.t0) / 3)), "to": side}
+        heads = list(xs)
+        shown: set[str] = set()
+        for i, p in enumerate(run):
+            if i:
+                before = self._poses_of(run[i - 1])
+                for key, pose in self._poses_of(p).items():
+                    if pose != before[key]:
+                        scene["beats"].append({"who": key, "pose": pose, "on": p.anchor})
+            if p.t1 - p.t0 > 2.0 and not any(k in people and "exit" in people[k] for k in p.people):
+                # a longer picture gets a nod halfway, so something lands every two seconds
+                scene["beats"].append({"who": p.figure or p.who, "nod": _anchor(p, (p.t1 - p.t0) / 2)})
+            if p.bubble or p.thing or sid in self.broad:
+                # the person and what is beside them, or one wide drawing of several people, whole in the frame
+                scene["shots"].append({"shot": "wide", "on": p.anchor})
+            else:
+                scene["shots"].append({"shot": "mid", "of": heads if len(heads) > 1 else heads[0], "on": p.anchor})
+            snd: list[dict] = []
+            if p.mark:
+                of = p.figure or (p.other if p.other and p.mark in ("shock", "exclaim", "sweat") else p.who)
+                # someone walking in gets their mark once they are there
+                late = 0.7 if of in people and "enter" in people[of] and p is first else 0.0
+                scene["marks"].append({"mark": p.mark, "of": of, "on": _anchor(p, late), "until": _end(p)})
+                if p.mark in SFX:
+                    snd.append({"sound": SFX[p.mark], "on": p.anchor})
+            if p.card:
+                scene["words"].append({"kind": "card", "text": p.card, "on": p.anchor, "until": _end(p)})
+                snd.append({"sound": SFX["card"], "on": p.anchor})
+            things = [t for t in (p.thing, self._bubble(p) if p.bubble else None) if t]
+            for tid in [t for t in shown if t not in things]:
+                scene["things"].append({"prop": tid, "do": "leave", "on": p.anchor, "by": "shrink"})
+                shown.discard(tid)
+            for tid in things:
+                if tid in shown:
+                    continue
+                shown.add(tid)
+                bubble = tid.startswith("bubble_")
+                lvl = "waist" if bubble else self._level(tid)
+                scene["things"].append({"prop": tid, "do": "appear" if bubble or lvl == "wall" else "drop",
+                                        "at": 0.62 if lvl == "floor" else 0.66, "level": lvl,
+                                        "on": p.anchor, **({"by": "pop"} if bubble else {})})
+                snd.append({"sound": SFX["thing"], "on": p.anchor})
+            if p.stamp and things:
+                scene["words"].append({"kind": "stamp", "text": p.stamp, "of": things[-1],
+                                       "on": _anchor(p, min(0.6, (p.t1 - p.t0) / 3)), "until": _end(p)})
+                snd.insert(0, {"sound": "sfx_thump", "on": _anchor(p, min(0.6, (p.t1 - p.t0) / 3))})
+            # one sound a picture: two at once overlap on the sound track
+            scene["sounds"] += snd[:1]
+        for cid, (pic, word) in tags.items():
+            if pic in run and cid in people and cid not in self.untagged:
+                c = self.sc.cast[cid]
+                scene["words"].append({"kind": "tag", "text": c.name, "sub": c.role, "of": cid,
+                                       "on": word or _anchor(pic, 0.15)})
+        for key in ("beats", "words", "marks", "things", "sounds"):
+            if not scene[key]:
+                scene.pop(key)
+        return scene
+
+    @staticmethod
+    def _poses_of(p: Pic) -> dict[str, str]:
+        if p.figure:
+            return {p.figure: p.pose}
+        return {p.who: p.pose, **({p.other: p.opose} if p.other else {})}
+
+
+def _noun(what: str) -> str:
+    """"a slim Italian workman with a moustache" -> "slim Italian workman"."""
+    what = re.split(r"\b(?:with|in|wearing|who)\b", what)[0].strip()
+    return re.sub(r"^(?:a|an|the)\s+", "", what, flags=re.I) or "other person"
+
+
+def _figure(bld, cid: str, pose: str, flip: bool, size: float) -> dict:
+    """A person's outline in a pose at x 0; a person the measuring build lacks stands as a standing figure."""
+    try:
+        return bld.figure(cid, pose, 0.0, flip, size)
+    except KeyError:
+        h = bld.fig_h * size
+        return {"rows": [(bld.floor - h, bld.floor, -0.25 * h, 0.25 * h)], "left": -0.25 * h, "right": 0.25 * h,
+                "w": 0.5 * h, "h": h,
+                "headbox": (-0.1 * h, bld.floor - h, 0.1 * h, bld.floor - 0.8 * h)}
+
+
+def stage(d) -> None:
+    """Stage the pictures as story.json and compile it, shrinking a scene whose people do not fit; what still fails
+    is said as a director note."""
+    d._measure()
+    st = Stager(d)
+    story, rep = None, None
+    for _ in range(6):
+        story = st.run()
+        rep = S.build(d.root, story)
+        changed = False
+        for w in rep.warnings:
+            m = re.search(r"scene (l\d+[a-j]?): \w+'s head sits under the platform's UI", w)
+            if m and st.shrink.get(m.group(1), 1.0) > 0.8:
+                st.shrink[m.group(1)] = st.shrink.get(m.group(1), 1.0) * 0.92      # a tall drawing: a little smaller
+                changed = True
+        for e in rep.errors:
+            m = re.search(r"scene (l\d+[a-j]?)\b", e)
+            tag = re.search(r"the tag of (\w+) has no room", e)
+            at = next((sc["id"] for sc in story["scenes"] if tag and len(sc.get("people") or {}) == 1
+                       and any(w.get("kind") == "tag" and w.get("of") == tag.group(1) for w in sc.get("words") or [])),
+                      None)
+            if tag and at and at not in st.roomy:
+                st.roomy.add(at)                    # one person alone steps aside: room for the tag by the head
+                changed = True
+            elif tag and tag.group(1) not in st.untagged:
+                st.untagged.add(tag.group(1))       # the narration names them; a tag with no room is left out
+                d.out.notes.append(f"{tag.group(1)} gets no name tag: no room beside the head where the name is "
+                                   "said; the narration names them.")
+                changed = True
+            elif m and "overlap" in e and st.wider.get(m.group(1), 1.0) < 1.3:
+                st.wider[m.group(1)] = st.wider.get(m.group(1), 1.0) * 1.1     # two too close: further apart
+                changed = True
+            elif m and ("overlap" in e or "edge" in e or "safe area" in e) and st.shrink.get(m.group(1), 1.0) > 0.72:
+                st.shrink[m.group(1)] = st.shrink.get(m.group(1), 1.0) * 0.9
+                changed = True
+        if not changed:
+            break
+    d.out.story = story
+    d._count(story)
+    if " 0 to draw" not in d.out.drawings:
+        d.out.drawings += ('; draw them in two steps: story(p, "plan") lists step 1 (places, model sheets, things and '
+                           f"{KEY_MOMENTS} key moments); step 2 waits until you answered for every step 1 picture")
+    for e in rep.errors if rep else []:
+        d.out.notes.append(d._for_model(e).replace("its does, show or say", "its pictures"))
+    first_batch(d.root, story, d.pics)
+
+
+# ------------------------------------------------------------------ drawing in two steps
+def _read(root: Path, rel: Path) -> dict:
+    try:
+        data = json.loads((Path(root) / rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(root: Path, rel: Path, data: dict) -> None:
+    D.write_json(Path(root) / rel, data)
+
+
+def _hard(p: Pic) -> int:
+    """How likely a moment is to come out wrong: two people in one drawing, a thing drawn with the person, other
+    clothes, arms over the head, the opening picture, a thing in the hands."""
+    return (4 * bool(p.figure) + 3 * bool(p.by or p.wears or p.owears) + 2 * bool(ARMS_UP.search(p.does))
+            + 2 * (p.n == 1 and p.k == 1) + bool(p.holds or p.oholds))
+
+
+def first_batch(root: Path, story: dict, pics: list[Pic]) -> list[str]:
+    """The drawings that come first: every place, model sheet and thing's picture, and three key moments (one per
+    person, things in hands first). Saved so draw holds back the rest until these were looked at."""
+    cast = story.get("cast") or {}
+    props = story.get("props") or {}
+    ids = [s.get("plate") or f"{sid}_plate" for sid, s in (story.get("sets") or {}).items()]
+    ids += [f"{cid}_sheet" for cid, c in cast.items() if not c.get("pair")]
+    ids += [p.get("asset") or tid for tid, p in props.items() if not p.get("bubble")]
+    moments, seen = [], set()
+    for p in sorted(pics, key=lambda p: (-_hard(p), p.n, p.k)):
+        cid = p.figure or p.who
+        if cid in seen or not p.pose:
+            continue
+        seen.add(cid)
+        moments.append(f"{cid}_{p.pose}")
+        if len(moments) == KEY_MOMENTS:
+            break
+    ids = list(dict.fromkeys(ids + moments))
+    rest = [f"{cid}_{p}" for cid, c in cast.items() for p in c.get("poses") or []]
+    rest += [p.get("asset") or tid for tid, p in props.items() if p.get("bubble")]
+    rest = [a for a in dict.fromkeys(rest) if a not in ids]
+    old = _read(root, DRAW_STATE)
+    answers = {k: v for k, v in (old.get("answers") or {}).items() if k in ids}
+    _write(root, DRAW_STATE, {"first": ids, "rest": rest, "answers": answers})
+    return ids
+
+
+def _mtime(root: Path, aid: str) -> float | None:
+    entry = (D.read_raw(Path(root)).get("assets") or {}).get(aid)
+    if not isinstance(entry, dict):
+        return None
+    try:
+        return (Path(root) / str(entry.get("path") or "")).stat().st_mtime
+    except OSError:
+        return None
+
+
+OK_HEAD = re.compile(r"^(ok|okay|good|fine|nothing|none|no problem|好|没问题|可以)(?:\s*[:：,，;；\-–—]\s*|\s+|$)(.*)$",
+                     re.I)
+WRONG = re.compile(r"\b(?:but|wrong|missing|should|not|instead|too)\b|不对|错|缺|应该", re.I)
+SAID_MIN = 3                    # words (or four characters) of what the picture shows, with an "ok"
+
+
+def _said(text) -> tuple[bool, str]:
+    """(fine, what the picture shows) of an answer: "ok: a man in a cap holds a gold-framed painting"."""
+    t = " ".join(str(text or "").split())
+    m = OK_HEAD.match(t)
+    if m and not WRONG.search(m.group(2)):
+        return True, m.group(2).strip()
+    return False, t
+
+
+def is_ok(text) -> bool:
+    return _said(text)[0]
+
+
+def _enough(desc: str) -> bool:
+    return len(re.findall(r"[A-Za-z]+", desc)) >= SAID_MIN or len(re.findall(r"[㐀-鿿]", desc)) >= 4
+
+
+def pending(root: Path) -> list[str]:
+    """First-step drawings not drawn yet, or not answered "ok" since they were last drawn."""
+    state = _read(root, DRAW_STATE)
+    out = []
+    for aid in state.get("first") or []:
+        m = _mtime(root, aid)
+        got = (state.get("answers") or {}).get(aid)
+        if m is None or not got or got[1] < m - 1e-6 or not is_ok(got[0]):
+            out.append(aid)
+    return out
+
+
+TWIN = re.compile(r"_(?:shut|half|blink|blink_open)$")
+
+
+def gate(root: Path, ids: list[str]) -> str | None:
+    """Why these drawings must wait (a refusal), or None: until every step 1 picture was drawn and answered, only
+    step 1 pictures (and their twins) are drawn, whatever id the call gives."""
+    first = _read(root, DRAW_STATE).get("first") or []
+    if not first:
+        return None
+    later = [a for a in ids if a not in first and TWIN.sub("", a) not in first]
+    if not later:
+        return None
+    wait = pending(root)
+    if not wait:
+        return None
+    names = ", ".join(later[:4]) + (" ..." if len(later) > 4 else "")
+    undrawn = [a for a in wait if _mtime(root, a) is None]
+    if undrawn:
+        return (f"{names} is not step 1 of the drawing; step 1 comes first ({', '.join(undrawn[:6])} not drawn yet): "
+                'run the step 1 calls of story(p, "plan"), look at the sheet, then answer per picture with '
+                'story(p, "looked", answers={...}).')
+    return (f'{names} is not step 1 of the drawing: first answer for every step 1 picture with story(p, "looked", '
+            f'answers={{"{wait[0]}": "ok: <what you see in it>", ...}}) for {", ".join(wait[:8])}: "ok: " and what '
+            "the picture shows, or what is wrong in one sentence (that one is drawn again).")
+
+
+def looked(root: Path, answers: dict, prompts: dict[str, dict]) -> tuple[str, bool]:
+    """Record the answers for step 1; a picture answered with a problem gets its draw call back, with the fix. An
+    "ok" says what the picture shows, in words of its own for each picture."""
+    state = _read(root, DRAW_STATE)
+    first = state.get("first") or []
+    if not first:
+        return 'no drawing steps here: direct a screenplay with pictures first (story(p, "direct")).', False
+    problems, redraw, rows = [], [], []
+    got = dict(state.get("answers") or {})
+    descs: dict[str, list[str]] = {}
+    for aid, text in answers.items():
+        fine, desc = _said(text)
+        if fine and desc:
+            descs.setdefault(desc.lower(), []).append(aid)
+    same = {a for ids in descs.values() if len(ids) > 1 for a in ids}
+    for aid, text in answers.items():
+        if aid not in first:
+            problems.append(f'{aid} is not a step 1 picture (step 1: {", ".join(first)}).')
+            continue
+        m = _mtime(root, aid)
+        if m is None:
+            problems.append(f"{aid} is not drawn yet: draw it first, then answer.")
+            continue
+        text = " ".join(str(text or "").split())
+        fine, desc = _said(text)
+        if not text:
+            problems.append(f'{aid}: answer "ok: <what it shows>", or what is wrong in one sentence.')
+            continue
+        if fine and not _enough(desc):
+            problems.append(f'{aid}: say what you see after "ok" ("ok: a man in a flat cap hugging a gold-framed '
+                            'painting"), so the answer shows the picture was looked at.')
+            continue
+        if fine and aid in same:
+            problems.append(f"{aid}: the same words as another picture; say what this picture shows.")
+            continue
+        got[aid] = [text, m]
+        if not fine:
+            row = dict(prompts.get(aid) or {})
+            if row:
+                row["prompt"] = f"{row['prompt']} The last drawing of it was wrong; do not repeat this: {text.rstrip('.')}."
+                redraw.append(row)
+            else:
+                rows.append(f"{aid}: draw it again with the fix in the prompt.")
+    state["answers"] = got
+    _write(root, DRAW_STATE, state)
+    for k in range(0, len(redraw), 8):
+        rows.append(f"draw again: draw_many(p, {json.dumps(redraw[k:k + 8], ensure_ascii=False)})")
+    if redraw:
+        rows.append("then look at the new sheet and answer for those pictures again.")
+    left = pending(root)
+    if not left:
+        rows.append('step 1 is done: story(p, "plan") now lists step 2, the rest of the drawings.')
+    elif not redraw:
+        rows.append(f"still to answer: {', '.join(left)}.")
+    return "\n".join(problems + rows), not problems
+
+
+def plan_steps(root: Path, rep) -> list[str] | None:
+    """The plan's drawing calls in two steps, or None when the story was not directed from pictures."""
+    first = _read(root, DRAW_STATE).get("first")
+    if not first:
+        return None
+    missing = set(rep.missing)
+    step1 = [r for r in rep.draw_rows if r["id"] in first and r["id"] in missing]
+    step2 = [r for r in rep.draw_rows if r["id"] not in first and r["id"] in missing]
+    others = [c for c in rep.todraw if c.startswith("sound(")]
+    takes = [c for c in rep.todraw if c.startswith("take(")]
+    out = []
+    if step1 or takes:
+        out.append(f"Step 1 of 2: places, model sheets, things and {KEY_MOMENTS} key moments ({len(step1)} drawings):")
+        out += takes
+        out += [f"draw_many(p, {json.dumps(step1[k:k + 8], ensure_ascii=False)})" for k in range(0, len(step1), 8)]
+    wait = pending(root)
+    if wait:
+        out.append('After step 1: look at every picture on the sheet and answer for each with story(p, "looked", '
+                   f'answers={{"{wait[0]}": "ok: <what it shows>", ...}}): "ok: " and what you see, or what is wrong '
+                   f"in one sentence (it is drawn again with that fix). Step 2 ({len(step2)} drawings) is refused "
+                   "until then.")
+    elif step2:
+        out.append(f"Step 2 of 2: the other {len(step2)} drawings:")
+        out += [f"draw_many(p, {json.dumps(step2[k:k + 8], ensure_ascii=False)})" for k in range(0, len(step2), 8)]
+    if step1 or step2:
+        out.append('After drawing, direct again (story(p, "direct")) so the film is staged with the drawings.')
+    return out + others
+
+
+# ------------------------------------------------------------------ fix from pictures
+def picture_mode(root: Path) -> bool:
+    return bool(_read(root, DRAW_STATE).get("first"))
+
+
+def fingerprint(root: Path) -> str:
+    """What a fix changes: the screenplay, story.json or a drawing."""
+    root = Path(root)
+    h = hashlib.sha1()
+    for name in ("screenplay.json", S.STORY_FILE, "project.json"):      # project.json: the compiled film
+        try:
+            h.update((root / name).read_bytes())
+        except OSError:
+            pass
+    for aid, entry in sorted((D.read_raw(root).get("assets") or {}).items()):
+        if isinstance(entry, dict) and entry.get("kind") == "image":
+            try:
+                st = (root / str(entry.get("path") or "")).stat()
+                h.update(f"{aid}:{st.st_size}:{st.st_mtime_ns}".encode())
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
+ROW_KEYS = ("who", "does", "holds", "other", "odoes", "oholds", "where", "by", "wears", "owears", "mark", "card",
+            "bubble", "thing", "stamp", "touch")
+
+
+def _pictures(root: Path) -> list[Pic]:
+    """The screenplay's pictures with their times, as the director reads them (none when it cannot)."""
+    from . import direct as R
+    data, _ = R.read(root)
+    if data is None:
+        return []
+    try:
+        d = R.Director(root, data)
+        d.run(stage=False)
+        d.catalogue = set(S._catalogue()["pose"])
+        Stager(d).assign()
+        return list(getattr(d, "pics", []) or [])
+    except Exception:  # noqa: BLE001 - no pictures, no per-sheet record
+        return []
+
+
+def _spans(root: Path, n: int) -> list[tuple[float, float]]:
+    """The film seconds each of n review sheets shows, as review lays its frames out."""
+    from . import media
+    from .render import WATCH_EVERY_S, WATCH_MAX_FRAMES
+    from .workspace import project_paths
+    length = media.duration(project_paths(Path(root)).film) or 0.0
+    every = max(WATCH_EVERY_S, length / WATCH_MAX_FRAMES, 0.2)
+    frames = len(list((Path(root) / "build" / "review").glob("watch_*.png"))) or max(1, int(length / every))
+    per = -(-frames // max(1, n))
+    return [(k * per * every, min(length, (k + 1) * per * every)) for k in range(n)]
+
+
+def _sheet_sigs(root: Path, spans: list[tuple[float, float]], pics: list[Pic]) -> list[dict]:
+    """Per sheet: the words of the picture rows on it and the drawings and places it shows (with their file times),
+    so a fix is known by what changed on the sheet it fixes."""
+    story = _read(root, Path(S.STORY_FILE))
+    assets = D.read_raw(Path(root)).get("assets") or {}
+    out = []
+    for a, b in spans:
+        mine = [p for p in pics if p.t0 < b and (p.t1 or p.t0 + 2) > a]
+        rows = sorted(" ".join(sorted(set(re.findall(r"[a-z0-9]+|[㐀-鿿]", json.dumps(
+            [getattr(p, k) for k in ROW_KEYS], ensure_ascii=False).lower())))) for p in mine)
+        ids = set()
+        cast = story.get("cast") or {}
+        for p in mine:
+            for key, pose in ((p.figure or p.who, p.pose), (p.other, p.opose)):
+                if key and pose:
+                    ids.add(f"{key}_{pose}")
+            sets = story.get("sets") or {}
+            ids.add((sets.get(p.where) or {}).get("plate") or f"{p.where}_plate")
+            for tid in (p.holds, p.oholds, p.thing, p.by, Stager._bubble(p) if p.bubble else None):
+                if tid:
+                    ids.add(((story.get("props") or {}).get(tid) or {}).get("asset") or tid)
+        files = {}
+        for aid in sorted(ids):
+            entry = assets.get(aid)
+            if isinstance(entry, dict):
+                try:
+                    files[aid] = (Path(root) / str(entry.get("path") or "")).stat().st_mtime_ns
+                except OSError:
+                    pass
+        out.append({"from_s": round(a, 2), "to_s": round(b, 2), "rows": rows, "files": files,
+                    "long": [f"{p.place} {p.t0:.1f}-{p.t1:.1f} s" for p in mine if p.t1 - p.t0 > 2.4
+                             and not cast.get(p.figure or p.who, {}).get("pair")]})
+    return out
+
+
+def render_gate(root: Path) -> str | None:
+    """Why a render is refused: the last render's sheets are not answered, or none of the sheets answered with a
+    problem changed (a row on it, a drawing or a place it shows)."""
+    if not picture_mode(root):
+        return None
+    last = _read(root, LOOK_STATE)
+    if not last.get("sheets"):
+        return None
+    n = len(last["sheets"])
+    if last.get("answers") is None:
+        return (f'answer for the {n} review sheets of the last render first: story(p, "seen", answers={{"1": '
+                f'"nothing: <what the sheet shows>", "2": "<what is wrong, one sentence>", ...}}) for sheets 1-{n}.')
+    wrong = {k: v for k, v in last["answers"].items() if not is_ok(v)}
+    if not wrong:
+        if fingerprint(root) == last.get("fingerprint"):
+            return "the last render was looked at and every sheet was fine: the film is done; nothing to render."
+        return None
+    sigs = last.get("sigs")
+    if not sigs:
+        if fingerprint(root) == last.get("fingerprint"):
+            return ("nothing changed since the last render, so it would come out the same. Fix what you saw: draw the "
+                    "drawing again, change the place, or change the picture row and direct again; then render.")
+        return None
+    now = _sheet_sigs(root, [(s["from_s"], s["to_s"]) for s in sigs], _pictures(root))
+    same = [k for k in wrong if 1 <= int(k) <= len(sigs)
+            and (now[int(k) - 1]["rows"], now[int(k) - 1]["files"]) == (sigs[int(k) - 1]["rows"],
+                                                                        sigs[int(k) - 1]["files"])]
+    if same:
+        return ("nothing changed on " + "; ".join(f"sheet {k} ({wrong[k]})" for k in same[:4]) + ": a render is "
+                "taken as a fix only when a picture row of that sheet, a drawing or a place it shows changed. Draw the "
+                "drawing again (draw_many with its id and the fix in the prompt), or change the picture row and "
+                'direct again; or, if it cannot be fixed, answer that sheet again with story(p, "seen") and say why.')
+    return None
+
+
+def after_render(root: Path) -> str:
+    """Record the render's review sheets; the line that asks for one sentence per sheet."""
+    if not picture_mode(root):
+        return ""
+    sheets = sorted(p.name for p in (Path(root) / "build" / "review").glob("sheet_*.png"))
+    if not sheets:
+        return ""
+    try:
+        sigs = _sheet_sigs(root, _spans(root, len(sheets)), _pictures(root))
+    except Exception:  # noqa: BLE001 - without spans every fix is judged by the whole project
+        sigs = []
+    _write(root, LOOK_STATE, {"sheets": sheets, "answers": None, "fingerprint": fingerprint(root), "sigs": sigs})
+    held = [f"sheet {k}: " + ", ".join(s["long"]) for k, s in enumerate(sigs, 1) if s["long"]]
+    return (f'Look at every review sheet at full size, then answer for each before rendering again: story(p, "seen", '
+            f'answers={{"1": "nothing: <what the sheet shows>", "2": "<what is wrong, one sentence>"}}) for sheets '
+            f"1-{len(sheets)}. The next render is taken only if a row, a drawing or a place of a sheet you named "
+            "changed." + (" Pictures held longer than 2.4 s, look whether anything moves in them: "
+                          + "; ".join(held) + "." if held else ""))
+
+
+def seen(root: Path, answers: dict) -> tuple[str, bool]:
+    """Record one sentence per review sheet of the last render; "nothing" says what the sheet shows."""
+    last = _read(root, LOOK_STATE)
+    sheets = last.get("sheets") or []
+    if not sheets:
+        return "no render to answer for yet: render first.", False
+    want = [str(k) for k in range(1, len(sheets) + 1)]
+    norm = {}
+    for k, v in answers.items():
+        key = re.sub(r"\D", "", str(k)).lstrip("0") or "0"
+        norm[key] = " ".join(str(v or "").split())
+    miss = [k for k in want if not norm.get(k)]
+    if miss:
+        return (f'answer for every sheet: sheet(s) {", ".join(miss)} have no answer ("nothing: <what it shows>", or '
+                "what is wrong in one sentence)."), False
+    thin = [k for k in want if is_ok(norm[k]) and not _enough(_said(norm[k])[1])]
+    descs: dict[str, list[str]] = {}
+    for k in want:
+        fine, desc = _said(norm[k])
+        if fine:
+            descs.setdefault(desc.lower(), []).append(k)
+    twice = sorted({k for ks in descs.values() if len(ks) > 1 for k in ks}, key=int)
+    if thin or twice:
+        rows = []
+        if thin:
+            rows.append(f'sheet(s) {", ".join(thin)}: say what the sheet shows after "nothing" ("nothing: the '
+                        'policeman searches the floor with a magnifier, then shrugs under the notice").')
+        if twice:
+            rows.append(f'sheets {", ".join(twice)} have the same words: say what each one shows.')
+        return " ".join(rows), False
+    last["answers"] = {k: norm[k] for k in want}
+    _write(root, LOOK_STATE, last)
+    wrong = [f"sheet {k}: {norm[k]}" for k in want if not is_ok(norm[k])]
+    if not wrong:
+        return "every sheet is fine: the film is done.", True
+    return ("noted. Fix each from its picture: a drawing (draw_many with its id and the fix in the prompt), a place, "
+            'or a picture row (then story(p, "direct")); then render again. ' + "; ".join(wrong)), True

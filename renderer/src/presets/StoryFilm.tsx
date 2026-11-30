@@ -208,7 +208,8 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
 
   let body: React.ReactNode;
   const walkPoses = p.walk.map((id) => poses[id]).filter(Boolean);
-  if (walk && walkPoses.length && walkPoses.length === p.walk.length) {
+  // a person carrying a thing glides in the drawing that holds it, so the thing stays in view
+  if (walk && !walk.glide && walkPoses.length && walkPoses.length === p.walk.length) {
     const mirror = (walk.x1 < walk.x0) === (p.facing === "right");
     body = <Walker drawings={walkPoses} x0={walk.x0} x1={walk.x1} at={walk.at} dur={walk.end_at - walk.at} y={y} h={h} flip={mirror} f={f} />;
   } else {

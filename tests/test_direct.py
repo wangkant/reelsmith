@@ -26,6 +26,12 @@ DRAWN = {"ann": ["neutral", "explain", "worried", "celebrate", "take", "hold_up"
          "bob": ["neutral", "stop", "give", "think", "recoil"]}
 
 
+@pytest.fixture(autouse=True)
+def acts_alone(monkeypatch):
+    # these tests stage the acts of "does"; the picture plan has its own tests
+    monkeypatch.setattr(R.P, "required", lambda d: False)
+
+
 @pytest.fixture
 def stage(tmp_path, monkeypatch):
     monkeypatch.delenv("REELSMITH_ROOT", raising=False)
@@ -106,8 +112,12 @@ def test_a_screenplay_becomes_a_story_that_passes_every_rule(stage):
     assert [sc["id"] for sc in story["scenes"]] == ["l1", "l3", "l7", "l8"]
     assert [sc["set"] for sc in story["scenes"]] == ["street", "shop", "shop", "street"]
     # the cast lists exactly the poses the film uses; poses a drawing exists for are preferred
-    assert set(story["cast"]["ann"]["poses"]) >= {"hold_up", "explain", "shock"}
+    assert set(story["cast"]["ann"]["poses"]) >= {"hold_up_key", "explain", "shock"}
     assert "bow" not in story["cast"]["ann"]["poses"]
+    # a pose with the key in the hands is drawn for this film, and says so
+    assert story["cast"]["ann"]["holds"]["hold_up_key"] == "key"
+    # the drawing names the thing; the plan's prompt describes it once, from things
+    assert story["cast"]["ann"]["draw"]["hold_up_key"].startswith("holding the key up")
     # Bob walks in from the side he stands on, nobody overlaps, everyone faces the one they act on
     shop = story["scenes"][1]
     assert shop["people"]["bob"]["at"] > shop["people"]["ann"]["at"]
@@ -120,16 +130,33 @@ def test_a_screenplay_becomes_a_story_that_passes_every_rule(stage):
     assert {t["text"] for t in tags} == {"Ann", "Bob"}
 
 
+def holding(story, b, cid, thing) -> list[tuple[float, float]]:
+    """(from, to) seconds in which cid shows a drawing with thing in the hands."""
+    held = story["cast"][cid].get("holds", {})
+    out = []
+    for o in b.scenes:
+        for p in o["people"]:
+            if p["cast"] != cid:
+                continue
+            bl = p["beats"]
+            for k, x in enumerate(bl):
+                if held.get(x["pose"]) == thing:
+                    end = bl[k + 1]["t"] if k + 1 < len(bl) else o["end"]
+                    out.append((x["t"], end))
+    return out
+
+
 def test_a_thing_is_in_a_hand_only_on_the_lines_that_say_so(stage):
     story = run(stage, good()).story
-    rows = [(sc["id"], t["do"], t.get("to") or t.get("from")) for sc in story["scenes"] for t in sc["things"]
-            if t["prop"] == "key"]
-    # line 1: in Ann's hand, then gone; line 6: from Bob's hand to Ann's, the last the film shows of it
-    assert rows[0] == ("l1", "appear", "ann")
-    assert ("l3", "appear", "bob") in rows and rows[-1] == ("l3", "hand", "ann")
-    rep = S.build(stage, story)
-    held = [it for s in rep.compiled["scenes"] for it in s["items"] if it["prop"] == "key"]
-    assert all(it["front"] for it in held if it["moves"])
+    b = S.Build(stage, story)
+    assert b.run().errors == []
+    lines = b.lines
+    # ann holds the key in line 1 (hold_up) and from line 6 on (bob gives it); never on lines 2-5
+    for t0, t1 in holding(story, b, "ann", "key"):
+        assert t0 < lines[1].t0 - 0.05 or t0 >= lines[5].t0 - 0.5, (t0, t1)
+    assert holding(story, b, "ann", "key") and holding(story, b, "bob", "key")
+    # no picture of the key rides on a hand: it is in the drawings
+    assert not [t for sc in story["scenes"] for t in sc["things"] if t["prop"] == "key"]
 
 
 def test_the_camera_cuts_wide_on_a_new_set_close_on_a_feeling_and_never_holds_long(stage):
@@ -161,8 +188,14 @@ def test_the_plan_lists_exactly_the_poses_to_draw(stage):
 # ------------------------------------------------------------------ the screenplay's own errors
 def test_the_screenplay_names_bad_fields_exactly(stage):
     script = good()
-    line(script, 3)["does"][0]["act"] = "dance"
-    assert 'line 3 does 1 "act": "dance" is not an act; acts: stand' in refused(stage, script, "dance")
+    line(script, 3)["does"][0].update(act="dances a jig", like="dance")
+    assert 'line 3 does 1 "like": "dance" is not an act of the table; acts: stand' in refused(stage, script, "dance")
+    script = good()
+    line(script, 3)["does"][0]["act"] = "x" * 90
+    assert 'line 3 does 1 "act": say what ann does in 2-80 characters' in refused(stage, script, "characters")
+    script = good()
+    line(script, 3)["does"][0]["like"] = "walk"
+    assert '"like" goes with an act in plain words' in refused(stage, script, '"like"')
     script = good()
     line(script, 4)["does"][0]["on"] = "slams"
     assert '"on": "slams" is not in line 4: "But Bob says no and blocks the door."' in refused(stage, script, "slams")
@@ -390,21 +423,137 @@ def test_a_newcomer_walks_in_from_the_side_they_stand_on(stage):
     assert rep.errors == []
 
 
-def test_a_held_thing_follows_the_hand_through_pose_changes(stage):
+def test_a_handover_is_drawn_holding_out_reaching_then_holding(stage):
+    story = run(stage, good()).story
+    l3 = next(sc for sc in story["scenes"] if sc["id"] == "l3")
+    seq = [(x["who"], x["pose"]) for x in l3["beats"] if x["on"].startswith("6") and x.get("pose")]
+    bob, ann = [p for w, p in seq if w == "bob"], [p for w, p in seq if w == "ann"]
+    assert "give_key" in bob and ann.index("take") < ann.index("hold_key"), seq
+    assert story["cast"]["bob"]["holds"]["give_key"] == "key" and "take" not in story["cast"]["ann"].get("holds", {})
+    assert not [t for t in l3["things"] if t["do"] == "hand"]
+
+
+def test_a_thing_nobody_holds_is_its_own_picture_and_goes_when_picked_up(stage):
     script = good()
-    line(script, 2)["thing"] = {"id": "key", "with": "ann"}
-    line(script, 6)["does"] = [{"who": "bob", "act": "talk", "to": "ann"},
-                               {"who": "ann", "act": "hold_up", "what": "key", "on": "key"}]
+    line(script, 2)["thing"] = {"id": "key"}
+    line(script, 3)["does"].append({"who": "bob", "act": "take", "what": "key"})
+    line(script, 3)["thing"] = {"id": "key"}
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    story = d.story
+    rows = [(sc["id"], t["do"], t.get("level")) for sc in story["scenes"] for t in sc["things"] if t["prop"] == "key"]
+    assert ("l1", "appear", "floor") in rows and any(r[1] == "leave" for r in rows if r[0] == "l3")
+    assert S.build(stage, story).errors == []
+
+
+# ------------------------------------------------------------------ acts in plain words
+def test_an_act_in_plain_words_gets_a_drawing_of_its_own_with_the_thing_in_the_hands(stage):
+    script = good()
+    line(script, 5)["does"] = [{"who": "ann", "act": "hides the key under the doormat", "what": "key"}]
+    line(script, 5)["thing"] = {"id": "key", "with": "ann"}
+    line(script, 6)["does"] = [{"who": "bob", "act": "talk", "to": "ann", "on": "gives"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    ann = d.story["cast"]["ann"]
+    assert "hides_key_doormat" in ann["poses"] and ann["holds"]["hides_key_doormat"] == "key"
+    assert ann["draw"]["hides_key_doormat"] == "hides the key under the doormat, the key in the hands"
+    # the plan draws it from ann's sheet with the key's own picture beside it
+    rep = S.build(stage, d.story)
+    todo = "\n".join(rep.todraw)
+    item = next(json.loads(c[len("draw_many(p, "):-1]) for c in rep.todraw if "ann_hides_key_doormat" in c)
+    pic = next(x for x in item if x["id"] == "ann_hides_key_doormat")
+    assert pic["hold_asset"] == "key" and pic["style_ref_asset"] == "ann_sheet" and "big iron key" in pic["prompt"]
+    assert todo.index("ann_hides_key_doormat") > (todo.find('"key"') if '"id": "key"' in todo else -1)
+    # the same person doing the same act again reuses the drawing
+    line(script, 7)["does"] = [{"who": "ann", "act": "hides the key under the doormat", "what": "key"}]
+    again = run(stage, script).story["cast"]["ann"]
+    assert sum(1 for p in again["poses"] if p.startswith("hides")) == 1
+
+
+def test_an_act_in_plain_words_is_staged_like_the_table_act_its_words_name(stage):
+    r = R.Director(stage, good())
+    r.script = R.Script.model_validate(good())
+    assert r.like_of("storms out of the shop", None, None) == "leave"
+    assert r.like_of("snatches it from her", "person", "key") == "grab"
+    assert r.like_of("hugs her tight", "person", None) == "toward"
+    assert r.like_of("hides it under the mat", None, "key") == "use"
+    assert r.like_of("把画交给他", "person", "key") == "give"
+    # the plot reads a free act by how it is staged: a block in plain words stands in the lead's way
+    script = good()
+    line(script, 4)["does"] = [{"who": "bob", "act": "bars the door with both arms", "to": "ann", "like": "stop"}]
+    assert run(stage, script).errors == []
+    line(script, 4)["does"] = [{"who": "bob", "act": "sighs at the door", "to": "ann"}]
+    assert any("nobody on screen stands in the way" in e for e in run(stage, script).errors)
+    # a free walk to a side moves the person there
+    script = good()
+    line(script, 5)["does"] = [{"who": "ann", "act": "paces to the window", "to": "right"}]
     story = run(stage, script).story
-    sc = story["scenes"][0]
-    keys = [t for t in sc["things"] if t["prop"] == "key"]
-    assert [t["do"] for t in keys][:1] == ["appear"]
-    assert sum(1 for t in keys if t["do"] == "hand" and t["to"] == "ann") >= 1
-    rep = S.build(stage, story)
-    assert rep.errors == []
-    # following the same hand through a pose change is flat: an arc would sweep the thing over the face
-    moves = [m for it in rep.compiled["scenes"][0]["items"] if it["prop"] == "key" for m in it["moves"]]
-    assert moves and all(m.get("lift") == 0 for m in moves if m["do"] == "hand")
+    assert story["cast"]["ann"].get("walk")
+
+
+# ------------------------------------------------------------------ acting
+def test_a_new_drawn_moment_comes_about_every_two_seconds_and_reactions_suit_the_feeling(stage):
+    d = run(stage, good())
+    b = S.Build(stage, d.story)
+    assert b.run().errors == []
+    for o in b.scenes:
+        for p in o["people"]:
+            ts = [x["t"] for x in p["beats"]] + [min(o["end"], p["off"] if p["off"] is not None else o["end"])]
+            assert max(y - x for x, y in zip(ts, ts[1:])) <= R.REACT_S + 0.8, (o["id"], p["key"], ts)
+    # never the same drawing and its mirror by turns between acts
+    for sc in d.story["scenes"]:
+        for who in sc["people"]:
+            seq = [x["pose"] for x in sc["beats"] if x["who"] == who and x.get("pose") and "walk" not in x]
+            flips = sum(1 for x, y in zip(seq, seq[1:]) if x == y)
+            assert flips <= 1, (sc["id"], who, seq)
+    # a long line with one act asks for the next one, with the word to put it on
+    script = good()
+    v = json.loads((stage / "voice" / "voice.json").read_text(encoding="utf-8"))
+    v["lines"][4]["t1"] = v["lines"][4]["t0"] + 6.0
+    for k in range(5, len(v["lines"])):
+        v["lines"][k]["t0"] += 4.0
+        v["lines"][k]["t1"] += 4.0
+    (stage / "voice" / "voice.json").write_text(json.dumps(v), encoding="utf-8")
+    w = [x for x in run(stage, script).warnings if x.startswith("line 5 lasts")]
+    assert w and '{"who": "ann", "act": "<what ann does next, in a few plain words>", "on": "' in w[0], w
+
+
+def test_the_director_says_how_many_drawings_the_film_needs(stage):
+    d = run(stage, good())
+    m = re.match(r"the film needs (\d+) drawings: (\d+) drawn, (\d+) to draw", d.drawings)
+    assert m and int(m.group(2)) + int(m.group(3)) == int(m.group(1)) and int(m.group(3)) > 0
+    out = T.story(str(stage), "direct", script=good())
+    assert "drawings: the film needs" in out
+
+
+# ------------------------------------------------------------------ the stage
+def test_everyone_stands_inside_the_safe_area(stage):
+    script = good()
+    line(script, 6)["does"].append({"who": "ann", "act": "cheer"})
+    story = run(stage, script).story
+    b = S.Build(stage, story)
+    assert b.run().errors == []
+    safe = b.profile.safe
+    for o in b.scenes:
+        for p in o["people"]:
+            for x in p["beats"]:
+                f = b.figure(p["cast"], x["pose"], b.x_at(p, x["t"]), x["flip"], p["size"])
+                assert safe.x - 2 <= f["left"] and f["right"] <= safe.x + safe.w + 2, (o["id"], p["key"], x["pose"])
+
+
+def test_a_close_shot_keeps_a_head_near_the_edge_whole(stage):
+    story = run(stage, good()).story
+    sc = next(s for s in story["scenes"] if s["id"] == "l3")
+    sc["people"]["ann"]["at"] = 0.1
+    sc["shots"] = [{"shot": "close", "of": "ann", "on": "3"}]
+    b = S.Build(stage, story)
+    b.run()
+    o = next(x for x in b.scenes if x["id"] == "l3")
+    cut = next(c for c in o["shots"] if c["kind"] == "close")
+    p = next(p for p in o["people"] if p["key"] == "ann")
+    head = b.fig_at(p, cut["t"])["headbox"]
+    half = b.W / (2 * cut["z"])
+    assert cut["x"] - half <= head[0] and head[2] <= cut["x"] + half
 
 
 # ------------------------------------------------------------------ the tool
@@ -424,7 +573,8 @@ def test_the_story_tool_directs_and_refuses_without_touching_story_json(stage):
     # the scene form still works on what the director wrote
     out = T.story(p, "patch", scene={"id": "l8", "start": "8", "set": "street",
                                      "people": {"ann": {"at": "middle", "pose": "celebrate"}},
-                                     "beats": [{"who": "ann", "pose": "explain", "on": "8:smells"}]})
+                                     "beats": [{"who": "ann", "pose": "celebrate", "mirror": True,
+                                                "on": "8:smells"}]})
     assert out.ok, out
     assert "screenplay" in T.story(p, "script_schema")
 
@@ -627,6 +777,193 @@ def test_every_pose_an_act_or_feeling_draws_is_in_the_catalogue_and_the_manual_l
         assert set(opts) <= poses and (not mark or mark in S.MARKS)
     assert set(R.FILL) <= poses and set(R.ALIASES.values()) <= set(R.ACTS)
     doc = (Path(T.ROOT) / "docs" / "story.md").read_text(encoding="utf-8")
-    for name in R.ACTS:
+    for name in R.TABLE:
         assert re.search(rf"^\| `{name}` \|", doc, re.M), name
+    assert not set(R.HIDDEN) & set(R.TABLE)
     assert doc.index("## 3. Write the screenplay") < doc.index("## Adjusting a scene by hand")
+
+
+# ------------------------------------------------------------------ what the reviews found
+def test_a_thing_an_act_is_done_in_or_at_is_drawn_into_its_picture_not_held(stage):
+    script = good()
+    script["things"]["tub"] = {"what": "a round wooden bathtub full of water", "w": 0.3}
+    line(script, 5)["does"] = [{"who": "ann", "act": "climbs into the tub and sits in the water", "to": "tub"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    ann = d.story["cast"]["ann"]
+    pid = next(p for p in ann["draw"] if p.startswith("climbs"))
+    assert ann["beside"][pid] == "tub" and pid not in ann.get("holds", {})
+    assert not [t for sc in d.story["scenes"] for t in sc["things"] if t["prop"] == "tub"]
+    rep = S.build(stage, d.story)
+    assert rep.errors == [], rep.errors
+    todo = "\n".join(rep.todraw)
+    assert "round wooden bathtub" in todo and '"id": "tub"' not in todo
+    # words that pick a thing up still put it in the hands
+    script = good()
+    line(script, 7)["does"] = [{"who": "ann", "act": "picks up the key from the step", "to": "key"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    assert any(p.startswith("picks") for p, t in d.story["cast"]["ann"].get("holds", {}).items() if t == "key")
+
+
+def test_what_a_person_does_after_running_off_is_shown_before_they_go(stage):
+    script = good()
+    line(script, 7)["does"] = [{"who": "ann", "act": "run"}, {"who": "ann", "act": "cheer"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    assert any("line 7: ann goes off" in w and "put the act that leaves last" in w for w in d.warnings), d.warnings
+    b = S.Build(stage, d.story)
+    assert b.run().errors == []
+    v = b.lines[6]
+    poses = [x["pose"] for o in b.scenes for p in o["people"] if p["cast"] == "ann" for x in p["beats"]
+             if v.t0 <= x["t"] < v.t1]
+    assert "celebrate" in poses, poses
+    # "jumps out of" is an act, not a way off; a run that says more gets its own drawing before it moves
+    r = R.Director(stage, good())
+    r.script = R.Script.model_validate(good())
+    assert r.like_of("jumps out of the bathtub", None, None) == "do"
+    script = good()
+    line(script, 7)["does"] = [{"who": "ann", "act": "runs off down the street waving her arms"}]
+    ann = run(stage, script).story["cast"]["ann"]
+    assert any(p.startswith("runs") for p in ann.get("draw", {})), ann
+
+
+def test_a_name_tag_comes_on_the_line_that_says_the_name(stage):
+    script = good()
+    script["cast"]["ann"]["name"] = "baker"
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    first = d.story["scenes"][0]
+    assert first["people"]["ann"].get("tag") is False
+    tags = [w["on"] for sc in d.story["scenes"] for w in sc.get("words", []) if w.get("kind") == "tag"]
+    assert tags and tags[0].startswith("2"), tags
+    b = S.Build(stage, d.story)
+    assert b.run().errors == []
+    shown = [w for o in b.scenes for w in o["words"] if w["kind"] == "tag" and w["text"] == "baker"]
+    assert shown and all(w["t"] >= b.lines[1].t0 - 0.1 for w in shown)
+
+
+def test_a_role_too_wide_for_a_tag_is_left_out_and_said(stage):
+    script = good()
+    script["cast"]["bob"]["role"] = "这条街上最有钱又最小气又最爱算账的老房东先生"
+    d = run(stage, script)
+    assert d.errors == [] and d.story["cast"]["bob"]["role"] == ""
+    assert any("cast.bob.role" in w and "cut" in w for w in d.warnings), d.warnings
+    assert S.build(stage, d.story).errors == []
+
+
+def test_a_thing_on_the_floor_stays_inside_the_safe_area(stage):
+    script = good()
+    script["things"]["crate"] = {"what": "a wooden crate", "w": 0.2}
+    line(script, 5)["thing"] = {"id": "crate"}
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    b = S.Build(stage, d.story)
+    assert b.run().errors == []
+    safe = b.profile.safe
+    row = next(t for sc in d.story["scenes"] for t in sc["things"] if t["prop"] == "crate" and t["do"] == "appear")
+    assert row["level"] == "floor"
+    x, w = row["at"] * b.W, 0.2 * b.W
+    assert safe.x <= x - w / 2 and x + w / 2 <= safe.x + safe.w
+
+
+def test_one_thing_is_in_one_pair_of_hands_at_a_time(stage):
+    d = run(stage, good())
+    b = S.Build(stage, d.story)
+    assert b.run().errors == []
+    ann, bob = holding(d.story, b, "ann", "key"), holding(d.story, b, "bob", "key")
+    for a0, a1 in ann:
+        for b0, b1 in bob:
+            assert min(a1, b1) - max(a0, b0) <= 0.01, (ann, bob)
+
+
+def test_the_feeling_written_beats_the_automatic_answer(stage):
+    script = good()
+    line(script, 4)["feel"] = {"ann": "angry"}
+    story = run(stage, script).story
+    b = S.Build(stage, story)
+    assert b.run().errors == []
+    v = b.lines[3]
+    poses = [x["pose"] for o in b.scenes for p in o["people"] if p["cast"] == "ann" for x in p["beats"]
+             if v.t0 <= x["t"] < v.t1]
+    assert not {"recoil", "surprised"} & set(poses), poses
+    # an act in plain words aimed at someone gets no automatic answer
+    assert R.ACTS["toward"].reply == ()
+
+
+def test_one_who_handed_a_thing_over_stays_while_the_next_line_names_them(stage):
+    script = good()
+    line(script, 5)["does"] = [{"who": "bob", "act": "give", "what": "key", "to": "ann"}]
+    line(script, 6)["does"] = [{"who": "ann", "act": "cheer"}]
+    d = R.Director(stage, script)
+    d.run(stage=False)
+    assert "bob" in d.lines[5].present         # line 6 says "Bob gives her the key"
+
+
+def test_reactions_keep_to_a_few_new_drawings_per_person(stage):
+    d = R.Director(stage, good())
+    d.run()
+    for c, fresh in d.fresh.items():
+        assert len(fresh) <= (R.REACT_NEW_LEAD if c == d.lead else R.REACT_NEW), (c, fresh)
+    assert re.search(r"\(\d+ acts drawn for this film, \d+ reactions and walks", d.out.drawings)
+
+
+def test_a_mark_is_gone_when_its_line_ends(stage):
+    story = run(stage, good()).story
+    marks = [m for sc in story["scenes"] for m in sc["marks"]]
+    assert marks and all(m.get("until") for m in marks)
+    b = S.Build(stage, story)
+    assert b.run().errors == []
+    for o in b.scenes:
+        for m in o["marks"]:
+            ln = next(v for v in b.lines if v.t0 - 0.3 <= m["t"] < v.t1 + 0.3)
+            assert m["until"] <= max(ln.t1 + 0.1, m["t"] + 0.45), m
+
+
+def test_a_thing_put_down_lies_there_until_it_is_used_again(stage):
+    script = good()
+    line(script, 3)["does"] = [{"who": "ann", "act": "hold_up", "what": "key", "on": "asks"},
+                               {"who": "ann", "act": "talk", "to": "bob", "on": "shop"}]
+    line(script, 5)["does"] = [{"who": "ann", "act": "read", "what": "key"}]
+    line(script, 6)["does"] = [{"who": "ann", "act": "give", "what": "key", "to": "bob", "on": "gives"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    rows = [(sc["id"], t["do"]) for sc in d.story["scenes"] for t in sc["things"] if t["prop"] == "key"]
+    assert ("l3", "appear") in rows, rows
+    assert S.build(stage, d.story).errors == []
+
+
+def test_compile_warnings_are_said_in_screenplay_terms():
+    w = 'nothing new lands from 1.6 to 5.0 s (scene l1): add a mark, a nod or a word on "1:street".'
+    out = R.for_screenplay(w)
+    assert "give line 1 one more act" in out and '"on": "street"' in out and "mark" not in out
+    assert R.for_screenplay("something else") == "something else"
+
+
+def test_a_thing_used_on_another_thing_is_held_and_the_other_is_in_the_picture(stage):
+    script = good()
+    script["things"]["box"] = {"what": "a small tin box with its lid open"}
+    line(script, 7)["does"] = [{"who": "ann", "act": "hides the key in the box", "what": "key", "to": "box"}]
+    d = run(stage, script)
+    assert d.errors == [], d.errors
+    ann = d.story["cast"]["ann"]
+    assert ann["holds"]["hides_key_box"] == "key" and ann["beside"]["hides_key_box"] == "box"
+
+
+def test_a_feeling_shows_after_what_causes_it(stage):
+    script = good()
+    line(script, 4)["does"] = [{"who": "bob", "act": "stop", "to": "ann", "on": "blocks"}]
+    line(script, 4)["feel"] = {"ann": "shock"}
+    d = R.Director(stage, script)
+    d.run()
+    v = d.lines[3]
+    stop_t = next(x.t for x in v.does if x.act == "stop")
+    b = S.Build(stage, d.out.story)
+    assert b.run().errors == []
+    for o in b.scenes:
+        for p in o["people"]:
+            if p["cast"] != "ann":
+                continue
+            for x in p["beats"]:
+                if v.t0 <= x["t"] < stop_t - 0.2:
+                    assert x["pose"] not in ("shock", "surprised", "recoil"), (x, stop_t)

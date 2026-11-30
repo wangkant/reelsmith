@@ -695,10 +695,15 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
         return _watched(root, text, res["film"], res["from_s"]) if res.get("ok") else text
     if start not in ("", None) or end not in ("", None):
         raise ToolInputError("start and end are for a draft (draft=true): a delivered film is always the whole film")
+    wait = _mod("picplan").render_gate(root)
+    if wait:
+        return _fail(wait)
     rep = R.render(root)
     text = _render_text(rep)
     if rep.get("ok"):
-        return _watched(root, text)
+        watched = _watched(root, text)
+        ask = _mod("picplan").after_render(root)
+        return ToolResult(f"{watched}\n{ask}", watched.ok) if ask else watched
     if rep.get("rejected_film"):
         return _watched(root, ToolResult(f"{text}\nThe sheets below are of the rejected cut, not of out/film.mp4.",
                                          False), rep["rejected_film"])
@@ -962,7 +967,7 @@ def capture(project: str, url: str, id: str, match: str = "", viewport: str = ""
 
 @tool
 def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: str = "", cutout: bool = False,
-         match_asset: str = "", twin_of: str = "") -> str:
+         match_asset: str = "", twin_of: str = "", hold_asset: str = "") -> str:
     """Generate an original image asset `id` from `prompt` (optionally in the style of an image asset). size: an
     aspect "9:16", "2:3", "3:4", "4:5", "1:1", "4:3", "3:2", "16:9" (default: nearest the canvas) or "WxH" (sides
     256-4096). Paid or rate-limited by provider; slow (minutes). cutout=true: one subject on a real transparent
@@ -970,20 +975,26 @@ def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: st
     into, matching its camera, light and colour (with cutout only the object, trimmed at its own size: place it at
     its real size; without, the same place). twin_of: a cut-out this is the same drawing of, with the one change the
     prompt names (mouth closed, eyes shut); it comes back on that drawing's canvas so the two swap without a jump,
-    with the fit reported. Only one of style_ref_asset, match_asset, twin_of. Several: draw_many."""
+    with the fit reported. Only one of style_ref_asset, match_asset, twin_of. hold_asset: with style_ref_asset a
+    person's model sheet, the picture of the thing the person is drawn holding. Several: draw_many."""
     if not (prompt or "").strip():
         raise ToolInputError("prompt is empty: describe the picture")
     if not isinstance(cutout, bool):
         raise ToolInputError("cutout must be true or false")
+    wait = _mod("picplan").gate(_project(project), [str(id)])
+    if wait:
+        return _fail(wait)
     return _provider("draw", _project(project), id=_id_arg(id), prompt=prompt,
                      style_ref_asset=style_ref_asset or None, size=size or None, cutout=cutout,
-                     match_asset=match_asset or None, twin_of=twin_of or None)
+                     match_asset=match_asset or None, twin_of=twin_of or None, hold_asset=hold_asset or None)
 
 
 @tool
 def draw_many(project: str, pictures: list[dict]) -> str:
     """Draw 1-8 pictures at once (3 at a time): each item {"id", "prompt", "size"?, "cutout"?, "style_ref_asset"?,
-    "match_asset"?, "twin_of"?} with draw's meanings, each counted, checked and registered as draw does. Returns one line per
+    "match_asset"?, "twin_of"?, "hold_asset"?} with draw's meanings (hold_asset: a thing's picture, shown beside the
+    model sheet in style_ref_asset, that the person is drawn holding), each counted, checked and registered as draw
+    does. Returns one line per
     picture in the order given (ok with its path and seconds, or why not; one failure never loses the others) and
     a labelled contact sheet of the batch under build/draws/: look at the sheet, open a single picture only for
     fine detail. Several pictures for one film: send them here in one call, not as separate draws. A plate and the
@@ -993,6 +1004,9 @@ def draw_many(project: str, pictures: list[dict]) -> str:
     if not isinstance(pictures, list) or not pictures:
         raise ToolInputError('pictures must be a non-empty list, e.g. [{"id": "kitchen", "prompt": "...", "size": '
                              '"9:16"}, {"id": "pan", "prompt": "...", "cutout": true, "match_asset": "kitchen"}]')
+    wait = _mod("picplan").gate(_project(project), [str(p.get("id")) for p in pictures if isinstance(p, dict)])
+    if wait:
+        return _fail(wait)
     if hasattr(_mod("providers"), "draw_many"):
         return _provider("draw_many", _project(project), pictures=pictures)
     text, is_error = _mod("providers.draw").draw_many(_project(project), pictures=pictures)
@@ -1287,17 +1301,17 @@ def _story_read(root: Path, data: dict) -> str:
 @tool
 def story(project: str, action: str = "read", story: dict | str | None = None, scene: dict | str | None = None,
           cast: dict | str | None = None, sets: dict | str | None = None, props: dict | str | None = None,
-          script: dict | str | None = None) -> str:
-    """Make the film. "direct": script = the screenplay (per narration line: part, link, set, who does which act,
-    feel, thing in hand); the plot is checked, then the director writes story.json and compiles it (no script:
-    direct the saved screenplay.json again). Fix every problem it names, in the screenplay.
-    Adjust a directed scene in story.json: "read" (the file, each scene's lines, drawn poses); "write" (story = the
-    whole file; none: compile it again); "patch" (scene = one scene by "id", {"id": "l4", "remove": true} removes
-    it; cast, sets, props merge entries, null removes one); "plan" (a table per line, then the calls that draw what
-    is missing); "schema" (story.json's JSON Schema; "script_schema" the screenplay's).
-    Anchors in story.json: "4" line 4 starts, "4:never" when "never" is said, "4.end", each +/- seconds.
-    Example: story(p, "direct", script={"cast": {...}, "sets": {...}, "lines": [{"n": 1, "part": "hook",
-    "set": "inn", "does": [{"who": "ann", "act": "give", "what": "key", "to": "bob", "on": "key"}]}]})"""
+          script: dict | str | None = None, answers: dict | str | None = None) -> str:
+    """Make the film. "direct": script = the screenplay (per line: part, link, pictures: one every 1.5-2 s, who is
+    seen doing exactly what, holding what, where); the director checks the plan, writes story.json and compiles it
+    (no script: the saved one). Fix what it names. "plan": the drawing calls, in two steps. "looked": answers =
+    {drawing id: "ok" or what is wrong} for step 1. "seen": answers = {sheet number: "nothing" or what is wrong}
+    after a render. Adjust story.json: "read"; "write" (story = the whole file); "patch" (scene = one scene by
+    "id"; cast, sets, props merge, null removes); "schema", "script_schema".
+    Anchors: "4" line 4 starts, "4:never" when "never" is said, "4.end", each +/- seconds.
+    Example: story(p, "direct", script={"cast": {...}, "sets": {...}, "things": {...}, "lines": [{"n": 1, "part":
+    "hook", "pictures": [{"where": "inn", "who": "ann", "does": "slams the key on the table, glaring", "holds":
+    "key", "with": {"who": "bob", "does": "backs away, both palms up"}}]}]})"""
     S = _mod("story")
     root = _project(project)
     action = str(action or "read").strip().lower()
@@ -1307,6 +1321,19 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
         return json.dumps(_mod("direct").schema(), ensure_ascii=False, indent=1)
     if action == "direct":
         return _story_direct(root, script)
+    if action in ("looked", "seen"):
+        given = _story_obj(answers, "answers") if answers is not None else None
+        if not given:
+            raise ToolInputError('answers={...} is needed: "looked" takes {"<drawing id>": "ok" or what is wrong}, '
+                                 '"seen" takes {"1": "nothing" or what is wrong, ...} per review sheet')
+        PP = _mod("picplan")
+        if action == "seen":
+            text, ok = PP.seen(root, given)
+            return ToolResult(text, ok)
+        data, why = S.read(root)
+        prompts = S.build(root, data).prompts if data is not None else {}
+        text, ok = PP.looked(root, given, prompts)
+        return ToolResult(text, ok)
     if action == "write":
         if story is None:
             if not S.story_path(root).is_file():
@@ -1336,14 +1363,18 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
     if action == "plan":
         rep = S.build(root, data)
         rows = rep.plan or ["(no table: the story does not lay out yet)"]
-        rows += ["Problems:", *rep.rows()] if rep.errors or rep.warnings else []
-        if rep.todraw and not rep.errors:
+        steps = _mod("picplan").plan_steps(root, rep) if rep.todraw and not rep.errors else None
+        problems = [r for r in rep.rows() if not (steps and r.startswith("Not drawn yet"))]
+        rows += ["Problems:", *problems] if rep.errors or rep.warnings else []
+        if steps:
+            rows += ["Not drawn yet (placeholders play; check and render refuse until they exist):", *steps]
+        elif rep.todraw and not rep.errors:
             rows.append(rep.r7())
         elif not rep.todraw:
             rows.append("Everything is drawn.")
         return ToolResult(_lines(rows, 120), not rep.errors)
-    raise ToolInputError(f'action {action!r}: one of "direct", "read", "write", "patch", "plan", "schema", '
-                         '"script_schema"')
+    raise ToolInputError(f'action {action!r}: one of "direct", "read", "write", "patch", "plan", "looked", "seen", '
+                         '"schema", "script_schema"')
 
 
 def _story_direct(root: Path, script) -> ToolResult:
@@ -1361,16 +1392,27 @@ def _story_direct(root: Path, script) -> ToolResult:
         head = f"{R.SCRIPT_FILE} saved"
     d = R.direct(root, data)
     if d.errors:
+        shown = _mod("picplan").order(d.errors, S.MAX_ROWS)
         rows = [f"{head}; the screenplay is refused ({len(d.errors)} problem(s)), story.json is unchanged. Change "
-                "the screenplay:"] + [f"error: {e}" for e in d.errors[:S.MAX_ROWS]] + \
-            [f"warning: {w}" for w in d.warnings[:10]]
+                "the screenplay:"] + [f"error: {e}" for e in shown] + [f"warning: {w}" for w in d.warnings[:10]]
         return ToolResult(_lines(rows, 80), False)
     S.save(root, d.story)
     rep, what = S.compile_project(root, d.story)
+    rep.warnings = [R.for_screenplay(w) for w in rep.warnings]
     # only a film that compiles counts as directed
     R.stamp(root, data if what.startswith("compiled") else None, d.story)
-    res = _story_result(rep, what, f"{head}; the director wrote {S.STORY_FILE}")
-    extra = [f"warning: {w}" for w in d.warnings] + [f"director: {n}" for n in d.notes]
+    steps = _mod("picplan").plan_steps(root, rep) if rep.todraw and not rep.errors else None
+    if steps:
+        # the drawing calls in their two steps, never the all-at-once list that step 2's gate refuses
+        todraw, rep.todraw = rep.todraw, []
+        res = _story_result(rep, what, f"{head}; the director wrote {S.STORY_FILE}")
+        rep.todraw = todraw
+        res = ToolResult(_lines([str(res), f"Not drawn yet: {len(rep.missing)} picture(s) or sound(s), in two "
+                                 'steps (story(p, "plan") lists them again):', *steps], 120), res.ok)
+    else:
+        res = _story_result(rep, what, f"{head}; the director wrote {S.STORY_FILE}")
+    extra = [f"warning: {w}" for w in d.warnings] + [f"director: {n}" for n in d.notes] + \
+        ([f"drawings: {d.drawings}"] if d.drawings else [])
     return ToolResult(_lines([str(res), *extra], 120), res.ok) if extra else res
 
 

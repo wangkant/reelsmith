@@ -27,8 +27,15 @@ TWINS = {"shut": "shut", "half": "half", "blink": "blink", "blink_open": "blinkO
 SHUT_PROMPT = "the mouth is closed; the expression is otherwise the same"
 BLINK_PROMPT = "the eyes are shut"
 SHEET_ASSET = "look_sheet"
-POSE_FRAME = ("Seen from the {view}, the whole figure from head to feet, alone, nothing else in the picture, no ground, "
+POSE_FRAME = ("In a {view} view, the whole figure from head to feet, alone, nothing else in the picture, no ground, "
               "no shadow. {mouth}; the hands stay below the top of the head.")
+HANDS_LOW = "; the hands stay below the top of the head."
+# a pose whose arms go up: the frame's hands-below-the-head clause would contradict it
+ARMS_UP = re.compile(r"\b(?:arms? (?:up|raised|high|in the air)|hands? (?:up|raised|high|in the air)|overhead|"
+                     r"over (?:his|her|their) head|above (?:his|her|their) head|raises?|raising|throws? (?:both|his|her)"
+                     r" arms|cheers?)\b", re.I)
+CAST_WEARS = ("The same character as the reference model sheet ({who}): the same face, hair and build, but here "
+              "wearing {wears}, not the clothes of the sheet")
 MOUTH_OPEN, MOUTH_SHUT = "The mouth is open as if speaking", "The mouth is closed unless the pose says otherwise"
 PLATE_FLOOR = ("Straight-on view at standing eye height. The lower third is clear, empty floor with nothing standing on "
                "it, where a figure will stand. No people or animals.")
@@ -48,7 +55,12 @@ CAST_ID = re.compile(r"^[a-z][a-z0-9]{0,15}$")
 CAST_SHEET = ("Character model sheet of one original character: {who}. Four full-body views of the same character "
               "standing in a row on a plain white background: front view, front view talking with the mouth open, "
               "side view, back view. The same face, build, outfit and proportions in all four. No text, no labels.")
-CAST_WHO = "The same character as the reference model sheet ({who})"
+CAST_WHO = "The same character as the reference model sheet ({who}), in exactly the clothes of the sheet"
+HANDS_EMPTY = "The hands hold nothing the pose does not name: no staff, stick, cane or tool."
+HANDS_NAMED = "The hands hold nothing the pose does not name."
+HANDS_HOLD = "The person holds only {thing}, exactly as described, and nothing else."
+BESIDE = "with {thing} (exactly as described, placed as the pose needs it) and nothing else in the picture"
+PROMPT_MAX = 3200               # what the draw tool takes
 
 
 class StockError(ValueError):
@@ -162,11 +174,31 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
         eid, who = entry["id"], look.get("who", "")
         if cast:
             eid, who = f"{cast['id']}_{eid}", CAST_WHO.format(who=cast["who"])
+            if entry.get("wears"):
+                # this moment's own clothes win over the sheet's: wrapped in a towel, in a nightgown
+                who = CAST_WEARS.format(who=cast["who"], wears=entry["wears"])
             ref = {"style_ref_asset": cast_sheet(cast)}
         shut = look.get("mouth") == "shut"      # nobody speaks on screen: the pose itself is the closed mouth
         frame = POSE_FRAME.format(view=entry["view"], mouth=MOUTH_SHUT if shut else MOUTH_OPEN)
-        base = {"id": eid, "cutout": True, "size": "2:3", **ref,
-                "prompt": f"{who}, {entry['pose']}. {frame} {look['character']}"}
+        if ARMS_UP.search(entry["pose"]):
+            frame = frame.replace(HANDS_LOW, ".")
+        if entry.get("beside"):
+            # a pose done in, on or at a thing: that thing is in the picture with the person
+            frame = frame.replace("alone, nothing else in the picture", BESIDE.format(thing=entry["beside"]))
+        hands = ""
+        if cast:
+            # a pose drawn for a thing holds that thing; every other pose has empty hands
+            held = entry.get("hold")
+            named = re.search(r"\b(?:staff|stick|cane|tool)s?\b", entry["pose"], re.I)
+            hands = " " + (HANDS_HOLD.format(thing=held) if held else "" if "holding a" in entry["pose"]
+                           else HANDS_NAMED if named else HANDS_EMPTY)
+        prompt = f"{who}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
+        if cast and len(prompt) > PROMPT_MAX:
+            # the model sheet shows the person: the words of who go first when the prompt is too long
+            prompt = f"{CAST_WHO.split(' (')[0]}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
+        base = {"id": eid, "cutout": True, "size": "2:3", **ref, "prompt": prompt}
+        if cast and entry.get("hold_asset"):
+            base["hold_asset"] = entry["hold_asset"]
         out = [base] if shut else [base, {"id": f"{eid}_shut", "prompt": SHUT_PROMPT, "twin_of": eid}]
         if entry.get("blink", True) and look.get("blink", True) is not False:
             out.append({"id": f"{eid}_blink", "prompt": BLINK_PROMPT, "twin_of": eid if shut else f"{eid}_shut"})
@@ -175,7 +207,8 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
         plate, *pieces = entry["layers"]
         pid = f"{entry['id']}_{plate['name']}"
         floor = str(look.get("floor") or "").strip() or PLATE_FLOOR     # a captions band may need the figure higher
-        out = [{"id": pid, "prompt": f"{plate['description']}. {floor} {look['set']}", **ref}]
+        from .providers.draw import PLATE_CLEAR
+        out = [{"id": pid, "prompt": f"{plate['description']}. {floor} {PLATE_CLEAR} {look['set']}", **ref}]
         return out + [{"id": f"{entry['id']}_{p['name']}", "cutout": True, "match_asset": pid,
                        "prompt": f"{p['description']}, {PIECE_FRAME}. {look['set']}"} for p in pieces]
     return [{"id": entry["id"], "cutout": True, **ref,
@@ -418,9 +451,11 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
             continue
         if pics[0]["id"] in blank:
             why = blank[pics[0]["id"]]
-            fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
-                   if "painted over" in why else
-                   "names more things in the place and a tinted, textured floor to the bottom edge")
+            from .providers.draw import PLATE_CALM, PLATE_CLEAR, plate_fix
+            fixes = {PLATE_CALM: "keeps the paper showing, a pale sand floor and the accent colours on small things only",
+                     PLATE_CLEAR: "keeps the middle of the floor and the wall behind it clear, furniture at the sides"}
+            fix = fixes.get(plate_fix(why),
+                            "names more things in the place and a tinted, textured floor to the bottom edge")
             said[(kind, iid)] = (f"failed, a PROBLEM to fix: {pics[0]['id']} came back unfit twice ({why}), so it is "
                                  f"not kept in stock. Fix it before any scene uses it: draw {pics[0]['id']!r} again "
                                  f"with a prompt that {fix}, then look at it")

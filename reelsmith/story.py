@@ -43,6 +43,11 @@ LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in
 FRONT_LEVELS = ("waist", "head", "hand")   # things at these levels are drawn in front of people
 TAG_MIN_S = 1.5                 # a name and a role need this long on screen to be read
 WORD_MIN = {"card": 56, "stamp": 64, "tag": 46, "sub": 30, "note": 34, "label": 36}   # px at a 1080 short side
+BUBBLE_FRAME = ("Drawn large, the people filling most of a wobbly hand-drawn thought-bubble outline filled with the "
+                "paper colour, whole, alone, nothing outside the bubble.")
+PAIR_FRAME = ("Seen from three-quarter view, both whole figures from head to feet, the two close together, "
+              "nothing else in the picture, no ground. The mouths are closed; the hands stay below the tops of "
+              "the heads.")
 LYING_RATIO = 1.4              # a pose wider than this many times its height is lying, sized by its length
 MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
          "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
@@ -99,6 +104,13 @@ class Person(_M):
     size: float = Field(1.0, ge=0.6, le=1.4)
     facing: Literal["right", "left"] = "right"
     hands: dict[str, list[float]] = Field(default_factory=dict)
+    draw: dict[str, str] = Field(default_factory=dict)      # pose -> how it is drawn, for poses drawn for this film
+    holds: dict[str, str] = Field(default_factory=dict)     # pose -> the prop drawn in its hands
+    beside: dict[str, str] = Field(default_factory=dict)    # pose -> a prop drawn in its picture, not held
+    wears: dict[str, str] = Field(default_factory=dict)     # pose -> clothes other than the model sheet's
+    scale_as: Optional[str] = None                         # a cast id whose head size this figure's heads match
+    views: dict[str, str] = Field(default_factory=dict)     # pose -> the view it is drawn from (front, three-quarter)
+    pair: list[str] = Field(default_factory=list, max_length=2)   # one drawing of these two people together
 
 
 class Furniture(_M):
@@ -121,6 +133,7 @@ class Prop(_M):
     asset: Optional[str] = None
     w: float = Field(0.2, gt=0.02, le=1)
     what: Optional[str] = Field(None, max_length=200)
+    bubble: bool = False                                    # a thought bubble: drawn people inside an outline
 
 
 class Title(_M):
@@ -187,6 +200,7 @@ class Thing(_M):
     n: int = Field(1, ge=1, le=60)
     arrange: Literal["stack", "row", "shelves", "scatter", "grid"] = "stack"
     every: Optional[float] = None
+    y: Optional[float] = Field(None, ge=0, le=1)      # where its middle sits, a share of the height (overrides level)
 
 
 class Shot(_M):
@@ -250,6 +264,7 @@ class Scene(_M):
     extra: list[Extra] = Field(default_factory=list)
     nods: bool = True
     bare: bool = False
+    touch: list[list[str]] = Field(default_factory=list)   # pairs of people whose drawings may meet (a hand-over)
 
     @model_validator(mode="after")
     def _set_or_component(self):
@@ -417,6 +432,8 @@ class Report:
     tracks: list[dict] = field(default_factory=list)
     plan: list[str] = field(default_factory=list)
     summary: str = ""
+    draw_rows: list[dict] = field(default_factory=list)     # the draw_many items of todraw, in order
+    prompts: dict[str, dict] = field(default_factory=dict)  # every drawing's draw_many item, drawn or not
 
     def rows(self) -> list[str]:
         out = [f"error: {e}" for e in self.errors] + ([self.r7()] if self.todraw else []) + \
@@ -696,9 +713,10 @@ class Build:
         """Where a person stands in a pose: footprint, head and hand, canvas px."""
         person = self.story.cast[cast]
         h = self.fig_h * person.size * size
-        pic = self.picture(f"{cast}_{pose}") or {"w": 2, "h": 3, "feet": 0.5, "inset": None}
-        # a lying pose is sized by its long side, so the body matches the standing poses
-        s = h / pic["h"] * pose_scale(pic)
+        # an undrawn pose stands as wide as a standing figure is drawn
+        pic = self.picture(f"{cast}_{pose}") or {"w": 1, "h": 2, "feet": 0.5, "inset": None}
+        # sized by the head, so a bent, sitting or lying drawing keeps the person's size
+        s = h / pic["h"] * self.pose_k(cast, pose)
         w, hh = pic["w"] * s, pic["h"] * s
         feet = 1 - pic["feet"] if flip else pic["feet"]
         left = x - feet * w
@@ -728,6 +746,49 @@ class Build:
             rows = [(head, self.floor, *foot)]
         return {"w": w, "h": hh, "left": left, "right": left + w, "foot": foot, "rows": rows,
                 "head": head, "headbox": headbox, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
+
+    def head_share(self, pic: dict | None) -> float | None:
+        """A picture's head size (the root of its box area) as a share of the picture height."""
+        hb = (pic or {}).get("headbox")
+        if not hb or not pic.get("h"):
+            return None
+        hw, hh = (hb[2] - hb[0]) * pic["w"], (hb[3] - hb[1]) * pic["h"]
+        if hw <= 0 or hh <= 0 or not 0.6 <= hw / hh <= 1.6:
+            return None                         # not a round head: a band of the picture's top
+        return math.sqrt(hw * hh) / pic["h"]
+
+    def head_ref(self, cast: str) -> float | None:
+        """The head share of a person's upright drawings (their median), the size every pose is matched to."""
+        cache = self.__dict__.setdefault("_head_refs", {})
+        if cast not in cache:
+            person = self.story.cast.get(cast)
+            shares = []
+            for p in (person.poses if person else []):
+                pic = self.picture(f"{cast}_{p}")
+                hs = self.head_share(pic)
+                if hs and 1.3 <= pic["h"] / pic["w"] <= 4.5:
+                    shares.append(hs)
+            shares.sort()
+            cache[cast] = shares[len(shares) // 2] if len(shares) >= 2 else None
+        return cache[cast]
+
+    def pose_k(self, cast: str, pose: str) -> float:
+        """How much more than its height says a pose picture is scaled, so its head is the person's head size; a
+        lying picture without a head found is sized by its long side."""
+        pic = self.picture(f"{cast}_{pose}")
+        if pic is None:
+            return 1.0
+        if pic["w"] > LYING_RATIO * pic["h"]:
+            return pose_scale(pic)              # lying: sized by its length
+        person = self.story.cast.get(cast)
+        ref = self.head_ref(person.scale_as if person and person.scale_as else cast)
+        own = self.head_share(pic)
+        if ref and own:
+            k = ref / own
+            if k < 0.85 and person and pose in person.holds:
+                return 1.0                      # a thing held by the face reads as part of the head
+            return 1.0 if abs(k - 1) < 0.08 else min(1.6, max(0.5, k))
+        return pose_scale(pic)
 
     # ---------------------------------------------------------- the whole pass
     def run(self) -> Report:
@@ -784,6 +845,15 @@ class Build:
                 if p not in person.poses or len(pt) != 2 or not all(0 <= v <= 1 for v in pt):
                     self.err(f'cast.{cid} hands "{p}": give a pose of cast.{cid}.poses and [x, y], shares 0-1 of '
                              "the pose picture.")
+            for p, text in person.draw.items():
+                if p not in person.poses or not 3 <= len(text) <= 300:
+                    self.err(f'cast.{cid} draw "{p}": give a pose of cast.{cid}.poses and 3-300 characters saying '
+                             "what the drawing shows.")
+            for key, rows in (("holds", person.holds), ("beside", person.beside)):
+                for p, prop in rows.items():
+                    if p not in person.poses or prop not in s.props:
+                        self.err(f'cast.{cid} {key} "{p}": give a pose of cast.{cid}.poses and a prop of props '
+                                 f'({", ".join(s.props) or "none yet"}).')
             if person.name is None and self.stage.get("name_tags"):
                 self.err(f'cast.{cid} has no "name": this look shows a name tag when someone first appears. Give '
                          '"name" (and "role"), or "name": "" for someone the film never names.')
@@ -831,6 +901,9 @@ class Build:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Its scenes will look heavier than the rest and the "
                       f"figures lose contrast on it: draw {plate} again keeping the paper showing, a pale sand floor "
                       "and the accent colours on small things only.")
+        elif problem and "middle" in problem and "blank" not in problem and "empty" not in problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the furniture only near the "
+                      "left and right edges, the middle of the floor and the wall behind it clear.")
         elif problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. The film lays a plain ground under it, but a full "
                       f"plate looks finished: draw {plate} again with more things in the place and a tinted, textured "
@@ -1178,7 +1251,9 @@ class Build:
                 x = self.slot_x(th.at if th.at is not None else "middle", place)
                 if x is None:
                     continue
-                if holder is not None and th.level is None:
+                if th.y is not None:
+                    y = th.y * self.H + h / 2       # a spot of the plate: its middle at that height
+                elif holder is not None and th.level is None:
                     x, y = self._held(holder, w, h)
                 else:
                     y = self.level_y(th.level, x, sc, place, holder)
@@ -1341,7 +1416,18 @@ class Build:
                         continue
                     if not all(self.on_stage(people[k], t, f"{place} of {k}") for k in whom):
                         continue
-                    x, y, z = self._frame_heads([self.fig_at(people[k], t)["headbox"] for k in whom], sh.shot, z)
+                    # two or more: each head wherever its poses take it while the shot lasts
+                    boxes = [self.head_over(people[k], t) if len(whom) > 1 else self.fig_at(people[k], t)["headbox"]
+                             for k in whom]
+                    x, y, z = self._frame_heads(boxes, sh.shot, z)
+                    # a head near the canvas edge: the frame cannot centre it, so it pulls back until it is whole
+                    while z > 1.0:
+                        fx, _ = self._fit(x, y, z)
+                        half = self.W / (2 * z)
+                        if all(fx - half + 4 <= b[0] and b[2] <= fx + half - 4 for b in boxes):
+                            break
+                        x, y, z = self._frame_heads(boxes, sh.shot, max(1.0, z * 0.92))
+                    x, y, z = self._clear_of(people, whom, boxes, sh.shot, t, x, y, z)
                 elif sh.of is not None:
                     got = self._point_of(sh.of, t, people, place, shot=sh.shot)
                     if got is None:
@@ -1391,6 +1477,38 @@ class Build:
         cuts.sort(key=lambda c: c["t"])
         self.cur["shots"] = cuts
 
+    def head_over(self, p: dict, t: float, span: float = 2.5) -> tuple:
+        """Where a head is through the poses it takes while a shot lasts: the box around all of them."""
+        times = [t] + [b["t"] for b in p["beats"] if t < b["t"] < t + span]
+        off = p["off"] if p["off"] is not None else p.get("exit_t", math.inf)
+        boxes = [self.fig_at(p, u)["headbox"] for u in times if p["on"] - 1e-6 <= u < off]
+        boxes = boxes or [self.fig_at(p, t)["headbox"]]
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def _clear_of(self, people, whom, boxes, shot, t, x, y, z) -> tuple[float, float, float]:
+        """A shot of some people never cuts through the head of another: the frame slides past that head, else
+        takes it in whole."""
+        others = [self.head_over(p, t) for k, p in people.items() if k not in whom
+                  and p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t) and t < p.get("exit_t", math.inf)]
+        for _ in range(8):
+            fx, _ = self._fit(x, y, z)
+            half = self.W / (2 * z)
+            cut = [b for b in others if b[0] < fx - half < b[2] or b[0] < fx + half < b[2]]
+            if not cut or z <= 1.0:
+                break
+            b = cut[0]
+            nx = b[2] + half + 4 if (b[0] + b[2]) / 2 < fx else b[0] - half - 4
+            if all(nx - half + 4 <= h[0] and h[2] <= nx + half - 4 for h in boxes) and \
+                    abs(self._fit(nx, y, z)[0] - nx) < 1:
+                x = nx
+                continue
+            boxes = boxes + [b]
+            x, y, z = self._frame_heads(boxes, shot, z)
+            if z < 1.2:
+                # taking everyone in leaves no real close-up: the wide picture shows them all whole
+                return self.W / 2, self.H / 2, 1.0
+        return x, y, z
+
     def _frame_heads(self, heads: list[tuple], shot: str, z: float) -> tuple[float, float, float]:
         """A shot of people: every head whole inside the frame with a margin, the heads centred across and in the
         upper third (close) or upper quarter (mid); the zoom drops until they fit."""
@@ -1399,7 +1517,8 @@ class Build:
         hh = max(h[3] - h[1] for h in heads)
         m = 0.35 * hh
         third = 1 / 3 if shot == "close" else 0.25
-        fit_w = self.W / (x1 - x0 + 2 * m)
+        # the heads fit inside the safe area's width, not only the canvas
+        fit_w = self.profile.safe.w / (x1 - x0 + 2 * m)
         fit_h = self.H * third / ((y1 - y0) / 2 + m)
         z = max(1.0, min(z, fit_w, fit_h))
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -1578,6 +1697,13 @@ class Build:
         elif kind == "stamp":
             z0, z1 = st["words"]["zone"]
             row["x"], row["y"] = cx, (z1 * self.H + self.floor - self.fig_h * 0.6) / 2
+            if row["of"] and row["of"] in self.story.props:
+                # a verdict stamped across a thing on stage sits on it
+                got = self._point_of(row["of"], row["t"], people, row["place"])
+                if got is None:
+                    return
+                row["x"], row["y"] = self._screen(self._cut_at(row["t"]), *got)
+                row["pinned"] = True
         elif kind == "note":
             # a source sits in one place: left in the safe area just over the captions band
             row["x"], row["y"] = safe.x + row["w"] / 2, self.profile.captions.y - row["h"] / 2 - 8 * u
@@ -1774,9 +1900,11 @@ class Build:
                     continue
                 person = self.story.cast[cast]
                 own = any(w["kind"] == "tag" and w["of"] and w["of"].split("#")[0] == cast for w in out["words"])
-                if not person.name or own or p["tag"] is False:
+                if not person.name or own:
                     seen.add(cast)
                     continue
+                if p["tag"] is False:
+                    continue                        # named in a later scene
                 t = p["on"] + 0.07
                 title_t = getattr(self, "title_t", None) if self.story.title else None
                 if title_t is not None and t < title_t < out["end"] - 1.0:
@@ -1827,7 +1955,7 @@ class Build:
                 if self._covers_people(out, note, box(note)):
                     note["y"] = safe.y + note["h"] / 2 + 6 * self.u
             low = self.profile.captions.y - 8 * self.u
-            for r in (r for r in rows if r["kind"] in ("card", "stamp")):
+            for r in (r for r in rows if r["kind"] in ("card", "stamp") and not r.get("pinned")):
                 # a card or a stamp never lies on a face (a stamp neither on a thing): it slides aside, rises to the
                 # top of the safe area or drops to just over the captions band, else the story is refused with the fix
                 stamp = r["kind"] == "stamp"
@@ -1911,7 +2039,7 @@ class Build:
         z0, z1 = st["words"]["zone"]
         for out in self.scenes:
             cards = [r for r in out["words"] if r["kind"] == "card"]
-            for s in (r for r in out["words"] if r["kind"] == "stamp"):
+            for s in (r for r in out["words"] if r["kind"] == "stamp" and not r.get("pinned")):
                 # a stamp takes the words zone while no card is up, else it waits under it
                 s_end = s["until"] or out["end"]
                 if not any(c["t"] < s_end and s["t"] < (c["until"] or out["end"]) for c in cards):
@@ -1969,6 +2097,13 @@ class Build:
                         b = self._state(people[mk.of], t)
                         facing = (self.story.cast[people[mk.of]["cast"]].facing == "right") != b["flip"]
                         x, y = f["x"] + (0.12 if facing else -0.12) * f["h"], f["head"] + 0.04 * f["h"]
+                        if mk.mark in ("question", "exclaim"):
+                            # beside the head and clear of a hat brim, never on it
+                            hb = f["headbox"]
+                            # a head box wider than a head (a hat, a thing held up) is not trusted for the middle
+                            mid = (hb[0] + hb[2]) / 2 if hb[2] - hb[0] < 0.3 * f["h"] else f["x"]
+                            x = mid + (0.19 if facing else -0.19) * f["h"]
+                            y = max(hb[1], f["head"]) + 0.01 * f["h"]
                     else:
                         got = self._point_of(mk.of, t, people, place)
                         if got is None:
@@ -2116,6 +2251,7 @@ class Build:
             people = out["people"]
             if not people:
                 continue
+            touch = [set(pair) for pair in sc.touch if len(pair) == 2]
             times = sorted({out["at"]} | {b["t"] for p in people for b in p["beats"]}
                            | {w["t1"] for p in people for w in p["walks"]})
             said = set()
@@ -2161,6 +2297,8 @@ class Build:
                         if pa is None and pb is None:
                             continue
                         share = _overlap(sa, ga, sb, gb)
+                        if pa is not None and pb is not None and ({ka, kb} in touch) and share < 0.5:
+                            continue            # a hand-over: the hands are meant to meet
                         if share > 0.15 and (ka, kb) not in said:
                             said.add((ka, kb))
                             mk, ms, mp = (kb, sb, pb) if pb is not None else (ka, sa, pa)
@@ -2287,76 +2425,105 @@ class Build:
         look, _ = _look_of(self.root)
         catalogue = _catalogue()
         missing: list[str] = []
+        pose_calls: list[str] = []
+        pose_rows: list[dict] = []
+        from . import stock
         for cid, person in self.story.cast.items():
             want = list(dict.fromkeys(person.poses))
             absent = [p for p in want if not self.has(f"{cid}_{p}")]
+            who = person.who.rstrip(".")
+            sheet = f"{cid}_sheet"
+            for p in want:
+                if p in person.draw:
+                    for row in self._pose_rows(cid, person, p, look):
+                        rep.prompts[row["id"]] = row
+            if look and person.views and not person.pair:
+                rep.prompts[sheet] = stock.sheet_picture({"id": cid, "who": who}, look, self.has("look_sheet"))
             if not absent:
                 continue
             missing += [f"{cid}_{p}" for p in absent]
-            who = person.who.rstrip(".")
-            known = [p for p in absent if p in catalogue["pose"]]
-            other = [p for p in absent if p not in catalogue["pose"]]
+            known = [p for p in absent if p in catalogue["pose"] and p not in person.draw]
+            other = [p for p in absent if p not in known]
             if known:
-                rep.todraw.append(f'take(p, {json.dumps(["pose:" + p for p in known])}, cast="{cid}", '
+                pose_calls.append(f'take(p, {json.dumps(["pose:" + p for p in known])}, cast="{cid}", '
                                   f"who={json.dumps(who, ensure_ascii=False)})")
             if other:
-                sheet = f"{cid}_sheet"
                 rows = []
+                if sheet in rep.prompts and not self.has(sheet):
+                    rows.append(rep.prompts[sheet])
+                    missing.append(sheet)
                 for p in other:
-                    entry = {"id": p, "view": "front", "pose": p.replace("_", " ")}
-                    if look:
-                        from . import stock
-                        pics = stock.pictures_for("pose", entry, look, True, {"id": cid, "who": who})
-                    else:
-                        pics = [{"id": f"{cid}_{p}", "prompt": f"{who}, {p.replace('_', ' ')}, the whole figure "
-                                 "from head to feet, alone", "style_ref_asset": sheet, "cutout": True}]
-                    rows += pics
-                rep.todraw.append(f"draw_many(p, {json.dumps(rows, ensure_ascii=False)})")
-                if not self.has(sheet) and not known:
-                    rep.todraw.append(f'    {sheet} comes first: take(p, ["pose:neutral"], cast="{cid}", '
+                    rows += self._pose_rows(cid, person, p, look)
+                pose_rows += rows
+                for k in range(0, len(rows), 8):
+                    pose_calls.append(f"draw_many(p, {json.dumps(rows[k:k + 8], ensure_ascii=False)})")
+                if not self.has(sheet) and not known and not person.pair and sheet not in rep.prompts:
+                    pose_calls.append(f'    {sheet} comes first: take(p, ["pose:neutral"], cast="{cid}", '
                                       f"who={json.dumps(who, ensure_ascii=False)}) draws it, or draw it yourself")
         take_sets, draw_sets = [], []
         for sid, s in self._sets.items():
             for aid in [s["plate"], *s["front"]]:
+                base = aid.rsplit("_", 1)[0] if "_" in aid else aid
+                what = self.story.sets[sid].what if aid == s["plate"] else None
+                row = None
+                if (base not in catalogue["set"] or what) and (what or aid != s["plate"]):
+                    from .stock import PLATE_FLOOR
+                    floor = str((look or {}).get("floor") or "").strip() or PLATE_FLOOR
+                    desc = what.rstrip(".") if what else f"{sid.replace('_', ' ')}, {aid}"
+                    from .providers.draw import PLATE_CLEAR, PLATE_EMPTY_FLOOR
+                    row = {"id": aid, "prompt": f"{desc}. {PLATE_EMPTY_FLOOR} {floor} {PLATE_CLEAR}"
+                                                + (f" {look['set']}" if look else "")}
+                    rep.prompts[aid] = row
                 if self.has(aid):
                     continue
                 missing.append(aid)
-                base = aid.rsplit("_", 1)[0] if "_" in aid else aid
-                if base in catalogue["set"] and f"set:{base}" not in take_sets:
+                if base in catalogue["set"] and not what and f"set:{base}" not in take_sets:
                     take_sets.append(f"set:{base}")
-                elif base not in catalogue["set"]:
-                    what = self.story.sets[sid].what if aid == s["plate"] else None
-                    if aid == s["plate"] and not what:
+                elif base not in catalogue["set"] or what:
+                    if row is None:
                         self.err(f'sets.{sid} is not drawn yet and not in the catalogue: give it "what", one sentence '
                                  "naming the place and four or more things in it (walls, furniture, buildings, "
                                  'landscape), e.g. "a grass steppe: round felt tents, a cart, low hills, horses '
                                  'grazing far off", so its plate comes back full instead of a few lines on empty '
                                  'paper.')
                         continue
-                    from .stock import PLATE_FLOOR
-                    floor = str((look or {}).get("floor") or "").strip() or PLATE_FLOOR
-                    desc = what.rstrip(".") if what else f"{sid.replace('_', ' ')}, {aid}"
-                    draw_sets.append({"id": aid, "prompt": f"{desc}. {floor}" + (f" {look['set']}" if look else "")})
+                    draw_sets.append(row)
         if take_sets:
             rep.todraw.append(f"take(p, {json.dumps(take_sets)})")
         if draw_sets:
             rep.todraw.append(f"draw_many(p, {json.dumps(draw_sets, ensure_ascii=False)})")
         take_props, draw_props = [], []
+        on_stage = {it["prop"] for out in self.scenes for it in out["items"]}
+        held = {pid for person in self.story.cast.values() for pid in person.holds.values()}
+        uses = [pid for person in self.story.cast.values() for pid in person.beside.values()]
+        # a thing drawn into one pose needs no picture of its own; drawn into several, its picture keeps it alike
+        near = {pid for pid in uses if uses.count(pid) < 2}
         for pid, prop in self.story.props.items():
             aid = prop.asset or pid
-            if self.has(aid):
-                continue
+            desc = (prop.what or "").rstrip(".") or re.sub(r"^prop_", "", aid).replace("_", " ")
+            if prop.bubble:
+                row = {"id": aid, "cutout": True, "size": "1:1", "prompt": f"{desc}. {BUBBLE_FRAME}"
+                       + (f" {look['character']}" if look else ""),
+                       **({"style_ref_asset": "look_sheet"} if self.has("look_sheet") else {})}
+            else:
+                row = {"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone"
+                       + (f". {look['prop']}" if look else ""), "cutout": True}
+            if aid not in catalogue["prop"]:
+                rep.prompts[aid] = row
+            if self.has(aid) or (pid in near and pid not in on_stage and pid not in held):
+                continue          # a thing only drawn into poses needs no picture of its own
             missing.append(aid)
             if aid in catalogue["prop"]:
                 take_props.append(f"prop:{aid}")
             else:
-                desc = (prop.what or "").rstrip(".") or re.sub(r"^prop_", "", aid).replace("_", " ")
-                draw_props.append({"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone"
-                                   + (f". {look['prop']}" if look else ""), "cutout": True})
+                draw_props.append(row)
         if take_props:
             rep.todraw.append(f"take(p, {json.dumps(take_props)})")
         if draw_props:
             rep.todraw.append(f"draw_many(p, {json.dumps(draw_props, ensure_ascii=False)})")
+        rep.draw_rows = draw_sets + draw_props + pose_rows
+        # people after the things: a pose drawn holding a thing is shown that thing's picture
+        rep.todraw += pose_calls
         sounds = [(s["sound"], False) for out in self.scenes for s in out["sounds"]]
         if self.story.music:
             sounds.append((self.story.music.sound, True))
@@ -2383,10 +2550,58 @@ class Build:
         for cid, person in self.story.cast.items():
             seen = set(used_poses.get(cid, []))
             unused += [f"{cid}_{p}" for p in person.poses if p not in seen and self.has(f"{cid}_{p}")]
+        # a prop drawn into a pose's hands is shown by that drawing
+        shown = {pid for person in self.story.cast.values() for pid in [*person.holds.values(),
+                                                                         *person.beside.values()]}
         unused += [prop.asset or pid for pid, prop in self.story.props.items()
-                   if (prop.asset or pid) not in self.used_assets and self.has(prop.asset or pid)]
+                   if (prop.asset or pid) not in self.used_assets and self.has(prop.asset or pid) and pid not in shown]
         if unused:
             self.warn(f"drawn but never on screen: {', '.join(unused)}.")
+
+    def _pose_rows(self, cid: str, person: Person, p: str, look: dict | None) -> list[dict]:
+        """The draw_many items of one pose drawn for this film: the person's model sheet, the moment, the thing in
+        the hands (its own picture beside the sheet), or both people of a pair from their two sheets."""
+        from . import stock
+        who = person.who.rstrip(".")
+        if person.pair:
+            a, b = person.pair
+            ca, cb = self.story.cast.get(a), self.story.cast.get(b)
+            whoa, whob = (ca.who if ca else a).rstrip("."), (cb.who if cb else b).rstrip(".")
+            text = person.draw.get(p) or p.replace("_", " ")
+            style = look["character"] if look else ""
+            prompt = (f"Two characters together: the first is the one of the first model sheet ({whoa}), the second "
+                      f"the one of the second model sheet ({whob}), each in exactly the clothes of their sheet; {text}. "
+                      f"{PAIR_FRAME} {style}").strip()
+            if len(prompt) > stock.PROMPT_MAX:
+                prompt = (f"Two characters together, each exactly as on their model sheet (first and second); {text}. "
+                          f"{PAIR_FRAME} {style}").strip()
+            return [{"id": f"{cid}_{p}", "cutout": True, "size": "1:1", "style_ref_asset": f"{a}_sheet",
+                     "hold_asset": f"{b}_sheet", "prompt": prompt}]
+        entry = {"id": p, "view": person.views.get(p, "front"), "pose": person.draw.get(p) or p.replace("_", " ")}
+        prop = self.story.props.get(person.holds.get(p, ""))
+        if prop is not None:
+            pid = person.holds[p]
+            entry["hold"] = (prop.what or pid.replace("_", " ")).rstrip(".")
+            # the thing's own picture shows the drawing what to put in the hands
+            entry["hold_asset"] = prop.asset or pid
+        near = self.story.props.get(person.beside.get(p, ""))
+        if near is not None:
+            pid = person.beside[p]
+            entry["beside"] = (near.what or pid.replace("_", " ")).rstrip(".")
+            drawn = sum(list(c.beside.values()).count(pid) for c in self.story.cast.values()) > 1
+            if "hold_asset" not in entry and (self.has(near.asset or pid) or drawn):
+                entry["hold_asset"] = near.asset or pid
+        if person.wears.get(p):
+            entry["wears"] = person.wears[p]
+        if look:
+            return stock.pictures_for("pose", entry, look, True, {"id": cid, "who": who})
+        held = f", holding only {entry['hold']}" if entry.get("hold") else ""
+        beside = f", with {entry['beside']}" if entry.get("beside") else ", alone"
+        if entry.get("wears"):
+            who = stock.CAST_WEARS.format(who=who, wears=entry["wears"])
+        return [{"id": f"{cid}_{p}", "prompt": f"{who}, {entry['pose']}{held}, the whole figure from head to "
+                 f"feet{beside}", "style_ref_asset": f"{cid}_sheet", "cutout": True,
+                 **({"hold_asset": entry["hold_asset"]} if "hold_asset" in entry else {})}]
 
     def walk_drawings(self, cid: str) -> list[str]:
         person = self.story.cast[cid]
@@ -2416,15 +2631,19 @@ class Build:
                     info = self.picture(aid)
                     twins = {k: pic(f"{aid}_{k}") for k in ("shut", "half", "blink", "blink_open")
                              if self.has(f"{aid}_{k}")}
-                    scale = pose_scale(info) if info else 1.0
+                    scale = self.pose_k(p["cast"], pose) if info else 1.0
                     poses[pose] = {"pic": pic(aid), **twins, "feet": _r(info["feet"], 3) if info else 0.5,
-                                   **({"scale": round(scale, 4)} if scale < 1 else {}), "drawn": self.has(aid)}
+                                   **({"scale": round(scale, 4)} if scale != 1 else {}), "drawn": self.has(aid)}
+                def glide(t: float) -> dict:
+                    # someone holding a thing moves in that drawing: walk drawings have empty hands
+                    return {"glide": True} if self._state(p, t + 1e-6)["pose"] in person.holds else {}
                 walks = [{"kind": w["kind"], "at": T(w["t0"]), "end_at": T(w["t1"]), "x0": _r(w["x0"]),
-                          "x1": _r(w["x1"])} for w in p["walks"]]
+                          "x1": _r(w["x1"]), **glide(w["t1"] if w["kind"] == "enter" else w["t0"])}
+                         for w in p["walks"]]
                 if "exit_t" in p:
                     d = self.walk_s(self.x_at(p, p["exit_t"]), p["exit_to"], self.fig_h * person.size * p["size"])
                     walks.append({"kind": "exit", "at": T(p["exit_t"]), "end_at": T(p["exit_t"] + d),
-                                  "x0": _r(self.x_at(p, p["exit_t"])), "x1": _r(p["exit_to"])})
+                                  "x0": _r(self.x_at(p, p["exit_t"])), "x1": _r(p["exit_to"]), **glide(p["exit_t"])})
                 people.append({
                     "key": p["key"], "cast": p["cast"], "name": person.name or "", "role": person.role,
                     "x": _r(p["x"]), "y": _r(self.floor), "h": _r(self.fig_h * person.size * p["size"]),

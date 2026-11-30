@@ -1096,7 +1096,7 @@ def test_draw_counts_tries_against_max_draws(env):
 
 @pytest.mark.parametrize("kwargs, says", [
     (dict(id="a", prompt=""), "prompt must describe"),
-    (dict(id="a", prompt="x" * 2001), "prompt must describe"),
+    (dict(id="a", prompt="x" * 3201), "prompt must describe"),
     (dict(id="a", prompt="x", size="7:5"), "size must be"),
     (dict(id="a", prompt="x", size=[100, 100]), "size must be"),
     (dict(id="a", prompt="x", style_ref_asset="ghost"), "must be an image asset"),

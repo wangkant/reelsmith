@@ -95,7 +95,7 @@ export type StoryPerson = {
   /** nudges: stressed words and clause starts while a pose is held */
   nods: { at: number }[];
   /** the person is a Walker between at and end_at, from x0 to x1 (enter: off stage before at) */
-  walks: { kind: "enter" | "walk" | "exit"; at: number; end_at: number; x0: number; x1: number }[];
+  walks: { kind: "enter" | "walk" | "exit"; at: number; end_at: number; x0: number; x1: number; glide?: boolean }[];
   /** visible from on_at; gone from off_at (null: to the scene's end, or after an exit walk) */
   on_at: number;
   enter: "walk" | "drop" | "pop" | "none";

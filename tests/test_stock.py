@@ -25,7 +25,7 @@ def plate(blank=False, size=(1024, 1536)) -> Image.Image:
     d.line([0, int(0.5 * h), w, int(0.5 * h)], fill=(20, 20, 20), width=6)
     if not blank:
         for k in range(4):
-            d.rectangle([40 + k * w // 4, int(0.12 * h), 40 + k * w // 4 + w // 8, int(0.45 * h)], fill=(200, 80, 60),
+            d.rectangle([40 + k * w // 4, int(0.12 * h), 40 + k * w // 4 + w // 8, int(0.34 * h)], fill=(200, 80, 60),
                         outline=(20, 20, 20), width=6)
         d.rectangle([0, int(0.5 * h) + 3, w, h], fill=(222, 196, 158))
     return im
@@ -350,7 +350,7 @@ def test_a_cast_member_gets_a_sheet_then_poses_that_stay_in_the_project(ws, tmp_
     sheet, base, shut, blink = painter.calls
     assert "model sheet" in sheet["prompt"] and GRANNY in sheet["prompt"] and "STYLE-C." in sheet["prompt"]
     assert sheet["ref"] == "look_sheet.png"
-    assert base["prompt"].startswith(f"The same character as the reference model sheet ({GRANNY}), shoulders raised")
+    assert base["prompt"].startswith(f"The same character as the reference model sheet ({GRANNY}), in exactly the clothes of the sheet, shoulders raised")
     assert base["ref"] == "granny_sheet.png" and shut["ref"] == "granny_shrug.png"
     assert blink["ref"] == "granny_shrug_shut.png"
     assert "const poses = { granny_shrug: { src: a.granny_shrug_asset, shut: a.granny_shrug_shut_asset, " \
@@ -407,3 +407,61 @@ def test_a_cast_works_beside_a_fixed_character_and_a_failed_sheet_stops_its_pose
     r = T.take(str(ws), ["pose:shrug", "prop:coin"], cast="guard", who="a tall security guard in a navy uniform")
     assert r.ok and "guard_sheet was not drawn" in r and "Took 1 of 2" in r, r
     assert "guard_shrug" not in assets(ws) and "shrug" not in assets(ws)     # the stock pose is the fixed character's
+
+
+def test_a_plate_with_things_standing_in_the_middle_is_redrawn_with_the_middle_clear(tmp_path):
+    path = tmp_path / "table.png"
+    im = plate()
+    ImageDraw.Draw(im).rectangle([300, int(0.36 * 1536), 724, int(0.52 * 1536)], fill=(200, 140, 60),
+                                 outline=(20, 20, 20), width=6)
+    im.save(path)
+    fill = D.plate_fill(path)
+    why = D.plate_problem(fill, D.PLATE_RULE)
+    assert "things stand in the middle where people stand" in why and D.plate_fix(why) == D.PLATE_CLEAR
+    full = tmp_path / "full.png"
+    plate().save(full)
+    assert D.plate_problem(D.plate_fill(full), D.PLATE_RULE) == ""
+
+
+def test_a_person_is_drawn_holding_a_thing_shown_beside_the_model_sheet(ws, tmp_path, monkeypatch):
+    painter = Painter(tmp_path)
+    figure((300, 500)).save(ws / "assets" / "ann_sheet.png")
+    Image.new("RGBA", (200, 120), (200, 160, 40, 255)).save(ws / "assets" / "key.png")
+    raw = json.loads((ws / "project.json").read_text(encoding="utf-8"))
+    raw["assets"].update({"ann_sheet": {"path": "assets/ann_sheet.png", "kind": "image"},
+                          "key": {"path": "assets/key.png", "kind": "image", "alpha": True}})
+    (ws / "project.json").write_text(json.dumps(raw), encoding="utf-8")
+    text, err = D.draw(str(ws), "ann_hold_key", "Ann holding the key", style_ref_asset="ann_sheet", cutout=True,
+                       hold_asset="key", provider=painter, fit=lambda src, dst, size, **_: size)
+    assert not err, text
+    call = painter.calls[-1]
+    assert call["ref_note"] == D.HOLD_NOTE and call["ref"] == "ref-hold.png"
+    with Image.open(next((Path(D.context(str(ws)).cache_dir) / "hold" / "ann_hold_key").glob("*.png"))) as ref:
+        assert ref.width > ref.height                   # the sheet and the thing side by side
+    text, err = D.draw(str(ws), "ann_hold_key2", "Ann holding the key", hold_asset="key", provider=painter)
+    assert err and "hold_asset goes with style_ref_asset" in text
+
+
+def test_a_film_pose_has_empty_hands_unless_it_is_drawn_holding_its_thing():
+    look = {"character": "STYLE-C.", "set": "S", "prop": "P", "mouth": "shut"}
+    cast = {"id": "ann", "who": "a baker"}
+    empty = S.pictures_for("pose", {"id": "think", "view": "front", "pose": "thinking"}, look, True, cast)[0]
+    assert S.HANDS_EMPTY in empty["prompt"] and "hold_asset" not in empty
+    held = S.pictures_for("pose", {"id": "hold_key", "view": "front", "pose": "holding the key", "hold": "a big key",
+                                   "hold_asset": "key"}, look, True, cast)[0]
+    assert S.HANDS_EMPTY not in held["prompt"] and "holds only a big key" in held["prompt"]
+    assert held["hold_asset"] == "key" and held["style_ref_asset"] == "ann_sheet"
+
+
+
+def test_a_pose_done_in_a_thing_shows_it_and_a_long_prompt_drops_the_words_the_sheet_shows():
+    look = {"character": "STYLE-C.", "set": "S", "prop": "P", "mouth": "shut"}
+    cast = {"id": "ann", "who": "a baker"}
+    tub = S.pictures_for("pose", {"id": "sits_tub", "view": "front", "pose": "sits in the tub",
+                                  "beside": "a round wooden tub"}, look, True, cast)[0]
+    assert "with a round wooden tub" in tub["prompt"] and "alone, nothing else" not in tub["prompt"]
+    assert "no staff" in tub["prompt"]
+    long = {**look, "character": "x" * 3000}
+    pic = S.pictures_for("pose", {"id": "think", "view": "front", "pose": "thinking"}, long, True,
+                         {"id": "ann", "who": "a baker " * 20})[0]
+    assert "a baker a baker" not in pic["prompt"] and pic["prompt"].startswith("The same character as the reference")
