@@ -721,6 +721,29 @@ console.log("story film: the StoryFilm preset plays a compiled story (story/stor
   check(right(100) < 80 && right(120) > 150, `Bob walks in from the right and stands at the middle (${right(100)}, ${right(120)})`);
   check(darkest(pixels(png(150), 270, 1125, 108, 100)) < 120, "an undrawn prop plays as a dashed box where it landed");
   check(diff(pixels(png(86), 0, 0, 1080, 1920), pixels(png(30), 0, 0, 1080, 1920)) > 5, "a close shot cuts in on its word");
+
+  // a rim of paper round Ann's head in scene 3 (dark here, so it shows on the plain plate): a disc under the drawing's
+  // left side of the head, so a mirrored beat must carry it to the right, as Performer mirrors the drawing
+  const doc = JSON.parse(fs.readFileSync(path.join(dir, "story.resolved.json"), "utf8"));
+  const film = doc.tracks[0].clips[0].content.props.story;
+  const ann3 = film.scenes.find((s) => s.id === "angry").people[0];
+  ann3.halo = "#202020";
+  for (const p of Object.values(ann3.poses)) p.halo = [0.3, 0.1, 0.12];
+  const haloDir = path.join(OUT, "story-halo");
+  fs.mkdirSync(haloDir, { recursive: true });
+  fs.writeFileSync(path.join(haloDir, "story.resolved.json"), JSON.stringify(doc));
+  const rh = run(["inspect", path.join(haloDir, "story.resolved.json"), dir, haloDir, "230", "262"]);
+  const rim = (f) => path.join(haloDir, `still_${String(f).padStart(5, "0")}.png`);
+  // just outside the head ring (centre x about 546, y 480, outer radius about 66) on its left and right
+  const left = (file) => pixels(file, 462, 460, 16, 40), rightOf = (file) => pixels(file, 614, 460, 16, 40);
+  const floor = (file) => pixels(file, 0, 1500, 1080, 200);
+  check(rh.code === 0 && diff(left(rim(230)), left(png(230))) > 5 && diff(rightOf(rim(230)), rightOf(png(230))) < 1 &&
+    diff(floor(rim(230)), floor(png(230))) < 1,
+  `a halo grows a rim round the head inside its disc and nowhere else (${[left, rightOf, floor].map((g) =>
+    diff(g(rim(230)), g(png(230))).toFixed(2)).join(", ")} ${rh.result?.error ?? ""})`);
+  check(diff(rightOf(rim(262)), rightOf(png(262))) > 5 && diff(left(rim(262)), left(png(262))) < 1,
+    `a mirrored beat mirrors the rim with the drawing (${[rightOf, left].map((g) =>
+      diff(g(rim(262)), g(png(262))).toFixed(2)).join(", ")})`);
 }
 
 console.log("live player");

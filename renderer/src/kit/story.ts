@@ -73,6 +73,8 @@ export type StoryPose = {
   /** Pose.scale: a picture wider than tall is sized by its width, so a lying body matches the standing poses */
   scale?: number;
   drawn: boolean;
+  /** Pose.halo: a paper rim around the head over a busy wall, [x, y, r] as shares of the picture (r of its height) */
+  halo?: [number, number, number];
 };
 
 export type StoryPerson = {
@@ -101,6 +103,8 @@ export type StoryPerson = {
   enter: "walk" | "drop" | "pop" | "none";
   off_at: number | null;
   exit: "walk" | "pop" | "poof" | "cut" | "none";
+  /** the paper colour of the rim around the heads of the poses that have a halo */
+  halo?: string;
 };
 
 export type StoryItem = {

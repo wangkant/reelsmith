@@ -92,7 +92,15 @@ This is how specific a picture must be. A picture:
   (age, time, place, clothes) every drawing of the person follows; the person wears the same clothes in every picture
   unless the picture says `wears`. Colours in `who` keep to the look's colours, and a thing the person holds is not also
   in their `who`.
-  One person is the `lead`. A group (soldiers, a crowd) is one person of the cast who stands for it.
+  One person is the `lead`. A group seen together (a crowd, soldiers, a family) is one entry with `"group"`: how many
+  people (2-6), and a `who` that says how each one differs (height, hat, clothes): `"crowd": {"name": "", "who": "a
+  gawking crowd: a tall thin man in a top hat, a short plump woman in a bonnet, a boy in a flat cap, an old man with
+  white whiskers", "group": 4}`. Its model sheet shows the different people side by side and every picture of it is
+  one drawing of them bunched together doing the picture's act, staged as one figure as wide as the safe area in a
+  wide shot. A group fills its picture: it takes no `with` and never walks in or off. A `who` that starts with a
+  crowd (`a gawking crowd`, `four guards`) without `group`, a group described as alike or with fewer people described
+  than it has (up to four), or one group split into numbered entries with the same `who` (`fan1`, `fan2`) is refused
+  with this fix; one person whose `who` only mentions others ("who leads a group of detectives") is not.
 - **things**: `what` is the one description every drawing of the thing uses, the same words each time.
 - **sets**: `what` names the place and four or more things in it, by the walls; two places must not describe the same
   things.
@@ -127,8 +135,13 @@ Once it passes, the director writes `story.json` and compiles it: a scene for ea
 the same people, one person in the middle or two facing each other, a drawing for every picture landing on its word
 with the thing drawn in the hands, mid shots on the people, a wide shot on a person beside a bubble or a thing and on
 one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. One person
-stands where the wall behind the head is quiet; two people keep their sides from cut to cut; someone who walks in or
-off walks in or off. It says how many drawings the film needs and how many
+stands where the wall around the head is quiet (no line, frame or coloured shape touching it), and a head still over
+a busy wall gets a thin rim of the plate's paper round its outline, so the wall's lines stop short of the hat; two
+people keep their sides from cut to cut; someone who walks in or off walks in or off, and a picture never shows an
+empty room: someone who walks in alone is already partly in frame on its first frame, and someone who walks off alone
+holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with a
+small plain patch where heads stand and the wall full of the place's things round it; a plate whose wall is bare
+where people stand is drawn again. It says how many drawings the film needs and how many
 drawing tries are left. A plan that needs more than the tries left, less a quarter of them (at most 15) kept for
 drawing again what comes out wrong, is refused: repeat a picture's exact `does` (the same person with the same words,
 `holds` and `wears` is one drawing), or use fewer people, places or things.

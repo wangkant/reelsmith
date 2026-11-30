@@ -39,6 +39,10 @@ NOD_HOLD_S = 1.2
 WORD_POP_MAX = 1.04             # StoryFilm's words never pop wider than this
 LIMITS = {"hold_max_s": 3.0, "pose_reuse_max": 4, "cut_every_lines": 2, "quiet_max_s": 2.0}
 OFF = {"off_left": -0.18, "off_right": 1.18}
+HALO_EDGE, HALO_BUSY = 48, 0.08  # a plate edge this strong, on this share of the ring around a head, merges with it
+HALO_FILL = 48                  # so does a colour this far off the plate's paper
+HALO_RING, HALO_R = 1.6, 1.3    # the ring measured and the halo, in head radii
+ENTER_MIN_S, ENTER_LONG_S = 0.6, 0.9  # someone who walks in alone walks at least this long (a picture of 2 s or more)
 LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in range(1, 7)), "hand")
 FRONT_LEVELS = ("waist", "head", "hand")   # things at these levels are drawn in front of people
 TAG_MIN_S = 1.5                 # a name and a role need this long on screen to be read
@@ -111,6 +115,7 @@ class Person(_M):
     scale_as: Optional[str] = None                         # a cast id whose head size this figure's heads match
     views: dict[str, str] = Field(default_factory=dict)     # pose -> the view it is drawn from (front, three-quarter)
     pair: list[str] = Field(default_factory=list, max_length=2)   # one drawing of these two people together
+    group: Optional[int] = Field(None, ge=2, le=6)          # a group seen as one: one drawing of this many people
 
 
 class Furniture(_M):
@@ -706,14 +711,22 @@ class Build:
         m = _FEET.search(str(entry.get("note") or ""))
         # unnoted feet are measured: a mirror turns the drawing about them, so a guess moves the person
         feet = float(m.group(1)) if m else (measured_feet(path) if path.is_file() else None)
-        from .providers.draw import head_of
+        from .providers.draw import head_disc, head_of
         return {"w": size[0], "h": size[1], "feet": 0.5 if feet is None else feet, "inset": inset,
                 "bands": image_bands(path) if path.is_file() else None,
-                "headbox": head_of(path) if path.is_file() else None}
+                "headbox": head_of(path) if path.is_file() else None,
+                "disc": head_disc(path) if path.is_file() else None}
 
     def has(self, aid: str, kind: str = "image") -> bool:
         entry = self.assets.get(aid)
         return isinstance(entry, dict) and entry.get("kind") == kind
+
+    def _drawn_as(self, cid: str, aid: str) -> bool:
+        """Drawn, and for a group drawn as one (its prompt named the different people), not as one person."""
+        if not self.has(aid):
+            return False
+        person = self.story.cast.get(cid)
+        return not (person and person.group) or "different people" in str(self.assets[aid].get("note") or "")
 
     def figure(self, cast: str, pose: str, x: float, flip: bool, size: float) -> dict:
         """Where a person stands in a pose: footprint, head and hand, canvas px."""
@@ -736,6 +749,10 @@ class Build:
         else:
             y0 = top + top_pad * s
             headbox = (x - 0.1 * h, y0, x + 0.1 * h, y0 + 0.2 * h)
+        dc = pic.get("disc")
+        # the head as a disc under its crown: what a halo covers and what the wall around it is measured on
+        disc = (left + (1 - dc[0] if flip else dc[0]) * w, top + dc[1] * hh, dc[2] * hh) if dc else \
+            ((headbox[0] + headbox[2]) / 2, (headbox[1] + headbox[3]) / 2, (headbox[3] - headbox[1]) / 2)
         head = headbox[1]
         bands = pic.get("bands")
         hx, hy = (person.hands.get(pose) or hand_point(bands, person.facing))[:2]
@@ -751,7 +768,7 @@ class Build:
         else:
             rows = [(head, self.floor, *foot)]
         return {"w": w, "h": hh, "left": left, "right": left + w, "foot": foot, "rows": rows,
-                "head": head, "headbox": headbox, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
+                "head": head, "headbox": headbox, "disc": disc, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
 
     def head_share(self, pic: dict | None) -> float | None:
         """A picture's head size (the root of its box area) as a share of the picture height."""
@@ -910,11 +927,88 @@ class Build:
         elif problem and "middle" in problem and "blank" not in problem and "empty" not in problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the furniture only near the "
                       "left and right edges, the middle of the floor and the wall behind it clear.")
+        elif problem and "is bare" in problem and "blank" not in problem and "nearly empty" not in problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the place's things on the "
+                      "wall around the people (shelves, wares, pictures at both sides from chest height up and above "
+                      "the heads), only a small patch right behind the heads plain.")
         elif problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. The film lays a plain ground under it, but a full "
                       f"plate looks finished: draw {plate} again with more things in the place and a tinted, textured "
                       "floor down to the bottom edge.")
         return {**fill, "plate_h": self.W * pic["h"] / pic["w"], "rule": rule}
+
+    def head_band(self) -> tuple[float, float]:
+        """Where standing heads and hats are on a plate drawn at the canvas's shape: (top, bottom) shares of its
+        height."""
+        return (round((self.floor - 1.05 * self.fig_h) / self.H, 2), round((self.floor - 0.78 * self.fig_h) / self.H, 2))
+
+    def _plate_edges(self, plate: str, flip: bool = False):
+        """Where the plate draws something a head could merge with: its edges (the strongest of its colour channels) and
+        whatever is coloured well off its paper, at a quarter of the canvas scale; None when it is not drawn."""
+        cache = self.__dict__.setdefault("_edges", {})
+        if (plate, flip) in cache:
+            return cache[(plate, flip)]
+        entry, pic, out = self.assets.get(plate), self.picture(plate), None
+        if isinstance(entry, dict) and pic:
+            try:
+                from PIL import Image, ImageChops, ImageFilter, ImageOps
+                with Image.open(self.root / str(entry.get("path") or "")) as im:
+                    rgb = im.convert("RGB").resize((self.W // 4, max(1, round(self.W * pic["h"] / pic["w"]) // 4)))
+                bands = [c.filter(ImageFilter.FIND_EDGES) for c in rgb.split()]
+                out = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+                # a coloured mass behind a head (a dome, a curtain) merges with a dark hat as much as a line does
+                from .providers.draw import plate_fill
+                paper = (plate_fill(self.root / str(entry.get("path") or "")) or {}).get("paper") or "#ffffff"
+                off = ImageChops.difference(rgb, Image.new("RGB", rgb.size, paper)).split()
+                far = ImageChops.lighter(ImageChops.lighter(off[0], off[1]), off[2])
+                out = ImageChops.lighter(out, far.point(lambda v: 255 if v > HALO_FILL else 0))
+                if flip:
+                    out = ImageOps.mirror(out)
+            except (OSError, ValueError):
+                out = None
+        cache[(plate, flip)] = out
+        return out
+
+    def head_busy(self, sset: dict | None, cast: str, pose: str, x: float, flip: bool, size: float) -> float:
+        """How busy the wall is right around a head (and its hat): the share of a ring just outside it where the plate
+        draws an edge. A line or a coloured shape there merges with the head's outline; behind the head it is hidden."""
+        edges = self._plate_edges(sset["plate"], bool(sset.get("flip"))) if sset else None
+        if edges is None:
+            return 0.0
+        cx, cy, r = self.figure(cast, pose, x, flip, size)["disc"]
+        cx, cy, r = cx / 4, cy / 4, r / 4
+        x0, y0 = max(0, int(cx - HALO_RING * r)), max(0, int(cy - HALO_RING * r))
+        x1, y1 = min(edges.width, int(cx + HALO_RING * r) + 1), min(edges.height, int(cy + HALO_RING * r) + 1)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            return 0.0
+        px = edges.crop((x0, y0, x1, y1)).load()
+        hit = n = 0
+        for j in range(y1 - y0):
+            for i in range(x1 - x0):
+                d = math.hypot(x0 + i + 0.5 - cx, y0 + j + 0.5 - cy) / max(r, 1e-6)
+                if 1.0 <= d <= HALO_RING:
+                    n += 1
+                    hit += px[i, j] >= HALO_EDGE
+        return hit / n if n else 0.0
+
+    def _busy_poses(self, sset: dict | None, p: dict) -> set[str]:
+        """The poses whose head stands over a busy wall at any of their beats (a walk never gets a halo)."""
+        out = set()
+        for b in p["beats"]:
+            if b["pose"] in out or not self.picture(f"{p['cast']}_{b['pose']}"):
+                continue
+            x = self.x_at(p, b["t"] + 1e-6)
+            if self.head_busy(sset, p["cast"], b["pose"], x, b["flip"], p["size"]) > HALO_BUSY:
+                out.add(b["pose"])
+        return out
+
+    def _halo(self, cast: str, pose: str) -> list[float] | None:
+        """A head's halo on its own drawing, unmirrored: [x, y, r] as shares of the picture (r of its height)."""
+        pic = self.picture(f"{cast}_{pose}")
+        disc = (pic or {}).get("disc")
+        if not disc:
+            return None
+        return [disc[0], disc[1], round(HALO_R * disc[2], 4)]
 
     def _ground(self, sset: dict | None, bare: bool) -> dict | None:
         """Where the stage lays its own ground (a tint from y to the bottom edge) and whether it washes the backdrop:
@@ -1020,6 +1114,7 @@ class Build:
         self._beats(n, sc, people)
         self._things(n, sc, people)
         self._shots(n, sc, people)
+        self._never_empty(n, people)
         self._words(n, sc, people)
         self._marks(n, sc, people)
         for k, snd in enumerate(sc.sounds, 1):
@@ -1144,6 +1239,70 @@ class Build:
         stride, step = 0.28 * h, 6
         frames = max(step, math.ceil(abs(x1 - x0) / max(1.0, stride)) * step)
         return frames / self.fps
+
+    def _body_w(self, p: dict) -> float:
+        """How wide a person is while walking: their step drawing, else a standing figure."""
+        person = self.story.cast[p["cast"]]
+        h = self.fig_h * person.size * p["size"]
+        walk = [w for w in self.walk_drawings(p["cast"]) if self.picture(f"{p['cast']}_{w}")]
+        return self.figure(p["cast"], walk[0], 0.0, False, p["size"])["w"] if walk else 0.35 * h
+
+    def _others_seen(self, people: dict, p: dict, t: float, cut: dict) -> bool:
+        """Whether someone besides p stands inside the frame of cut at t."""
+        half = self.W / (2 * cut["z"])
+        for q in people.values():
+            if q is p or not (q["on"] <= t + 1e-6 and (q["off"] is None or q["off"] > t)
+                              and t < q.get("exit_t", math.inf)):
+                continue
+            if abs(self.x_at(q, t) - cut["x"]) < half:
+                return True
+        return False
+
+    def _never_empty(self, n: int, people: dict) -> None:
+        """A picture never shows an empty room: someone who walks in alone is already partly inside the safe area on
+        the first frame (mostly, in a short picture) and walks the rest of the way, and someone who walks out alone
+        holds the pose, then walks at their own pace so the cut comes as they reach the safe area's edge."""
+        a, b = self.spans[n]
+        safe = self.profile.safe
+        for p in people.values():
+            bw = self._body_w(p)
+            h = self.fig_h * self.story.cast[p["cast"]].size * p["size"]
+            for w in p["walks"]:
+                if w["kind"] != "enter":
+                    continue
+                cut = self._cut_at(w["t0"])
+                if self._others_seen(people, p, w["t0"], cut):
+                    continue
+                long = b - w["t0"] >= 2.0
+                # a longer picture has time for a real entrance: from half in, else from three quarters in
+                inset = 0.0 if long else 0.25 * bw
+                lo = cut["x"] + (safe.x - self.W / 2) / cut["z"] + inset
+                hi = cut["x"] + (safe.x + safe.w - self.W / 2) / cut["z"] - inset
+                x0 = max(w["x0"], lo) if w["x0"] < w["x1"] else min(w["x0"], hi)
+                if (x0 - w["x1"]) * (w["x0"] - w["x1"]) <= 0:
+                    continue                    # the mark itself is at the frame's edge: walking in stays as written
+                # a shorter way in is still walked for a moment, not one hop
+                d = max(self.walk_s(x0, w["x1"], h), min(ENTER_LONG_S if long else ENTER_MIN_S, (b - w["t0"]) / 2))
+                start = next((bt for bt in p["beats"] if bt.get("start") and abs(bt["t"] - w["t1"]) < 1e-6), None)
+                w["x0"], w["t1"] = x0, w["t0"] + d
+                if start is not None:
+                    start["t"] = w["t1"]
+            if "exit_t" not in p:
+                continue
+            t = p["exit_t"]
+            cut = self._cut_at(b - 1e-3)
+            if self._others_seen(people, p, max(t, b - 1e-3), cut):
+                continue
+            x, to = self.x_at(p, t), p["exit_to"]
+            # mostly in: the centre a quarter body short of the safe area's edge it walks to
+            edge = safe.x + safe.w if to > x else safe.x
+            limit = cut["x"] + (edge - self.W / 2) / cut["z"] - math.copysign(0.25 * bw, to - x)
+            if (limit - x) * (to - x) <= 0:
+                continue
+            # at their own pace, never stretched into a slide: the pose holds until the walk ends on the cut
+            d = self.walk_s(x, limit, h)
+            if t + d < b - 1e-6:
+                p["exit_t"], p["exit_to"], p["exit_d"] = b - d, limit, d
 
     def _beats(self, n: int, sc: Scene, people: dict) -> None:
         name = f"scene {sc.id}"
@@ -2436,15 +2595,19 @@ class Build:
         from . import stock
         for cid, person in self.story.cast.items():
             want = list(dict.fromkeys(person.poses))
-            absent = [p for p in want if not self.has(f"{cid}_{p}")]
+            # a group's drawings made before it was one (a sheet of one person) are drawn again
+            absent = [p for p in want if not self._drawn_as(cid, f"{cid}_{p}")]
             who = person.who.rstrip(".")
             sheet = f"{cid}_sheet"
             for p in want:
                 if p in person.draw:
                     for row in self._pose_rows(cid, person, p, look):
                         rep.prompts[row["id"]] = row
-            if look and person.views and not person.pair:
-                rep.prompts[sheet] = stock.sheet_picture({"id": cid, "who": who}, look, self.has("look_sheet"))
+            if (look or person.group) and person.views and not person.pair:
+                # a group's sheet is its own drawing even without a look: a catalogue pose would draw one person
+                rep.prompts[sheet] = stock.sheet_picture({"id": cid, "who": who, "group": person.group},
+                                                         look or {"character": ""}, self.has("look_sheet"))
+                rep.prompts[sheet]["prompt"] = rep.prompts[sheet]["prompt"].strip()
             if not absent:
                 continue
             missing += [f"{cid}_{p}" for p in absent]
@@ -2455,7 +2618,7 @@ class Build:
                                   f"who={json.dumps(who, ensure_ascii=False)})")
             if other:
                 rows = []
-                if sheet in rep.prompts and not self.has(sheet):
+                if sheet in rep.prompts and not self._drawn_as(cid, sheet):
                     rows.append(rep.prompts[sheet])
                     missing.append(sheet)
                 for p in other:
@@ -2476,8 +2639,9 @@ class Build:
                     from .stock import PLATE_FLOOR
                     floor = str((look or {}).get("floor") or "").strip() or PLATE_FLOOR
                     desc = what.rstrip(".") if what else f"{sid.replace('_', ' ')}, {aid}"
-                    from .providers.draw import PLATE_CLEAR, PLATE_EMPTY_FLOOR
-                    row = {"id": aid, "prompt": f"{desc}. {PLATE_EMPTY_FLOOR} {floor} {PLATE_CLEAR}"
+                    from .providers.draw import PLATE_CLEAR, PLATE_EMPTY_FLOOR, plate_heads
+                    heads = plate_heads(*self.head_band())
+                    row = {"id": aid, "prompt": f"{desc}. {PLATE_EMPTY_FLOOR} {floor} {PLATE_CLEAR} {heads}"
                                                 + (f" {look['set']}" if look else "")}
                     rep.prompts[aid] = row
                 if self.has(aid):
@@ -2601,13 +2765,17 @@ class Build:
         if person.wears.get(p):
             entry["wears"] = person.wears[p]
         if look:
-            return stock.pictures_for("pose", entry, look, True, {"id": cid, "who": who})
+            return stock.pictures_for("pose", entry, look, True, {"id": cid, "who": who, "group": person.group})
         held = f", holding only {entry['hold']}" if entry.get("hold") else ""
         beside = f", with {entry['beside']}" if entry.get("beside") else ", alone"
         if entry.get("wears"):
             who = stock.CAST_WEARS.format(who=who, wears=entry["wears"])
+        if person.group:
+            who = stock.GROUP_WHO.format(n=person.group, who=who)
+            beside = beside.replace("alone", "bunched close together in two staggered rows as one group")
         return [{"id": f"{cid}_{p}", "prompt": f"{who}, {entry['pose']}{held}, the whole figure from head to "
                  f"feet{beside}", "style_ref_asset": f"{cid}_sheet", "cutout": True,
+                 **({"size": stock.GROUP_SIZE} if person.group else {}),
                  **({"hold_asset": entry["hold_asset"]} if "hold_asset" in entry else {})}]
 
     def walk_drawings(self, cid: str) -> list[str]:
@@ -2641,6 +2809,15 @@ class Build:
                     scale = self.pose_k(p["cast"], pose) if info else 1.0
                     poses[pose] = {"pic": pic(aid), **twins, "feet": _r(info["feet"], 3) if info else 0.5,
                                    **({"scale": round(scale, 4)} if scale != 1 else {}), "drawn": self.has(aid)}
+                # a soft patch of paper behind a head over a busy wall keeps the hat from merging with what is drawn
+                # there; a group is many heads, so it never gets one
+                busy = set() if person.group else self._busy_poses(out["set"], p)
+                for pose in busy - set(self.walk_drawings(p["cast"])):
+                    halo = self._halo(p["cast"], pose)
+                    if halo:
+                        poses[pose]["halo"] = halo
+                halo_paper = (((out["set"] or {}).get("fill") or {}).get("paper") or "#fbf7ee") \
+                    if any("halo" in row for row in poses.values()) else None
                 def glide(t: float) -> dict:
                     # someone holding a thing moves in that drawing: walk drawings have empty hands
                     return {"glide": True} if self._state(p, t + 1e-6)["pose"] in person.holds else {}
@@ -2648,7 +2825,8 @@ class Build:
                           "x1": _r(w["x1"]), **glide(w["t1"] if w["kind"] == "enter" else w["t0"])}
                          for w in p["walks"]]
                 if "exit_t" in p:
-                    d = self.walk_s(self.x_at(p, p["exit_t"]), p["exit_to"], self.fig_h * person.size * p["size"])
+                    d = p.get("exit_d") or self.walk_s(self.x_at(p, p["exit_t"]), p["exit_to"],
+                                                       self.fig_h * person.size * p["size"])
                     walks.append({"kind": "exit", "at": T(p["exit_t"]), "end_at": T(p["exit_t"] + d),
                                   "x0": _r(self.x_at(p, p["exit_t"])), "x1": _r(p["exit_to"]), **glide(p["exit_t"])})
                 people.append({
@@ -2662,6 +2840,7 @@ class Build:
                     "nods": [{"at": T(n["t"])} for n in p["nods"]], "walks": walks,
                     "on_at": T(p["on"]), "enter": p["enter"] or "none",
                     "off_at": T(p["off"]) if p["off"] is not None else None, "exit": p["exit"] or "none",
+                    **({"halo": halo_paper} if halo_paper else {}),
                 })
             items = [{"id": it["id"], "prop": it["prop"], "pic": pic(it["asset"]), "drawn": self.has(it["asset"]),
                       "w": _r(it["w"]), "h": _r(it["h"]), "x": _r(it["x"]), "y": _r(it["y"]), "at": T(it["t"]),

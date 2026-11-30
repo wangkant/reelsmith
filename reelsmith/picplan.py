@@ -5,6 +5,7 @@ the hands. Drawing goes in two steps (places, sheets and three key moments first
 render is followed by one sentence per review sheet before the next render."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import math
@@ -28,6 +29,19 @@ PLACE_SHARE = 0.4               # of the film's time, one place at most
 CARD_MAX_HAN, CARD_MAX_WORDS = 6, 3
 KEY_MOMENTS = 3                 # moments drawn with the places and sheets, before the rest
 SIZE_ONE, SIZE_TWO, SIZE_ASIDE = 1.0, 0.9, 1.15
+GROUP_ASPECT = 1.0              # a group is drawn square (stock.GROUP_SIZE): undrawn, staged as wide as that
+GROUP_FILL = 0.95               # of the safe area's width: as wide as a group stands
+_CROWD = r"(?:crowd|group|throng|mob|gang|band|bunch|audience|onlookers|bystanders|spectators)"
+_PEOPLE = (r"(?:men|women|people|onlookers|children|kids|boys|girls|guards|soldiers|friends|workers|tourists|visitors|"
+           r"ladies|gentlemen|policemen|officers|detectives|neighbours|neighbors|villagers|nuns|monks|sisters|brothers)")
+# a "who" that is several people: a crowd word or a count of people as its subject, not one person who meets some
+GROUP_WORDS = re.compile(rf"^\s*(?:(?:a|an|the|some)\s+)?(?:[\w-]+\s+){{0,2}}?{_CROWD}\b|"
+                         rf"^\s*(?:the\s+)?(?:two|three|four|five|six|several|many|some|a few|a pair of|a couple of)\s+"
+                         rf"(?:[\w-]+\s+){{0,2}}?{_PEOPLE}\b", re.I)
+GROUP_NAMED = re.compile(rf"\b{_CROWD}\b", re.I)
+GROUP_SAME = re.compile(r"\b(?:identical|same|matching|alike|uniform(?:ed|s)?|look-?alikes?|twins?)\b", re.I)
+GROUP_EXAMPLE = ('"crowd": {"name": "", "who": "a gawking crowd: a tall thin man in a top hat, a short plump woman in a '
+                 'bonnet, a boy in a flat cap, an old man with white whiskers", "group": 4}')
 DRAW_STATE = Path("build") / "drawing.json"
 LOOK_STATE = Path("build") / "looks.json"
 # words that show nothing on their own: a picture made only of them is a person standing there
@@ -290,11 +304,25 @@ def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
             place_now = next(iter(sc.sets))
         for who in [p.who] + ([p.with_.who] if p.with_ else []):
             if who not in sc.cast:
-                d.err(f'{at} "who": "{who}" is not in cast ({", ".join(sc.cast)}).')
+                many = f' Several people seen as one are one cast entry with "group": {GROUP_EXAMPLE}, and "who": ' \
+                       '"crowd" here.' if GROUP_WORDS.search(who.replace("_", " ")) else ""
+                d.err(f'{at} "who": "{who}" is not in cast ({", ".join(sc.cast)}).{many}')
                 bad = True
         if p.with_ and p.with_.who == p.who:
             d.err(f'{at} "with" names {p.who} again: "with" is the second person in the picture.')
             bad = True
+        for who in [p.who] + ([p.with_.who] if p.with_ else []):
+            group = who in sc.cast and sc.cast[who].group
+            if group and p.with_:
+                # a group is one wide drawing that fills the frame: another person beside it stands off the edge
+                other = p.with_.who if who == p.who else p.who
+                d.err(f'{at}: {who} is a group, one wide drawing that fills its picture, so it takes no "with". Make '
+                      f"it two pictures: one of {who} doing it together, then one of {other} reacting.")
+                bad = True
+            elif group and (WALK_IN.search(p.does or "") or WALK_OFF.search(p.does or "")):
+                d.err(f'{at}: {who} is a group, one drawing of them standing together, so it cannot walk in or off: '
+                      'write what they do where they stand, like "gawk and point at the empty wall".')
+                bad = True
         for tid in (p.holds, p.with_.holds if p.with_ else None, p.thing, p.by):
             if tid is not None and tid not in sc.things:
                 d.err(f'{at}: "{tid}" is not in things ({", ".join(sc.things) or "none yet"}): add it to things with '
@@ -513,6 +541,50 @@ def check(d) -> None:
                   'something, and why, like "rubs his hands together, grinning greedily" or "holds the letter up to '
                   'the lamp, squinting"; a raised hand, a pointing finger or holding the thing is not a moment.')
     _looks(d)
+    _groups(d)
+
+
+def _groups(d) -> None:
+    """Several people seen together are one cast entry with "group", drawn as one picture of different people: a
+    "who" naming a crowd without it, or one person split into numbered entries, is refused with the fix."""
+    sc = d.script
+    for cid, c in sc.cast.items():
+        if not c.group and GROUP_WORDS.search(c.who):
+            d.err(f'cast.{cid} "who" ("{c.who[:60]}") is several people, but its model sheet would draw one person and '
+                  f'the film would show copies of him. Write "group": <how many, 2-6> and say in "who" how each one '
+                  f'looks different (height, hat, clothes), e.g. {GROUP_EXAMPLE}; the group is one drawing, staged as '
+                  "one wide figure.")
+        elif not c.group and GROUP_NAMED.search(c.who):
+            d.warn(f'cast.{cid} "who" ("{c.who[:60]}") names a group. If {cid} is one person, this is fine; if {cid} '
+                   f'is several people seen together, write "group": <how many> and how each one differs, e.g. '
+                   f"{GROUP_EXAMPLE}.")
+        elif c.group and GROUP_SAME.search(c.who):
+            d.err(f'cast.{cid} is a group of {c.group} but "who" ("{c.who[:60]}") makes them alike '
+                  f'("{GROUP_SAME.search(c.who).group(0)}"), so the drawing shows copies: give each one their own '
+                  f"height, hat and clothes, e.g. {GROUP_EXAMPLE}.")
+        elif c.group and _described(c.who) < min(c.group, 4):
+            d.err(f'cast.{cid} is a group of {c.group} but "who" ("{c.who[:60]}") describes {_described(c.who)} of '
+                  f"them: name at least {min(c.group, 4)}, each by height, hat and clothes, separated by commas, e.g. "
+                  f"{GROUP_EXAMPLE}.")
+    stems: dict[str, list[str]] = {}
+    for cid in sc.cast:
+        m = re.fullmatch(r"([a-z_]+?)_?\d+", cid)
+        if m:
+            stems.setdefault(m.group(1), []).append(cid)
+    for stem, ids in stems.items():
+        whos = [sc.cast[i].who for i in ids]
+        # numbered people told apart (louis14 and louis16, two kings) are not one group
+        alike = all(difflib.SequenceMatcher(None, whos[0].lower(), w.lower()).ratio() > 0.8 for w in whos[1:])
+        if len(ids) >= 2 and (alike or any(GROUP_WORDS.search(w) or GROUP_NAMED.search(w) for w in whos)):
+            d.err(f"cast {', '.join(ids)} are one group split into entries: a picture shows at most two people, so "
+                  f'they never stand together. Write one entry "{stem}" with "group": {len(ids)} and each one '
+                  f'described in its "who", e.g. {GROUP_EXAMPLE}, and "who": "{stem}" in the pictures.')
+
+
+def _described(who: str) -> int:
+    """How many people a group's "who" describes: its pieces after a colon, split at commas, semicolons and "and"."""
+    tail = who.split(":", 1)[1] if ":" in who else who
+    return len([x for x in re.split(r",|;|\band\b", tail) if len(x.strip()) > 3])
 
 
 def _places(d) -> None:
@@ -716,7 +788,6 @@ class Stager:
         self.pairs: dict[tuple, str] = {}
         self.shrink: dict[str, float] = {}
         self.wider: dict[str, float] = {}
-        self.inks: dict = {}
         self.broad: set[str] = set()
         self.grow: dict[str, float] = {}            # scenes of one wide drawing, framed a little wider
         self.untagged: set[str] = set()
@@ -814,7 +885,9 @@ class Stager:
             scenes.append(self._scene(run, prev_where, tags))
             prev_where = run[0].where
         last = pics[-1]
-        if not last.figure and not last.other and len(scenes[-1]["shots"]) and last.t1 - last.t0 > 1.6:
+        # the last picture ends close on its person, unless they walk off in it (a close shot after they left)
+        leaves = "exit" in scenes[-1]["people"].get(last.who, {})
+        if not last.figure and not last.other and len(scenes[-1]["shots"]) and last.t1 - last.t0 > 1.6 and not leaves:
             scenes[-1]["shots"].append({"shot": "close", "of": last.who, "on": _anchor(last, 0.8)})
         cast = {}
         for cid, c in self.sc.cast.items():
@@ -823,6 +896,8 @@ class Stager:
                 continue
             entry = {"name": c.name, "role": c.role, "who": c.who, "poses": mine,
                      "draw": dict(sorted(self.drawn[cid].items())), "views": dict(sorted(self.views[cid].items()))}
+            if c.group:
+                entry["group"] = c.group
             if self.held.get(cid):
                 entry["holds"] = dict(sorted(self.held[cid].items()))
             if self.beside.get(cid):
@@ -909,14 +984,28 @@ class Stager:
         if p.figure or not p.other:
             side = any(q.bubble or q.thing for q in run)
             cid = self._cast(p)[0]
-            if side:
+            group = self._group(cid)
+            if side and not group:
                 return {cid: 0.3}
-            if sid in self.roomy:
+            if sid in self.roomy and not group:
                 return {cid: 0.4}
             fig = _figure(self.d.b, cid, p.pose, False, size)
+            if group and not self.d.b.picture(f"{cid}_{p.pose}"):
+                # not drawn yet: staged as wide as its drawing will be, so drawing it moves nobody
+                fig = {**fig, "w": GROUP_ASPECT * fig["h"], "left": -GROUP_ASPECT * fig["h"] / 2,
+                       "right": GROUP_ASPECT * fig["h"] / 2}
+            if group:
+                # a group fills the safe area's width (seen wide, it would otherwise stand small beside the people of
+                # the mid shots), its heads kept under the platform's UI
+                bld = self.d.b
+                safe = bld.profile.safe
+                tall = (bld.floor - safe.y) / max(1.0, fig["h"])
+                k = self.grow.setdefault(sid, max(0.5, min(1.35, tall, GROUP_FILL * safe.w / max(1.0, fig["w"]))))
+                self.broad.add(sid)
+                return {cid: round(0.5 - k * (fig["left"] + fig["right"]) / 2 / self.d.W, 3)}
             if p.figure or fig.get("w", 0) > 0.7 * fig.get("h", 1):
-                # a wide drawing (two people, a crowd) stands with its middle in the middle, not its feet, and as big
-                # as the frame's width allows, since it is seen wide
+                # a wide drawing (two people) stands with its middle in the middle, not its feet, and as big as the
+                # frame's width allows, since it is seen wide
                 self.broad.add(sid)
                 k = self.grow.setdefault(sid, max(1.0, min(1.35, 0.8 * self.d.W / max(1.0, fig["w"]))))
                 fig = _figure(self.d.b, cid, p.pose, False, size * k)
@@ -932,43 +1021,26 @@ class Stager:
         self.sides[frozenset((left, right))] = left
         return {left: 0.5 - half, right: 0.5 + half}
 
+    def _group(self, cid: str) -> int:
+        c = self.sc.cast.get(cid)
+        return int(c.group or 0) if c is not None else 0
+
     def _quiet_x(self, where: str, cid: str, pose: str, size: float) -> float:
-        """Where one person stands: the middle, or a little aside when the place's wall is busy behind the middle
-        (hooks, a framed picture) and quiet there, so the head never merges with what hangs behind it."""
+        """Where one person stands: the middle, or a little aside when the place's wall is busy around the head there
+        (hooks, a frame, a lamp, a dome in the window) and quiet aside, measured as the film measures it for a halo, so
+        the head is moved off what it would merge with before it is given a rim."""
         bld = self.d.b
-        ink = self._ink(where)
-        if ink is None:
-            return 0.5
-        fig = _figure(bld, cid, pose, False, size)
-        hb = fig.get("headbox") or (-0.1 * bld.fig_h, bld.floor - bld.fig_h, 0.1 * bld.fig_h, bld.floor)
-        w, h = ink.size
+        plate = {"plate": f"{where}_plate"}
         best = None
         for x in (0.5, 0.42, 0.58, 0.36, 0.64):
-            px = x * self.d.W
-            box = (int((px + hb[0] - 0.06 * bld.fig_h) / self.d.W * w), int((hb[1] - 0.08 * bld.fig_h) / self.d.H * h),
-                   int((px + hb[2] + 0.06 * bld.fig_h) / self.d.W * w), int(hb[3] / self.d.H * h))
-            part = ink.crop(box)
-            dark = sum(part.histogram()[:110]) / max(1, part.width * part.height)
-            score = dark + 0.02 * abs(x - 0.5) / 0.14        # the middle wins a near tie
+            try:
+                busy = bld.head_busy(plate, cid, pose, x * self.d.W, False, size)
+            except KeyError:
+                return 0.5
+            score = busy + 0.03 * abs(x - 0.5) / 0.14        # the middle wins a near tie
             if best is None or score < best[0]:
                 best = (score, x)
         return best[1]
-
-    def _ink(self, where: str):
-        """The place's plate in grey, canvas-shaped, or None when it is not drawn yet."""
-        if where in self.inks:
-            return self.inks[where]
-        out = None
-        entry = (self.d.b.assets or {}).get(f"{where}_plate")
-        if isinstance(entry, dict):
-            try:
-                from PIL import Image
-                with Image.open(Path(self.d.root) / str(entry.get("path") or "")) as im:
-                    out = im.convert("L").resize((self.d.W // 4, self.d.H // 4))
-            except OSError:
-                out = None
-        self.inks[where] = out
-        return out
 
     def _order(self, p: Pic) -> tuple[str, str]:
         """Left and right of two people: the sides they had when last seen together, so a cut never swaps them."""
@@ -1008,12 +1080,15 @@ class Stager:
             scene["touch"] = [[first.who, first.other]]
         # someone who walks in comes from the near side; someone who walks off leaves by it
         for key, text in ((first.who, first.does), (first.other, first.odoes)):
-            if key in people and text and WALK_IN.search(text) and not first.figure and (first.n, first.k) != (1, 1):
+            # a group has no step drawings: it is there when the picture opens
+            if key in people and text and WALK_IN.search(text) and not first.figure and (first.n, first.k) != (1, 1) \
+                    and not self._group(key):
                 side = "off_left" if people[key]["at"] <= 0.5 else "off_right"
                 people[key]["enter"] = {"by": "walk", "from": side}
         for p in run:
             for key, text in ((p.who, p.does), (p.other, p.odoes)):
-                if key in people and text and WALK_OFF.search(text) and not p.figure and p is run[-1]:
+                if key in people and text and WALK_OFF.search(text) and not p.figure and p is run[-1] \
+                        and not self._group(key):
                     side = "off_right" if people[key]["at"] >= 0.5 else "off_left"
                     people[key]["exit"] = {"by": "walk", "on": _anchor(p, min(0.5, (p.t1 - p.t0) / 3)), "to": side}
         heads = list(xs)
@@ -1484,6 +1559,7 @@ def _sheet_sigs(root: Path, spans: list[tuple[float, float]], pics: list[Pic]) -
     so a fix is known by what changed on the sheet it fixes."""
     story = _read(root, Path(S.STORY_FILE))
     assets = D.read_raw(Path(root)).get("assets") or {}
+    compiled = (S.compiled_of(Path(root)) or {}).get("scenes") or []
     out = []
     for a, b in spans:
         mine = [p for p in pics if p.t0 < b and (p.t1 or p.t0 + 2) > a]
@@ -1508,7 +1584,12 @@ def _sheet_sigs(root: Path, spans: list[tuple[float, float]], pics: list[Pic]) -
                     files[aid] = (Path(root) / str(entry.get("path") or "")).stat().st_mtime_ns
                 except OSError:
                     pass
-        out.append({"from_s": round(a, 2), "to_s": round(b, 2), "rows": rows, "files": files,
+        # how the tool stages the sheet's lines (where people stand, rims, walks): a better stage is a fix too
+        lines = {p.n for p in mine}
+        staged = [sc for sc in compiled if isinstance(sc, dict)
+                  and (m := re.fullmatch(r"l(\d+)[a-j]?", str(sc.get("id")))) and int(m.group(1)) in lines]
+        stage = hashlib.sha1(json.dumps(staged, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        out.append({"from_s": round(a, 2), "to_s": round(b, 2), "rows": rows, "files": files, "stage": stage,
                     "long": [f"{p.place} {p.t0:.1f}-{p.t1:.1f} s" for p in mine if p.t1 - p.t0 > 2.4
                              and not cast.get(p.figure or p.who, {}).get("pair")]})
     return out
@@ -1516,7 +1597,7 @@ def _sheet_sigs(root: Path, spans: list[tuple[float, float]], pics: list[Pic]) -
 
 def render_gate(root: Path) -> str | None:
     """Why a render is refused: the last render's sheets are not answered, or none of the sheets answered with a
-    problem changed (a row on it, a drawing or a place it shows)."""
+    problem changed (a row on it, a drawing or a place it shows, or how the tool stages its lines)."""
     if not picture_mode(root):
         return None
     last = _read(root, LOOK_STATE)
@@ -1538,12 +1619,15 @@ def render_gate(root: Path) -> str | None:
                     "drawing again, change the place, or change the picture row and direct again; then render.")
         return None
     now = _sheet_sigs(root, [(s["from_s"], s["to_s"]) for s in sigs], _pictures(root))
-    same = [k for k in wrong if 1 <= int(k) <= len(sigs)
-            and (now[int(k) - 1]["rows"], now[int(k) - 1]["files"]) == (sigs[int(k) - 1]["rows"],
-                                                                        sigs[int(k) - 1]["files"])]
+    def unchanged(k: int) -> bool:
+        was, new = sigs[k - 1], now[k - 1]
+        same_rows = (new["rows"], new["files"]) == (was["rows"], was["files"])
+        return same_rows and ("stage" not in was or new["stage"] == was["stage"])
+    same = [k for k in wrong if 1 <= int(k) <= len(sigs) and unchanged(int(k))]
     if same:
         return ("nothing changed on " + "; ".join(f"sheet {k} ({wrong[k]})" for k in same[:4]) + ": a render is "
-                "taken as a fix only when a picture row of that sheet, a drawing or a place it shows changed. Draw the "
+                "taken as a fix only when a picture row of that sheet, a drawing or a place it shows, or how its "
+                "lines are staged changed. Draw the "
                 'drawing again (draw_many(p, [{"id": "<its id>", "fix": "<what was wrong>"}])), or change the picture '
                 'row and direct again; or, if it cannot be fixed, answer that sheet again with story(p, "seen") as '
                 '"keep: <why it stays as it is>".')

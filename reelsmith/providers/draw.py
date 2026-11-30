@@ -399,17 +399,36 @@ def feet_of(path: Path, band: float = FEET_BAND) -> float | None:
 
 
 _HEADS: dict = {}
+_CROWNS: dict = {}
+HEAD_TOP, HEAD_CROWN = 0.12, 0.06   # of the figure's height: the bands that set how wide the head is
+
+
+def head_disc(path: Path) -> tuple[float, float, float] | None:
+    """The head as a disc for a halo: (x, y) of its middle as shares of the picture's width and height and its radius
+    as a share of the height. Centred under the crown, so a hand or a thing touching the head never pulls it aside."""
+    box = head_of(path)
+    if box is None:
+        return None
+    mid = _CROWNS.get(_head_key(path))
+    mid = (box[0] + box[2]) / 2 if mid is None else min(max(mid, box[0]), box[2])
+    return round(mid, 4), round((box[1] + box[3]) / 2, 4), round((box[3] - box[1]) / 2, 4)
+
+
+def _head_key(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return str(path), st.st_size, st.st_mtime_ns
 
 
 def head_of(path: Path) -> tuple[float, float, float, float] | None:
     """A cut-out figure's head as (left, top, right, bottom) shares of its picture: the topmost solid blob left when
     every line thinner than a head is worn away (so a staff, a raised arm or a hat brim is not taken for it); None
     for a picture without alpha or without such a blob."""
-    try:
-        st = path.stat()
-    except OSError:
+    key = _head_key(path)
+    if key is None:
         return None
-    key = (str(path), st.st_size, st.st_mtime_ns)
     if key in _HEADS:
         return _HEADS[key]
     _HEADS[key] = None
@@ -451,12 +470,17 @@ def head_of(path: Path) -> tuple[float, float, float, float] | None:
                 seen.add(j)
                 todo.append(j)
     y0 = min(c // w for c in cells)
-    upper = [c % w for c in cells if c // w <= y0 + 0.12 * tall]
+    # merged sideways into a hand at the ear or a thing held up beside the face: no wider than the crown and a brim
+    crown = [c % w for c in cells if c // w <= y0 + HEAD_CROWN * tall]
+    lo, hi = min(crown) - size / 2, max(crown) + size / 2
+    upper = [c % w for c in cells if c // w <= y0 + HEAD_TOP * tall and lo <= c % w <= hi]
     across = max(upper) - min(upper) + 1 + size
     # merged into the shoulders: a head is about as tall as it is wide
     y1 = min(max(c // w for c in cells), y0 + 1.15 * across - size)
-    xs = [c % w for c in cells if c // w <= y1]
-    grow = size / 2                               # give back what the wearing took off the edge
+    xs = [c % w for c in cells if c // w <= y1 and lo <= c % w <= hi]
+    tip = [c % w for c in cells if c // w <= y0 + 0.5 * HEAD_CROWN * tall]
+    _CROWNS[key] = round((min(tip) + max(tip) + 1) / 2 / w, 4)
+    grow = size / 2                              # give back what the wearing took off the edge
     out = (max(0.0, (min(xs) - grow) / w), max(0.0, (y0 - grow) / h), min(1.0, (max(xs) + 1 + grow) / w),
            min(1.0, (y1 + 1 + grow) / h))
     _HEADS[key] = tuple(round(v, 4) for v in out)
@@ -467,7 +491,10 @@ def head_of(path: Path) -> tuple[float, float, float, float] | None:
 # tint, the upper half real things, and the paper must still show. Calibrated on an approved film's plates (floor
 # pixels 10+ luminance under the paper: 0.99-1.0, painted share 0.00-0.15), kept stock (1.0, 0.02-0.07), a faint floor
 # (0.08), blank plates (0.03) and over-painted ones (painted 0.63-0.69)
-PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15}
+PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15, "wall": 0.08}
+# wall: share of things on the wall a mid shot shows around the people; a shop drawn bare in the middle 0.04, a blank
+# steppe 0.03, a museum hall 0.15, rooms and streets 0.28-0.83
+WALL = (0.25, 0.12, 0.75)            # x0, y0, x1 shares: the wall around the people, down to just above the floor line
 # middle: drawn share behind the standing bodies; an open steppe 0.12, a skeleton display 0.18, a table 0.32, a bed 0.69
 PLATE_TINT, PLATE_THING = 10, 14     # floor: luminance this far under the paper; things: a channel this far off it
 PLATE_STRONG = 90                    # a pixel is painted when its channels spread this far (a strong colour)
@@ -476,6 +503,23 @@ MIDDLE = (0.3, 0.36, 0.7, 0.52)      # x0, y0, x1, y1 shares: behind the bodies 
 PLATE_CLEAR = ("Keep the middle half of the picture's width clear from the floor up to head height: no furniture, "
                "table, bed, statue or display stands there and nothing hangs low on the wall behind it; furniture "
                "and large things stand only near the left and right edges or high on the back wall.")
+
+
+def plate_heads(top: float = 0.18, bottom: float = 0.3) -> str:
+    """The plate prompt's words for where heads stand (`top` to `bottom`, shares of the height): a small plain patch
+    there, so a hat never merges with what hangs behind it, and a full wall around it, so a mid shot still shows the
+    place."""
+    return (f"Only a small patch of the back wall is plain: where standing people's heads will be, from {top:.0%} to "
+            f"{bottom:.0%} of the picture's height from the top, in the middle third of its width; never a hook, a "
+            "frame, a lamp or a window in that patch, never right behind a head. Everywhere else the wall is full of "
+            "the place's things: shelves, wares, pictures and lamps right up to both sides of that patch from chest "
+            "height up, and above it, so a close view of a person still shows where they are.")
+
+
+PLATE_HEADS = plate_heads()
+PLATE_WALL = ("The wall around where people stand is never bare: shelves, wares, pictures, lamps and signs fill it on "
+              "both sides of the middle from chest height up and above head height; only a small patch right behind "
+              "the heads stays plain.")
 PLATE_EMPTY_FLOOR = ("Nothing stands on the floor: every piece of furniture and every object hangs on the wall or is "
                      "built into it.")
 PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The place fills the upper half with real "
@@ -539,8 +583,13 @@ def plate_fill(path: Path, floor_from: float = PLATE_RULE["from"]) -> dict | Non
     mid = [c for y in range(int(MIDDLE[1] * H), int(MIDDLE[3] * H))
            for c in px[y * W + int(MIDDLE[0] * W):y * W + int(MIDDLE[2] * W)]]
     middle = sum(1 for c in mid if lum(c) < PLATE_INK or (max(c) - min(c) > 70 and lum(c) < 200)) / max(1, len(mid))
+    # what a mid shot shows around the people: a wall left bare there reads as an empty room
+    wall = [c for y in range(int(WALL[1] * H), max(int(WALL[1] * H) + 1, int((floor_from - 0.04) * H)))
+            for c in px[y * W + int(WALL[0] * W):y * W + int(WALL[2] * W)]]
+    full = sum(1 for c in wall if max(abs(c[0] - paper[0]), abs(c[1] - paper[1]), abs(c[2] - paper[2])) > PLATE_THING)
     out = {"floor": round(seen, 3), "back": round(share(0.03, 0.45, PLATE_THING), 3), "paint": round(paint, 3),
-           "horizon": horizon, "paper": "#%02x%02x%02x" % paper, "middle": round(middle, 3)}
+           "horizon": horizon, "paper": "#%02x%02x%02x" % paper, "middle": round(middle, 3),
+           "wall": round(full / max(1, len(wall)), 3)}
     _PLATES[key] = out
     return out
 
@@ -581,6 +630,9 @@ def plate_problem(fill: dict | None, rule: dict) -> str:
     if fill.get("paint", 0) > rule.get("paint", 1):
         bad.append(f"it is painted over ({fill['paint']:.0%} strong or off-palette colour, at most {rule['paint']:.0%}: "
                    "the paper must show and only small things take the accent colours)")
+    if fill.get("wall", 1) < rule.get("wall", 0):
+        bad.append(f"the wall around where people stand is bare ({fill['wall']:.0%} of it holds things, "
+                   f"{rule['wall']:.0%} needed): a mid shot would show nothing of the place")
     if fill.get("middle", 0) > rule.get("middle", 1):
         bad.append(f"things stand in the middle where people stand ({fill['middle']:.0%} drawn there, at most "
                    f"{rule['middle']:.0%}: people would look as if they stood on or held them)")
@@ -591,6 +643,8 @@ def plate_fix(problem: str) -> str:
     """The instruction a redraw adds for a plate's problem."""
     if "painted over" in problem:
         return PLATE_CALM
+    if "is bare" in problem and "blank" not in problem and "nearly empty" not in problem:
+        return PLATE_WALL
     return PLATE_CLEAR if "middle" in problem and "blank" not in problem and "empty" not in problem else PLATE_REDRAW
 
 
@@ -847,6 +901,8 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
             if blank:
                 fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
                        if plate_fix(blank) == PLATE_CALM else
+                       "fills the wall around the people with the place's things, a small plain patch behind the heads"
+                       if plate_fix(blank) == PLATE_WALL else
                        "keeps the middle of the floor and the wall behind it clear, furniture only at the sides"
                        if plate_fix(blank) == PLATE_CLEAR else
                        "names more things in the place and a tinted, textured floor down to the bottom edge")

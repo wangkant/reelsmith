@@ -56,6 +56,18 @@ CAST_SHEET = ("Character model sheet of one original character: {who}. Four full
               "standing in a row on a plain white background: front view, front view talking with the mouth open, "
               "side view, back view. The same face, build, outfit and proportions in all four. No text, no labels.")
 CAST_WHO = "The same character as the reference model sheet ({who}), in exactly the clothes of the sheet"
+# a group is one cut-out of several clearly different people, never one person copied
+GROUP_SHEET = ("Model sheet of a group of {n} different people who are always seen together: {who}. The {n} people "
+               "stand side by side in one row on a plain white background, front view, whole figures, each clearly "
+               "different from the others: different heights and builds, different hats or hair, different coats and "
+               "clothes, different faces. No two alike, never the same person repeated. No text, no labels.")
+GROUP_WHO = ("The same {n} different people as the reference group sheet ({who}), each keeping their own height, hat, "
+             "clothes and face from the sheet, no two alike, all together")
+GROUP_FRAME = ("In a {view} view, the whole group from heads to feet, the {n} people bunched close together in two "
+               "staggered rows, the ones behind peeking between the shoulders of the ones in front, all doing it at "
+               "once, as one group about as tall as it is wide; nothing else in the picture, no ground, no shadow. "
+               "{mouth}.")
+GROUP_SIZE = "1:1"      # bunched in depth, a group stands nearly as tall as the people of the mid shots
 HANDS_EMPTY = "The hands hold nothing the pose does not name: no staff, stick, cane or tool."
 HANDS_NAMED = "The hands hold nothing the pose does not name."
 HANDS_HOLD = "The person holds only {thing}, exactly as described, and nothing else."
@@ -160,10 +172,20 @@ def cast_sheet(cast: dict) -> str:
     return f"{cast['id']}_sheet"
 
 
+def head_band(look: dict) -> tuple[float, float]:
+    """Where standing heads are on a plate, from the look's stage (else the stage's own floor and figure height)."""
+    from .story import STAGE
+    stage = look.get("stage") if isinstance(look.get("stage"), dict) else {}
+    floor, fig = float(stage.get("floor") or STAGE["floor"]), float(stage.get("figure") or STAGE["figure"])
+    return round(floor - 1.05 * fig, 2), round(floor - 0.78 * fig, 2)
+
+
 def sheet_picture(cast: dict, look: dict, sheet: bool) -> dict:
     """The draw that fixes a cast member's design, in the look."""
+    head = GROUP_SHEET.format(n=cast["group"], who=cast["who"]) if cast.get("group") else \
+        CAST_SHEET.format(who=cast["who"])
     return {"id": cast_sheet(cast), "size": "3:2", **({"style_ref_asset": SHEET_ASSET} if sheet else {}),
-            "prompt": f"{CAST_SHEET.format(who=cast['who'])} {look['character']}"}
+            "prompt": f"{head} {look['character']}"}
 
 
 def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | None = None) -> list[dict]:
@@ -178,8 +200,13 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
                 # this moment's own clothes win over the sheet's: wrapped in a towel, in a nightgown
                 who = CAST_WEARS.format(who=cast["who"], wears=entry["wears"])
             ref = {"style_ref_asset": cast_sheet(cast)}
+        group = (cast or {}).get("group")
+        if group:
+            who = GROUP_WHO.format(n=group, who=cast["who"])
         shut = look.get("mouth") == "shut"      # nobody speaks on screen: the pose itself is the closed mouth
         frame = POSE_FRAME.format(view=entry["view"], mouth=MOUTH_SHUT if shut else MOUTH_OPEN)
+        if group:
+            frame = GROUP_FRAME.format(view=entry["view"], n=group, mouth=MOUTH_SHUT if shut else MOUTH_OPEN)
         if ARMS_UP.search(entry["pose"]):
             frame = frame.replace(HANDS_LOW, ".")
         if entry.get("beside"):
@@ -195,8 +222,9 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
         prompt = f"{who}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
         if cast and len(prompt) > PROMPT_MAX:
             # the model sheet shows the person: the words of who go first when the prompt is too long
-            prompt = f"{CAST_WHO.split(' (')[0]}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
-        base = {"id": eid, "cutout": True, "size": "2:3", **ref, "prompt": prompt}
+            short = (GROUP_WHO if group else CAST_WHO).split(" (")[0].format(n=group)
+            prompt = f"{short}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
+        base = {"id": eid, "cutout": True, "size": GROUP_SIZE if group else "2:3", **ref, "prompt": prompt}
         if cast and entry.get("hold_asset"):
             base["hold_asset"] = entry["hold_asset"]
         out = [base] if shut else [base, {"id": f"{eid}_shut", "prompt": SHUT_PROMPT, "twin_of": eid}]
@@ -207,8 +235,9 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
         plate, *pieces = entry["layers"]
         pid = f"{entry['id']}_{plate['name']}"
         floor = str(look.get("floor") or "").strip() or PLATE_FLOOR     # a captions band may need the figure higher
-        from .providers.draw import PLATE_CLEAR
-        out = [{"id": pid, "prompt": f"{plate['description']}. {floor} {PLATE_CLEAR} {look['set']}", **ref}]
+        from .providers.draw import PLATE_CLEAR, plate_heads
+        heads = plate_heads(*head_band(look))
+        out = [{"id": pid, "prompt": f"{plate['description']}. {floor} {PLATE_CLEAR} {heads} {look['set']}", **ref}]
         return out + [{"id": f"{entry['id']}_{p['name']}", "cutout": True, "match_asset": pid,
                        "prompt": f"{p['description']}, {PIECE_FRAME}. {look['set']}"} for p in pieces]
     return [{"id": entry["id"], "cutout": True, **ref,
@@ -451,9 +480,11 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
             continue
         if pics[0]["id"] in blank:
             why = blank[pics[0]["id"]]
-            from .providers.draw import PLATE_CALM, PLATE_CLEAR, plate_fix
+            from .providers.draw import PLATE_CALM, PLATE_CLEAR, PLATE_WALL, plate_fix
             fixes = {PLATE_CALM: "keeps the paper showing, a pale sand floor and the accent colours on small things only",
-                     PLATE_CLEAR: "keeps the middle of the floor and the wall behind it clear, furniture at the sides"}
+                     PLATE_CLEAR: "keeps the middle of the floor and the wall behind it clear, furniture at the sides",
+                     PLATE_WALL: "fills the wall around the people with the place's things, a small plain patch behind "
+                                 "the heads"}
             fix = fixes.get(plate_fix(why),
                             "names more things in the place and a tinted, textured floor to the bottom edge")
             said[(kind, iid)] = (f"failed, a PROBLEM to fix: {pics[0]['id']} came back unfit twice ({why}), so it is "

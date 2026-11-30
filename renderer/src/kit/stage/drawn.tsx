@@ -19,6 +19,9 @@ import { clamp01 } from "./time";
 export type Pose = {
   src: AssetRef | string; shut?: AssetRef | string; half?: AssetRef | string; blink?: AssetRef | string;
   blinkOpen?: AssetRef | string; scale?: number; feet?: number; imgW?: number; imgH?: number; inset?: [number, number];
+  /** the head as [x, y, r] shares of the picture (r of its height): with Performer's `halo` colour, a rim of that colour
+   *  hugs the drawing's outline inside this disc, so a hat never merges with a line drawn on the wall behind it */
+  halo?: [number, number, number];
 };
 
 const insetOf = (pose: Pose): [number, number] | null => {
@@ -198,12 +201,14 @@ export type PerformerProps = ActOptions & {
   nudge?: (f: number) => Nudge;
   seed?: string;
   f?: number;
+  /** the colour of the rim around the head of a pose that has `halo` (the wall's paper) */
+  halo?: string;
 };
 
 /** A drawn character played pose to pose: holds a drawing, anticipates, snaps to the next, overshoots and settles,
  *  breathes while it holds, flaps its mouth on the voice and blinks. */
 export function Performer({ poses, beats, x, y, h, flip = false, level: levelIn, open = 0.14, hold = 0.07, wide, narrow, blinks = [],
-  autoBlink = true, blinkEvery = [2.5, 5], blinkLen = 3, nudge, seed = "performer", f: fIn, ...o }: PerformerProps) {
+  autoBlink = true, blinkEvery = [2.5, 5], blinkLen = 3, nudge, seed = "performer", f: fIn, halo, ...o }: PerformerProps) {
   const now = useCurrentFrame();
   const voice = useVoiceLevel();
   const f = fIn ?? now;
@@ -223,10 +228,22 @@ export function Performer({ poses, beats, x, y, h, flip = false, level: levelIn,
       position: "absolute", left: x - fx + (n.dx ?? 0), top: y - sole + a.dy + (n.dy ?? 0), width: w, height: hh,
       transform: `rotate(${a.rot + (n.rot ?? 0)}deg) scale(${flip !== a.flip ? -sx : sx}, ${sy})`, transformOrigin: `${fx}px ${sole}px`,
     }}>
-      <Img src={assetSrc(pic)} style={{ width: w, height: hh, display: "block" }} />
+      {halo && pose.halo ? <HeadRim src={assetSrc(pic)} w={w} hh={hh} disc={pose.halo} color={halo} /> : null}
+      <Img src={assetSrc(pic)} style={{ position: "relative", width: w, height: hh, display: "block" }} />
     </div>
   );
 }
+
+/** The drawing again under itself, grown by a rim of `color` and kept only inside the head's disc: the wall's lines
+ *  stop short of the head's outline. Inside Performer's transform, so it follows every flip, scale and nod. */
+function HeadRim({ src, w, hh, disc, color }: { src: string; w: number; hh: number; disc: [number, number, number]; color: string }) {
+  const k = Math.max(1, HALO_RIM * hh);
+  const mask = `radial-gradient(circle ${disc[2] * hh}px at ${disc[0] * w}px ${disc[1] * hh}px, #000 0%, #000 72%, transparent 100%)`;
+  return <Img src={src} style={{ position: "absolute", left: 0, top: 0, width: w, height: hh, display: "block",
+    filter: `drop-shadow(0 0 ${k}px ${color}) drop-shadow(0 0 ${k}px ${color}) drop-shadow(0 0 ${k}px ${color})`,
+    WebkitMaskImage: mask, maskImage: mask }} />;
+}
+const HALO_RIM = 0.006;   // of the drawing's height: each of the three passes that build the rim
 
 export type PoseSheetProps = {
   poses: Record<string, Pose>;

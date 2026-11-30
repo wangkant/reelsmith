@@ -166,6 +166,8 @@ class CastIn(_M):
     who: str = Field(min_length=8, max_length=400)
     aka: list[str] = Field(default_factory=list, max_length=8)
     lead: bool = False
+    group: Optional[int] = Field(None, ge=2, le=6, description="a group seen as one (a crowd, a family): how many "
+                                                                "people; drawn as one picture of different people")
 
 
 class SetIn(_M):
@@ -1047,7 +1049,9 @@ class Director:
                 entry = {"id": pid, "view": "front", "pose": text,
                          **({"hold": self.thing_of(tid)} if tid else {}),
                          **({"beside": self.thing_of(near)} if near else {})}
-                n = len(stock.pictures_for("pose", entry, look, True, {"id": cid, "who": c["who"]})[0]["prompt"])
+                # a group's prompt names its people and their rows: measured as it will be drawn
+                cast = {"id": cid, "who": c["who"], "group": c.get("group")}
+                n = len(stock.pictures_for("pose", entry, look, True, cast)[0]["prompt"])
                 if n > stock.PROMPT_MAX:
                     words = [f"things.{t}.what" for t in (tid, near) if t] + ["the act's words"]
                     self.warn(f"the drawing {cid}_{pid} needs a {n}-character prompt and drawings take "
@@ -1207,6 +1211,8 @@ class Director:
             entry = {"name": c.name, "role": c.role, "who": c.who, "poses": sorted(set(poses) | set(walk))}
             if walk:
                 entry["walk"] = walk
+            if c.group:
+                entry["group"] = c.group
             mine = {p: t for p, t in self.drawn_for.get(cid, {}).items() if p in entry["poses"]}
             if mine:
                 entry["draw"] = dict(sorted(mine.items()))

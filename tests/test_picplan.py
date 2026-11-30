@@ -727,3 +727,165 @@ def test_plot_problems_come_with_picture_problems_and_pictures_count_from_one(st
     ln(script, 2)["pictures"][1]["colour"] = "red"
     rows = R.direct(stage, script).errors
     assert any("line 2 picture 2" in e for e in rows), rows
+
+
+# ------------------------------------------------------------------ a group seen as one
+def _crowd(who: str, group: int | None = 4) -> dict:
+    s = plan()
+    s["cast"]["crowd"] = {"name": "", "who": who, **({"group": group} if group else {})}
+    ln(s, 5)["pictures"].append({"on": "outside", "who": "crowd", "does": "peers at her together, whispering behind "
+                                                                       "their hands"})
+    return s
+
+
+MIXED = "a crowd of neighbours: a tall man in a top hat, a short woman in a bonnet, a boy in a cap, an old man"
+
+
+def test_a_crowd_written_as_one_person_is_refused_with_how_to_write_a_group(stage):
+    e = errors(stage, _crowd("a crowd of four neighbours in dark coats", None), "is several people")
+    assert '"group": <how many, 2-6>' in e and '"group": 4' in e
+    e = errors(stage, _crowd("a crowd of neighbours in dark coats"), "describes 1 of them")
+    assert "height, hat and clothes" in e
+    s = plan()
+    s["cast"].update({f"fan{k}": {"name": "", "who": "a neighbour in a dark coat"} for k in (1, 2, 3)})
+    assert '"fan" with "group": 3' in errors(stage, s, "one group split into entries")
+    s = plan()
+    ln(s, 8)["pictures"][1] = {"on": "bread", "who": "a crowd", "does": "sniffs the air, smiling"}
+    assert '"group"' in errors(stage, s, 'is not in cast')
+
+
+def test_a_group_is_one_wide_drawing_of_different_people_from_a_sheet_of_them(stage):
+    d = direct(stage, _crowd(MIXED))
+    assert d.errors == [], d.errors
+    assert d.story["cast"]["crowd"]["group"] == 4
+    sc = next(sc for sc in d.story["scenes"] if "crowd" in sc["people"])
+    assert sc["shots"][0]["shot"] == "wide" and "enter" not in sc["people"]["crowd"]
+    rep = S.build(stage, d.story)
+    sheet = rep.prompts["crowd_sheet"]
+    assert sheet["prompt"].startswith("Model sheet of a group of 4 different people") and "No two alike" in \
+        sheet["prompt"]
+    pose = rep.prompts[f"crowd_{sc['people']['crowd']['pose']}"]
+    assert pose["size"] == "1:1" and pose["style_ref_asset"] == "crowd_sheet"
+    assert pose["prompt"].startswith("The same 4 different people") and "one group" in pose["prompt"]
+
+
+def test_a_groups_sheet_drawn_as_one_person_is_drawn_again(stage):
+    d = direct(stage, _crowd(MIXED))
+    pose = next(sc for sc in d.story["scenes"] if "crowd" in sc["people"])["people"]["crowd"]["pose"]
+    data = json.loads((stage / "project.json").read_text(encoding="utf-8"))
+    for aid, note in (("crowd_sheet", "Character model sheet of one original character"),
+                      (f"crowd_{pose}", "The same character as the reference model sheet")):
+        Image.new("RGBA", (300, 600), (20, 20, 20, 255)).save(stage / "assets" / f"{aid}.png")
+        data["assets"][aid] = {"path": f"assets/{aid}.png", "kind": "image", "alpha": True, "width": 300,
+                               "height": 600, "note": note}
+    (stage / "project.json").write_text(json.dumps(data), encoding="utf-8")
+    rep = S.build(stage, d.story)
+    assert {"crowd_sheet", f"crowd_{pose}"} <= set(rep.missing)
+    for aid in ("crowd_sheet", f"crowd_{pose}"):
+        data["assets"][aid]["note"] = "The same 4 different people as the reference group sheet"
+    (stage / "project.json").write_text(json.dumps(data), encoding="utf-8")
+    assert not {"crowd_sheet", f"crowd_{pose}"} & set(S.build(stage, d.story).missing)
+
+
+def test_with_a_look_a_group_is_drawn_wide_as_its_different_people():
+    from reelsmith import stock
+    look = {"character": "STYLE-C.", "set": "STYLE-S.", "prop": "STYLE-P.", "mouth": "shut"}
+    cast = {"id": "crowd", "who": MIXED, "group": 4}
+    sheet = stock.sheet_picture(cast, look, True)
+    assert sheet["prompt"].startswith("Model sheet of a group of 4") and sheet["prompt"].endswith("STYLE-C.")
+    rows = stock.pictures_for("pose", {"id": "gawk", "view": "front", "pose": "pointing at the wall"}, look, True,
+                              cast)
+    assert rows[0]["size"] == "1:1" and rows[0]["style_ref_asset"] == "crowd_sheet"
+    assert rows[0]["prompt"].startswith("The same 4 different people") and "as one group" in rows[0]["prompt"]
+    one = stock.pictures_for("pose", {"id": "gawk", "view": "front", "pose": "pointing"}, look, True,
+                             {"id": "ann", "who": "a baker"})
+    assert one[0]["size"] == "2:3" and "group" not in one[0]["prompt"]
+
+
+def test_a_place_is_drawn_with_a_small_plain_patch_where_the_heads_stand_and_a_full_wall_round_it(stage):
+    from reelsmith.providers.draw import plate_heads
+    d = direct(stage, plan())
+    assert d.errors == [], d.errors
+    b = S.Build(stage, d.story)
+    rep = b.run()
+    top, bottom = b.head_band()
+    assert 0.1 < top < bottom < 0.4
+    prompt = rep.prompts["street_plate"]["prompt"]
+    assert plate_heads(top, bottom) in prompt and "never right behind a head" in prompt
+    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both sides of that patch" in prompt
+
+
+def test_one_person_whose_who_mentions_others_is_never_made_a_group(stage):
+    for who in ("a slim Italian workman with a moustache who owes many debts",
+                "a police inspector who leads a group of detectives, in a long coat",
+                "an old landlord who has seen several tenants come and go"):
+        s = plan()
+        s["cast"]["bob"]["who"] = who
+        d = direct(stage, s)
+        assert not [e for e in d.errors if "several people" in e or "group" in e], (who, d.errors)
+    s = plan()
+    s["cast"]["bob"]["who"] = "a police inspector who leads a group of detectives, in a long coat"
+    assert any("names a group. If bob is one person, this is fine" in w for w in direct(stage, s).warnings)
+
+
+def test_a_group_of_alike_people_or_too_few_described_is_refused(stage):
+    e = errors(stage, _crowd("four tourists, all in identical grey coats, with cameras"), "makes them alike")
+    assert '"identical"' in e
+    s = _crowd("a crowd: a tall man in a top hat, a woman in a bonnet, a boy in a cap", 6)
+    assert "name at least 4" in errors(stage, s, "describes 3 of them")
+
+
+def test_numbered_people_told_apart_are_not_a_group(stage):
+    s = plan()
+    s["cast"].update({"louis14": {"name": "", "who": "the old Sun King in a huge curly black wig and ermine robe"},
+                      "louis16": {"name": "", "who": "a young plump king with a powdered white wig, blue coat"}})
+    assert not [e for e in direct(stage, s).errors if "split into entries" in e]
+
+
+def test_a_group_takes_no_second_person_and_never_walks(stage):
+    s = _crowd(MIXED)
+    ln(s, 5)["pictures"][-1]["with"] = {"who": "ann", "does": "hides her face"}
+    assert "Make it two pictures" in errors(stage, s, "takes no \"with\"")
+    s = _crowd(MIXED)
+    ln(s, 5)["pictures"][-1]["does"] = "walks in together, whispering behind their hands"
+    assert "where they stand" in errors(stage, s, "cannot walk in or off")
+
+
+def test_a_drawn_group_fills_the_safe_width_and_gets_no_rim(stage):
+    d = direct(stage, _crowd(MIXED))
+    sc = next(sc for sc in d.story["scenes"] if "crowd" in sc["people"])
+    pose = sc["people"]["crowd"]["pose"]
+    data = json.loads((stage / "project.json").read_text(encoding="utf-8"))
+    im = Image.new("RGBA", (900, 900), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    for k in range(4):                                                   # four people bunched in two rows
+        x = 120 + 210 * k
+        dr.ellipse([x - 60, 40 + 60 * (k % 2), x + 60, 160 + 60 * (k % 2)], fill=(30, 30, 30, 255))
+        dr.rectangle([x - 20, 160 + 60 * (k % 2), x + 20, 890], fill=(30, 30, 30, 255))
+    for aid in ("crowd_sheet", f"crowd_{pose}"):
+        im.save(stage / "assets" / f"{aid}.png")
+        data["assets"][aid] = {"path": f"assets/{aid}.png", "kind": "image", "alpha": True, "width": 900,
+                               "height": 900, "note": "The same 4 different people as the reference group sheet"}
+    (stage / "project.json").write_text(json.dumps(data), encoding="utf-8")
+    d = direct(stage, _crowd(MIXED))
+    assert d.errors == [], d.errors
+    sc = next(sc for sc in d.story["scenes"] if "crowd" in sc["people"])
+    b = S.Build(stage, d.story)
+    b.run()
+    who = sc["people"]["crowd"]
+    f = b.figure("crowd", pose, who["at"] * b.W, False, who["size"])
+    safe = b.profile.safe
+    assert f["w"] == pytest.approx(P.GROUP_FILL * safe.w, rel=0.02) or f["top"] >= safe.y - 1
+    assert safe.x - 1 <= f["left"] and f["right"] <= safe.x + safe.w + 1
+    assert not any("halo" in r for p in b.rep.compiled["scenes"] for q in p["people"] if q["cast"] == "crowd"
+                   for r in q["poses"].values())
+
+
+def test_someone_walking_off_in_the_films_last_picture_is_not_cut_close_on_after_leaving(stage):
+    s = plan()
+    ln(s, 8)["pictures"][1] = {"on": "bread", "who": "ann", "does": "walks off with the tray, humming",
+                               "holds": "tray"}
+    d = direct(stage, s)
+    assert d.errors == [], d.errors
+    last = d.story["scenes"][-1]
+    assert "exit" in last["people"]["ann"] and not any(sh["shot"] == "close" for sh in last["shots"])

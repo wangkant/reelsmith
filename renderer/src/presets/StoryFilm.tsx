@@ -170,7 +170,7 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
     if (!src) continue;
     const twin = (k?: string) => refOf(pics, k) ?? undefined;
     poses[id] = { src, shut: twin(sp.shut), half: twin(sp.half), blink: twin(sp.blink), blinkOpen: twin(sp.blink_open), feet: sp.feet,
-      scale: sp.scale };
+      scale: sp.scale, halo: sp.halo };
   }
   const beats = p.beats.map((b) => ({ at: b.at, pose: b.pose, flip: b.flip, dir: b.dir }));
   // a held drawing never stands dead still: it breathes, shifts its weight and bobs a little (each person on its own
@@ -220,6 +220,7 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
     const pose = poses[act.pose];
     body = pose
       ? <Performer poses={poses} beats={beats} x={x} y={y} h={h} f={f} flip={walk ? turn !== act.flip : false} {...o} seed={`${key2}${p.key}`}
+          halo={walk ? undefined : p.halo}
           level={look.mouths === "voice" ? undefined : () => 0}
           nudge={(g) => { const n = nudge(g); return { ...n, dy: (n.dy ?? 0) + (w ? w.dy : 0) }; }} />
       : <Placeholder x={x - 0.22 * h} y={y - h} w={0.44 * h} h={h} id={p.poses[act.pose]?.pic ?? `${p.cast}_${act.pose}`} ink={ink} />;

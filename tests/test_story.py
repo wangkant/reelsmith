@@ -1122,3 +1122,118 @@ def test_a_close_shot_of_a_thing_on_a_wall_keeps_it_over_the_captions_and_reache
     _, bottom = b._screen(c, 0, it["y"])
     assert b.profile.safe.y <= top < bottom <= b.profile.captions.y
     assert c["y"] + b.H / (2 * c["z"]) >= b.floor - 1                # a strip of floor at the bottom edge
+
+
+# ------------------------------------------------------------------ never an empty room
+def _alone(d: dict, **person) -> dict:
+    d["scenes"][1]["people"]["bob"].update(person)
+    d["scenes"][1]["shots"] = [{"shot": "mid", "of": "bob", "on": "2"}]
+    return d
+
+
+def test_someone_walking_in_alone_is_mostly_in_frame_on_the_first_frame(ws):
+    b = S.Build(ws, _alone(base(), enter={"by": "walk", "from": "off_right"}))
+    assert b.run().errors == []
+    bob = b.scenes[1]["people"][0]
+    w = bob["walks"][0]
+    cut, safe = b._cut_at(w["t0"], b.scenes[1]), b.profile.safe
+    right = cut["x"] + (safe.x + safe.w - b.W / 2) / cut["z"]
+    assert w["x1"] < w["x0"] <= right                                # inside the safe area and still walking
+    assert w["t1"] - w["t0"] >= S.ENTER_MIN_S - 1e-6
+    assert bob["beats"][0]["t"] == pytest.approx(w["t1"])
+
+
+def test_someone_walking_in_to_people_already_there_comes_from_off_stage(ws):
+    d = base()
+    d["scenes"][0]["people"]["bob"]["enter"] = {"by": "walk", "from": "off_right", "on": "1:cake"}
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    w = next(p for p in b.scenes[0]["people"] if p["key"] == "bob")["walks"][0]
+    assert w["x0"] == pytest.approx(S.OFF["off_right"] * b.W)
+
+
+def test_someone_walking_off_alone_is_cut_away_while_still_mostly_in_frame(ws):
+    d = _alone(base(), exit={"by": "walk", "on": "2:eats", "to": "off_right"})
+    d["scenes"][1]["beats"], d["scenes"][1]["marks"] = [], []
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    out = b.scenes[1]
+    bob = out["people"][0]
+    cut, safe = b._cut_at(out["end"] - 1e-3, out), b.profile.safe
+    assert bob["exit_to"] <= cut["x"] + (safe.x + safe.w - b.W / 2) / cut["z"] + 1e-6
+    assert bob["exit_t"] + bob["exit_d"] == pytest.approx(out["end"])
+    # at their own pace, not a slide: the pose holds and the walk starts late
+    h = b.fig_h * bob["size"]
+    assert bob["exit_d"] == pytest.approx(b.walk_s(b.x_at(bob, bob["exit_t"]), bob["exit_to"], h))
+    walk = next(w for p in b.rep.compiled["scenes"][1]["people"] for w in p["walks"] if w["kind"] == "exit")
+    assert abs(walk["x1"] - bob["exit_to"]) < 1
+
+
+def _busy_plate(ws, lines=True):
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    d = ImageDraw.Draw(plate)
+    for y in range(0, 1100, 24) if lines else ():                    # frames and hooks over the whole wall
+        d.line([0, y, 1080, y], fill=(20, 20, 20), width=8)
+    plate.save(ws / "assets" / "kitchen_plate.png")
+
+
+def test_a_busy_wall_behind_a_head_gets_a_paper_rim_on_the_head_alone(ws):
+    rep = built(ws, base())
+    assert not any("halo" in p for s in rep.compiled["scenes"] for p in s["people"])
+    _busy_plate(ws)
+    rep = built(ws, base())
+    people = [p for s in rep.compiled["scenes"] for p in s["people"]]
+    assert people and all(str(p.get("halo", "")).startswith("#") for p in people)   # the plate's own paper
+    for p in people:
+        for pose, row in p["poses"].items():
+            x, y, r = row["halo"]                                       # shares of the drawing: under its crown
+            assert 0.4 < x < 0.6 and 0.0 < y < 0.25 and 0.05 < r < 0.15, (pose, row["halo"])
+
+
+def test_a_group_never_gets_a_rim(ws):
+    d = base()
+    d["cast"]["bob"]["group"] = 2
+    _busy_plate(ws)
+    rep = built(ws, d)
+    bob = [p for s in rep.compiled["scenes"] for p in s["people"] if p["cast"] == "bob"]
+    assert bob and not any(p.get("halo") or any("halo" in r for r in p["poses"].values()) for p in bob)
+
+
+def test_a_coloured_shape_touching_a_head_is_as_busy_as_a_line_and_a_plain_wall_is_quiet(ws):
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    f = b.figure("ann", "think", 540, False, 1.0)
+    cx, cy, r = f["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    sset = {"plate": "kitchen_plate"}
+
+    def busy(x):
+        fresh = S.Build(ws, base())
+        fresh.run()
+        return fresh.head_busy(sset, "ann", "think", x, False, 1.0)
+    assert busy(540) == 0
+    # a pale red dome in the window, no dark line at all, rising behind the cap
+    ImageDraw.Draw(plate).ellipse([cx - 1.3 * r, cy - 1.8 * r, cx + 1.3 * r, cy + 0.8 * r], fill=(214, 120, 96))
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    assert busy(540) > S.HALO_BUSY
+    # the same dome far to the side leaves this head alone
+    assert busy(540 - 4 * r) == 0
+
+
+def test_a_hand_at_the_ear_or_a_frame_held_up_never_pulls_the_head_aside(tmp_path):
+    from reelsmith.providers.draw import head_disc, head_of
+    im = Image.new("RGBA", (600, 1400), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse([230, 20, 370, 160], fill=(30, 30, 30, 255))             # the head (a solid cap and face)
+    d.rectangle([360, 60, 560, 320], fill=(200, 150, 40, 255))         # a frame held up against the cheek
+    d.rectangle([290, 160, 310, 900], fill=(30, 30, 30, 255))          # the body
+    d.rectangle([250, 900, 350, 1390], fill=(30, 30, 30, 255))
+    im.save(tmp_path / "pose.png")
+    box = head_of(tmp_path / "pose.png")
+    x, y, r = head_disc(tmp_path / "pose.png")
+    assert 230 / 600 - 0.03 <= x * 1 <= 370 / 600 + 0.03 and abs(x - 0.5) < 0.04   # under the crown, not the frame
+    assert box[2] < 0.75                                                # the frame is not taken for the head
+    assert 20 / 1400 < y < 160 / 1400 and r * 1400 < 110
+
+

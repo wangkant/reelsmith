@@ -248,6 +248,26 @@ def test_plate_fill_tells_full_plates_from_blank_ones(tmp_path):
     assert D.plate_problem(f, D.PLATE_RULE) == "" and "floor is blank paper" in D.plate_problem(b, D.PLATE_RULE)
 
 
+def test_a_plate_bare_around_where_people_stand_is_a_problem_with_its_own_fix(tmp_path):
+    bare = tmp_path / "bare.png"
+    im = plate()
+    w, h = im.size
+    d = ImageDraw.Draw(im)
+    # shelves crammed at both side edges, the middle wiped back to paper from the top to the floor
+    d.rectangle([0, 0, w, int(0.5 * h) - 4], fill=(248, 242, 230))
+    for x0 in (0, int(0.78 * w)):
+        d.rectangle([x0, int(0.04 * h), x0 + int(0.22 * w), int(0.48 * h)], fill=(200, 80, 60), outline=(20, 20, 20))
+    im.save(bare)
+    f = D.plate_fill(bare, 0.5)
+    why = D.plate_problem(f, D.PLATE_RULE)
+    assert f["wall"] < D.PLATE_RULE["wall"] and "wall around where people stand is bare" in why
+    assert D.plate_fix(why) == D.PLATE_WALL
+    assert D.plate_fill(tmp_path / "missing.png") is None
+    full = tmp_path / "full.png"
+    plate().save(full)
+    assert D.plate_fill(full, 0.5)["wall"] > D.PLATE_RULE["wall"]
+
+
 def test_a_plate_painted_over_or_with_a_faint_floor_is_a_problem(tmp_path):
     painted, faint = tmp_path / "painted.png", tmp_path / "faint.png"
     im = plate()

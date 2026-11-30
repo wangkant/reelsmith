@@ -269,7 +269,7 @@ faceAt(pose: Pose, talking: boolean | Mouth, blinking: boolean) → Asset
 framingAt(cuts: FramingCut[], f, w, h, scene?: [n, n]) → { x: number; y: number; z: number }
 <LineStyle children?: ReactNode, ...LineStyleValue>
 mouthAt(level: number[] | ((f: number) => number), f, three = true, o = {}) → Mouth
-<Performer poses: Record<string, Pose>, beats: Beat[], x, y, h, flip = false, level?: ((f: number) => number), open = 0.14, hold = 0.07, wide?, narrow?, blinks = [], autoBlink = true, blinkEvery = [2.5, 5], blinkLen = 3, nudge?: ((f: number) => Nudge), ...ActOptions>
+<Performer poses: Record<string, Pose>, beats: Beat[], x, y, h, flip = false, level?: ((f: number) => number), open = 0.14, hold = 0.07, wide?, narrow?, blinks = [], autoBlink = true, blinkEvery = [2.5, 5], blinkLen = 3, nudge?: ((f: number) => Nudge), halo?: string, ...ActOptions>
 <PopMark x, y, at, kind = "!", size = 170, len = 36, r = 10, color?: string>
 poseBox(pose: Pose, h, scale = 1, who = "Performer") → { w: number; hh: number; fx: number; sole: number; head: number; s: number }
 <PoseSheet poses: Record<string, Pose>, ids?: string[], h, y?, show = "src">
@@ -290,7 +290,7 @@ type LineStyleValue = {color: string, weight, paper: string, spark: string}
 type Mouth = 0 | 1 | 2
 type MouthOptions = {open?, hold?, wide?, narrow?}
 type Nudge = {dx?, dy?, rot?, sy?}
-type Pose = {src: Asset, shut?: Asset, half?: Asset, blink?: Asset, blinkOpen?: Asset, scale?, feet?, imgW?, imgH?, inset?: [n, n]}
+type Pose = {src: Asset, shut?: Asset, half?: Asset, blink?: Asset, blinkOpen?: Asset, scale?, feet?, imgW?, imgH?, inset?: [n, n], halo?: [n, n, n]}
 type Toss = {x, y, r, sx, sy, t, landed: boolean}
 // kit/stage/craft.tsx
 bakedAt(data: T[], f) → T
