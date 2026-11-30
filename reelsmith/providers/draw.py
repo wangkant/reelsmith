@@ -804,7 +804,9 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
         if call is None:
             first = f" The try before gave {LABELS.get(last.kind, LABELS['error'])}." if last else ""
             return (f"draw {asset_id!r}: this project has used its {max_draws} drawing tries "
-                    f"(providers.image.max_draws); reuse a picture or build it in the editor.{first}"), True, None
+                    f"(providers.image.max_draws); reuse a picture (in a story film: give the picture row exactly the "
+                    'same "does" as one already drawn of that person, then story(p, "direct")) or build it in the '
+                    f"editor.{first}"), True, None
         last = _one_try(ctx, provider, call, asset_id, asked, gen, out_size, ref, timeout, fit, measure,
                         cut if cutout else None, note)
         if last.kind == "ok":

@@ -129,19 +129,26 @@ with the thing drawn in the hands, mid shots on the people, a wide shot on a per
 one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. One person
 stands where the wall behind the head is quiet; two people keep their sides from cut to cut; someone who walks in or
 off walks in or off. It says how many drawings the film needs and how many
-drawing tries are left: when they do not cover it, repeat a picture's exact `does` (the same words reuse its drawing).
+drawing tries are left. A plan that needs more than the tries left, less a quarter of them (at most 15) kept for
+drawing again what comes out wrong, is refused: repeat a picture's exact `does` (the same person with the same words,
+`holds` and `wears` is one drawing), or use fewer people, places or things.
 
 ## 5. Draw in two steps
 
-Call `story(p, "plan")`. It ends with the drawing calls, written for you: each prompt is built from the person's model
-sheet, the picture's `does`, the thing's one description (its own picture is sent beside the sheet) and the look.
+Call `story(p, "plan")`. It ends with the drawing calls, written for you by id (`draw_many(p, [{"id": ...}])`):
+`draw_many` fills each prompt from the plan, built from the person's model sheet, the picture's `does`, the thing's
+one description (its own picture is sent beside the sheet) and the look. Give the ids as written; add `"fix"` to an
+item to say what was wrong with its last drawing.
 
 1. **Step 1**: the places, the model sheets, the things and three key moments. Run those calls, then look at the
    contact sheet the result shows, picture by picture, and answer for every step 1 picture, the ones that were
    already drawn too: `story(p, "looked", answers={"louvre_plate": "ok: a gallery with four empty hooks in the middle",
    "perugia_tiptoes_bent_legs_painting": "the painting is not in his hands"})`. "ok: " and what the picture shows, in
    words of its own for each picture, or what is wrong in one sentence: that one comes back as a draw call with
-   your sentence added as the fix; run it and answer again. Check: does the place have nothing standing on the floor
+   your sentence added as the fix; run it and answer again. The start of the answer decides: "ok", "nothing" or "keep"
+   first is fine, anything else is a problem. A picture that will not come out right: make it simpler in the
+   screenplay (one person instead of `with` and `touch`, no `by` or `wears`) and direct again, or answer it
+   `"skip: <why>"` and it is drawn with step 2. Check: does the place have nothing standing on the floor
    where people stand, and no thing the story removes (a painting on a wall it was stolen from)? Is the person the one
    of the model sheet, in the same clothes? Is the thing in the hands, the same thing every time?
 2. **Step 2**: after every step 1 picture was answered "ok", `story(p, "plan")` lists the rest. `draw` and `draw_many`
@@ -165,9 +172,11 @@ picture plan and direct again.
 Call `check(p)`, fix what it reports, then `render(p)`. Render watches the film and shows its review sheets. Look at
 every sheet at full size and answer for each in one sentence: `story(p, "seen", answers={"1": "nothing: the
 policeman searches the floor, then shrugs under the notice", "2": "the policeman stands with his back to Peruggia"})`.
-"nothing: " says what the sheet shows. Fix what you named from the picture itself: draw a drawing again, give a place
-its own plate, or change the picture row and direct again. The next render is refused until every sheet was answered,
-and refused again while a sheet you named has no drawing, place or picture row of its own changed.
+"nothing: " says what the sheet shows. Fix what you named from the picture itself: draw a drawing again
+(`draw_many(p, [{"id": "<its id>", "fix": "<what was wrong>"}])`), give a place its own plate, or change the picture
+row and direct again. The next render is refused until every sheet was answered, and refused again while a sheet you
+named has no drawing, place or picture row of its own changed. A sheet that cannot be fixed is answered again on its
+own as `"keep: <why it stays>"`; the other sheets keep their answers.
 
 ## 9. Note what you learned
 

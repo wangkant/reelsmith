@@ -35,6 +35,7 @@ REACT_S = 1.8                   # a new drawn moment at least this often
 ACT_EVERY_S = 4.0               # a line this long needs another act
 FREE_MAX = 80                   # characters of an act in plain words
 HAND_S = 0.9                    # from holding a thing out to the other person holding it
+DRAW_SPARE = 15                 # drawing tries a picture plan leaves for redraws (at most a quarter of those left)
 REACT_NEW_LEAD, REACT_NEW = 5, 3    # undrawn reaction drawings a film may ask for, per person
 WHEN = re.compile(r"\d|\b(?:earlier|before|ago|years?|months?|days?|once|back then|when|until|since)\b|"
                   r"年|月|那时|当年|当初|之前|以前|起初|原来|早在|那天|那年|回到|前", re.I)
@@ -238,8 +239,9 @@ def _schema_errors(exc: ValidationError, data) -> list[str]:
                     n = None
                 place.append(f"line {n}" if isinstance(n, int) else f"lines entry {loc[i + 1] + 1}")
                 i += 2
-            elif p == "does" and i + 1 < len(loc) and isinstance(loc[i + 1], int):
-                place.append(f"does {loc[i + 1] + 1}")
+            elif p in ("does", "pictures") and i + 1 < len(loc) and isinstance(loc[i + 1], int):
+                # counted from 1, as every other message counts pictures
+                place.append(f"{'picture' if p == 'pictures' else p} {loc[i + 1] + 1}")
                 i += 2
             elif p in ("cast", "sets", "things") and i + 1 < len(loc):
                 place.append(f"{p}.{loc[i + 1]}")
@@ -342,6 +344,7 @@ class Director:
             self.err(why)
             return self.out
         self.pics: list[P.Pic] = []
+        self.broken: set[int] = set()       # lines with a picture refused, so the plot cannot judge them
         self.picmode = any(ln.pictures for ln in self.script.lines)
         if not self.picmode and P.required(self):
             self.err('the screenplay has no "pictures": every line needs its picture plan, one picture every 1.5-2 s '
@@ -354,6 +357,7 @@ class Director:
         if self.out.errors:
             if self.picmode and len(getattr(self, "lines", [])) == len(self.voice):
                 P.check(self)           # every kind of problem at once: a fix never uncovers a hidden one
+                self._plot_too()
             return self.out
         self._presence()
         self._plot()
@@ -366,6 +370,20 @@ class Director:
         else:
             self._stage_all()
         return self.out
+
+    def _plot_too(self) -> None:
+        """The plot checks beside the picture problems, so they come in the same refusal; a plot problem of a line
+        whose picture was refused is left out, since that picture is not read yet."""
+        before = list(self.out.errors)
+        try:
+            self._presence()
+            self._plot()
+        except Exception:  # noqa: BLE001 - half a plan may not read; its plot is checked once it does
+            self.out.errors = before
+            return
+        def about(e: str) -> bool:
+            return any(int(n) in self.broken for n in re.findall(r"\blines? (\d+)", e))
+        self.out.errors = before + [e for e in self.out.errors[len(before):] if not about(e)]
 
     def like_of(self, text: str, kind: str | None, what: str | None) -> str:
         """How a free act is staged: the first table act its words name, else a use of its thing, an act on
@@ -736,8 +754,10 @@ class Director:
                 continue
             early = [n for n in seen if n < intro[c]]
             if early:
-                self.err(f'line {early[0]}: {cast[c].name or c} ({c}) is on screen before the narration introduces '
-                         f'them (first named in line {intro[c]}): take {c} out of line {early[0]}, or name them '
+                # every early line at once, so one fix clears them all
+                which = f"line {early[0]}" if len(early) == 1 else f"lines {', '.join(map(str, early))}"
+                self.err(f'{which}: {cast[c].name or c} ({c}) is on screen before the narration introduces '
+                         f'them (first named in line {intro[c]}): take {c} out of {which}, or name them '
                          f'earlier (cast.{c}.aka lists the words that name them).')
         who_line = next((ln.n for ln in lines if ln.part == "who"), None)
         hook_lines = {1} | ({2} if ahead and len(lines) > 1 and lines[1].link == "back" and False else set())
@@ -976,12 +996,12 @@ class Director:
         need = []
         for cid, c in story["cast"].items():
             need += [f"{cid}_{p}" for p in c["poses"]]
-            if any(not self.b.has(f"{cid}_{p}") for p in c["poses"]):
+            # a drawing of two is made from the two people's own sheets
+            if not c.get("pair") and any(not self.b.has(f"{cid}_{p}") for p in c["poses"]):
                 need.append(f"{cid}_sheet")
         need += [s.get("plate") or f"{sid}_plate" for sid, s in story["sets"].items()]
-        held = {t for c in story["cast"].values() for t in (c.get("holds") or {}).values()}
-        floor = {it["prop"] for sc in story["scenes"] for it in sc.get("things") or []}
-        need += [p.get("asset") or tid for tid, p in story["props"].items() if tid in held or tid in floor]
+        drawn = P.drawn_props(story)
+        need += [p.get("asset") or tid for tid, p in story["props"].items() if tid in drawn]
         need = list(dict.fromkeys(need))
         todo = [a for a in need if not self.b.has(a)]
         mine = {f"{c}_{p}" for c, ps in self.drawn_for.items() for p in ps}
@@ -996,7 +1016,18 @@ class Director:
         if left is not None:
             free = max(0, left[1] - left[0])
             text += f"; this project has {free} drawing tries left"
-            if len(todo) > free:
+            if self.picmode:
+                # redraws after looking at the sheets need tries too: a plan that uses them all cannot be fixed
+                spare = min(DRAW_SPARE, free // 4)
+                if len(todo) > free - spare:
+                    poses = [a for a in acts if not a.endswith(("_sheet", "_plate"))]
+                    self.err(f"the film needs {len(todo)} new drawings and the project has {free} tries left, "
+                             f"{spare} of them kept for drawing again what comes out wrong: at most {free - spare} new "
+                             f"drawings. Draw {len(todo) - free + spare} fewer: the same person with exactly the same "
+                             '"does" (and "holds", "wears") is one drawing, so repeat a "does" word for word where '
+                             "the moment allows; fewer people, places or things also save drawings. Drawings of this "
+                             f"film: {', '.join(poses[:16])}.")
+            elif len(todo) > free:
                 self.warn(f"the film needs {len(todo)} new drawings and the project has {free} tries left: give fewer "
                           "different acts in plain words (the same person doing the same act again reuses its "
                           f"drawing), or use acts of the table; drawn for this film: {', '.join(acts[:12])}.")

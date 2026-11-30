@@ -30,7 +30,6 @@ KEY_MOMENTS = 3                 # moments drawn with the places and sheets, befo
 SIZE_ONE, SIZE_TWO, SIZE_ASIDE = 1.0, 0.9, 1.15
 DRAW_STATE = Path("build") / "drawing.json"
 LOOK_STATE = Path("build") / "looks.json"
-OK_WORDS = {"ok", "okay", "good", "fine", "nothing", "none", "no problem", "好", "没问题", "可以"}
 # words that show nothing on their own: a picture made only of them is a person standing there
 GENERIC = {
     "stand", "stands", "standing", "talk", "talks", "talking", "look", "looks", "looking", "neutral", "idle", "wait",
@@ -76,10 +75,22 @@ wall walls room door doorway window corner sky distance edge middle viewer camer
 crowd fear joy shock relief surprise outrage pride anger disgust horror rage delight panic triumph cry shout yell
 whistle wink nod shrug bow salute victory sign thumbs-up dance hop skip kick tiptoe lap tiptoes heart mind idea
 air dark light rain sun wind cold heat smell noise sound news word words name thought dream
+flick twist jerk snap tug swing wave flourish gesture motion movement grip grasp reach punch slap clap leap jump spin
+turn pace stance balance weight posture shadow reflection voice seat spot place best
+knuckle knuckles fingertip fingertips nail nails ankle ankles calf calves thigh thighs shin shins temple temples jaw
+cheekbones lashes eyelid eyelids bone bones rib ribs skin throat nape spine bottom torso limb limbs nostrils whiskers
+bun ponytail braid braids curls fringe wig hem lapel lapels tie necktie cravat vest jumper sweater cloak shawl veil
+turban hood gown skirt pants shorts jersey uniform overalls sandals slippers socks mittens
 """.split())
 _PHRASE_STOP = {"in", "on", "at", "to", "into", "with", "and", "or", "under", "over", "behind", "beside", "from", "by",
                 "for", "while", "as", "through", "toward", "towards", "across", "near", "against", "up", "down", "off",
                 "out", "but", "then", "like", "until", "onto", "inside", "around", "between", "above", "below"}
+# how the hands move, not a thing: "snaps the handcuffs open", "throws the coin forward"
+PARTICLES = {"open", "shut", "closed", "forward", "forwards", "backward", "backwards", "back", "away", "apart",
+             "together", "hard", "high", "low", "held", "both", "again", "aloft", "overhead", "wide", "tight", "loose",
+             "free", "still", "once", "twice", "all", "each", "now", "there", "here", "too", "so", "very", "upright",
+             "sideways", "aside", "loudly", "home", "first", "last", "own", "same", "whole", "half"}
+DETERMINERS = ("a", "an", "the", "his", "her", "their")
 COLOURS = ("red", "orange", "yellow", "green", "blue", "purple", "violet", "pink", "teal", "cyan", "turquoise",
            "magenta", "lilac", "lavender", "indigo", "navy", "gold", "golden", "silver", "brown", "grey", "gray",
            "black", "white", "cream", "ochre", "crimson", "scarlet", "maroon", "beige")
@@ -120,7 +131,8 @@ EXAMPLE = [
 
 # ------------------------------------------------------------------ the screenplay's pictures
 class _M(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+    # unknown keys are read and refused by the director, so they come in one refusal with every other problem
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False, populate_by_name=True)
 
 
 class WithIn(_M):
@@ -216,27 +228,39 @@ def _bare(w: str) -> str:
     return w[:-2] if w.endswith("es") and w[:-2] in NOT_THINGS else w[:-1] if w.endswith("s") else w
 
 
+def _not_noun(w: str) -> bool:
+    return w in _PHRASE_STOP or w in STOP or w in PARTICLES or w.endswith("ly")
+
+
+def _forms(w: str) -> set[str]:
+    """A word and its singular and plural, so "curtain" finds "curtains" and back."""
+    return {w, _bare(w), w + "s", w + "es"}
+
+
 def objects(text: str, allowed: set[str], ids: frozenset[str] = frozenset()) -> list[str]:
-    """Things an article names in `text` that are none of `allowed` (things, clothes, the place; `ids` the things'
-    own names) nor the body, the face or a feeling: drawn from words alone, they differ in every drawing."""
+    """Things an article or a possessive names in `text` that are none of `allowed` (things, clothes, the place;
+    `ids` the things' own names) nor the body, the face or a feeling: drawn from words alone, they differ in every
+    drawing."""
     toks = re.findall(r"[a-z][a-z'-]*|[,.;:]", text.lower())
     out = []
     for i, t in enumerate(toks):
-        if t not in ("a", "an", "the") or (i and toks[i - 1] in ("like", "if", "as")):
+        if t not in DETERMINERS or (i and toks[i - 1] in ("like", "if", "as")):
             continue
         phrase = []
         for w in toks[i + 1:i + 5]:
-            # the noun phrase ends at a preposition, a pronoun or a verb form after its first word
-            if not w[0].isalpha() or (phrase and (w in _PHRASE_STOP or w in STOP - {"of"}
-                                                  or re.search(r"(?:ing|ed)$", w))):
+            # the noun phrase ends at a preposition, a pronoun, an adverb or a verb form after its first word
+            if not w[0].isalpha() or (not phrase and _not_noun(w)) or (phrase and w != "of" and (
+                    _not_noun(w) or re.search(r"(?:ing|ed)$", w))):
                 break
             phrase.append(w)
             if len(phrase) == 3 and w != "of":
                 break
+        while phrase and phrase[-1] == "of":
+            phrase.pop()
         words = [w for w in phrase if w != "of"]
         # its last word names it: "a wooden bathtub" is a bathtub, whatever else is wooden
-        if words and not (words[-1] in allowed or _bare(words[-1]) in allowed or any(
-                w in NOT_THINGS or _bare(w) in NOT_THINGS or w in ids or _bare(w) in ids for w in words)):
+        if words and not (_forms(words[-1]) & allowed or any(
+                _forms(w) & (NOT_THINGS | ids) for w in words)):
             out.append(" ".join(phrase))
     return out
 
@@ -251,6 +275,10 @@ def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
     for k, p in enumerate(src.pictures, 1):
         at = f"line {v.i} picture {k}"
         bad = False
+        for row, name, model in ((p, "", PicIn), (p.with_, ' "with"', WithIn)):
+            for key in (row.model_extra or {}) if row is not None else {}:
+                keys = [f.alias or n for n, f in model.model_fields.items()]
+                d.err(f'{at}{name} "{key}": unknown key; a picture{name} has {", ".join(keys)}.')
         if p.where is not None:
             if p.where not in sc.sets:
                 d.err(f'{at} "where": "{p.where}" is not in sets ({", ".join(sc.sets)}).')
@@ -306,6 +334,7 @@ def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
             elif k > 1:
                 on, t0 = p.on, v.at_char(hits[n - 1])
         if bad:
+            d.broken.add(v.i)
             continue
         pic = Pic(v.i, k, on, t0, p.who, " ".join(p.does.split()), p.holds,
                   p.with_.who if p.with_ else None, " ".join(p.with_.does.split()) if p.with_ else None,
@@ -315,6 +344,7 @@ def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
         if out and pic.t0 <= out[-1].t0:
             d.err(f'{at} "on": "{p.on}" comes before or with picture {k - 1}\'s word; pictures go in the order the '
                   "line says them.")
+            d.broken.add(v.i)
             continue
         out.append(pic)
     if out:
@@ -350,11 +380,13 @@ def _what_is_drawn(d, at: str, p, place: str | None) -> None:
     used_what = " ".join((sc.things[t].what or "") for t in used if t in sc.things).lower()
     for who, text, _ in rows:
         for obj in objects(text, allowed, frozenset(w for t in sc.things for w in t.split("_"))):
-            tid = re.sub(r"[^a-z0-9]+", "_", obj.split()[-1])[:20].strip("_") or "thing"
+            head = [w for w in obj.split() if w != "of"][-1]
+            tid = re.sub(r"[^a-z0-9]+", "_", head)[:20].strip("_") or "thing"
             d.err(f'{at} "does" names "{obj}", which is not in things: everything drawn besides the people is a '
-                  f'thing of things, so it looks the same in every drawing. Add "{tid}": {{"what": "<how it looks, one '
-                  f'sentence>"}} to things and write "{tid}" in "holds" (in the hands) or "by" (drawn with the '
-                  'person: sits on it, writes on it, stands in it).')
+                  'thing of things, so it looks the same in every drawing. Either write "does" without it (the body '
+                  f'and hands, and only the things of things), or, if the picture needs it, add "{tid}": {{"what": '
+                  f'"<how it looks, one sentence>"}} to things and write "{tid}" in "holds" (in the hands) or "by" '
+                  '(drawn with the person: sits on it, writes on it, stands in it); a new thing is one more drawing.')
         for tid in sc.things:
             if tid in used or tid in used_what:
                 continue
@@ -581,23 +613,14 @@ KINDS = (    # (kind, words that mark it): the plan's shape first, then pictures
     ("vague", ("shows nothing the viewer can see",)),
     ("hold", ("is on screen", "same as the picture before")),
 )
-EACH = 6                        # problems of one kind shown before the rest are counted
+SHOW_MAX = 60                   # errors one refusal shows: all of them, so a fix never uncovers a hidden one
 
 
-def order(errors: list[str], cap: int) -> list[str]:
-    """The errors to show: every kind at least once, the film's shape before its details, at most `cap` rows."""
+def order(errors: list[str], cap: int = SHOW_MAX) -> list[str]:
+    """The errors to show, the film's shape before its details: every one, at most `cap` rows."""
     def kind(e: str) -> int:
         return next((i for i, (_, words) in enumerate(KINDS) if any(w in e for w in words)), 1.5)
-    groups: dict[int, list[str]] = {}
-    for e in errors:
-        groups.setdefault(kind(e), []).append(e)
-    out = []
-    for k in sorted(groups):
-        rows = groups[k]
-        keep = rows if k < 2 else rows[:EACH]
-        out += keep
-        if len(rows) > len(keep):
-            out.append(f"(and {len(rows) - len(keep)} more like the one above: fix them the same way)")
+    out = sorted(errors, key=kind)
     if len(out) > cap:
         out = out[:cap] + [f"(and {len(out) - cap} more)"]
     return out
@@ -742,14 +765,17 @@ class Stager:
         return self.pairs[(a, b)]
 
     def pair_pose(self, fid: str, p: Pic) -> str:
-        key = (f"{p.does}; {p.odoes}", p.holds or p.oholds, False)
+        key = (f"{p.does}; {p.odoes}", p.holds or p.oholds, False, p.wears, p.owears)
         mine = self.poses.setdefault(fid, {})
         if key not in mine:
             pid = _slug(p.does, set(mine.values()) | set(self.d.catalogue))
             mine[key] = pid
-            self.drawn.setdefault(fid, {})[pid] = (f"on the left, the first character {self.artist(p.does, p.who)}; "
-                                                   "on the right, facing them, the second character "
-                                                   f"{self.artist(p.odoes, p.other)}")
+            # other clothes for this picture override the sheet's, so they are named on each person
+            wa = f", wearing {p.wears}," if p.wears else ""
+            wb = f", wearing {p.owears}," if p.owears else ""
+            self.drawn.setdefault(fid, {})[pid] = (f"on the left, the first character{wa} "
+                                                   f"{self.artist(p.does, p.who)}; on the right, facing them, the "
+                                                   f"second character{wb} {self.artist(p.odoes, p.other)}")
             self.views.setdefault(fid, {})[pid] = "three-quarter"
             tid = p.holds or p.oholds
             if tid:
@@ -1115,7 +1141,8 @@ def stage(d) -> None:
                            f"{KEY_MOMENTS} key moments); step 2 waits until you answered for every step 1 picture")
     for e in rep.errors if rep else []:
         d.out.notes.append(d._for_model(e).replace("its does, show or say", "its pictures"))
-    first_batch(d.root, story, d.pics)
+    if not d.out.errors:            # a refused plan keeps the drawing steps of the last one
+        first_batch(d.root, story, d.pics)
 
 
 # ------------------------------------------------------------------ drawing in two steps
@@ -1143,26 +1170,42 @@ def first_batch(root: Path, story: dict, pics: list[Pic]) -> list[str]:
     person, things in hands first). Saved so draw holds back the rest until these were looked at."""
     cast = story.get("cast") or {}
     props = story.get("props") or {}
+    old = _read(root, DRAW_STATE)
+    skipped = set(old.get("skipped") or [])
     ids = [s.get("plate") or f"{sid}_plate" for sid, s in (story.get("sets") or {}).items()]
     ids += [f"{cid}_sheet" for cid, c in cast.items() if not c.get("pair")]
-    ids += [p.get("asset") or tid for tid, p in props.items() if not p.get("bubble")]
-    moments, seen = [], set()
-    for p in sorted(pics, key=lambda p: (-_hard(p), p.n, p.k)):
-        cid = p.figure or p.who
-        if cid in seen or not p.pose:
-            continue
-        seen.add(cid)
-        moments.append(f"{cid}_{p.pose}")
-        if len(moments) == KEY_MOMENTS:
-            break
-    ids = list(dict.fromkeys(ids + moments))
-    rest = [f"{cid}_{p}" for cid, c in cast.items() for p in c.get("poses") or []]
-    rest += [p.get("asset") or tid for tid, p in props.items() if p.get("bubble")]
-    rest = [a for a in dict.fromkeys(rest) if a not in ids]
-    old = _read(root, DRAW_STATE)
+    ids += [p.get("asset") or tid for tid, p in props.items() if not p.get("bubble") and tid in drawn_props(story)]
+    poses = {f"{cid}_{p}" for cid, c in cast.items() for p in c.get("poses") or []}
+    # the key moments are picked once: directing again keeps them, so a finished step 1 is not reopened
+    moments = [m for m in old.get("moments") or [] if m in poses and m not in skipped]
+    if not moments and not old.get("done"):
+        moments, seen = [], set()
+        for p in sorted(pics, key=lambda p: (-_hard(p), p.n, p.k)):
+            cid = p.figure or p.who
+            aid = f"{cid}_{p.pose}"
+            if cid in seen or not p.pose or aid in skipped:
+                continue
+            seen.add(cid)
+            moments.append(aid)
+            if len(moments) == KEY_MOMENTS:
+                break
+    ids = [a for a in dict.fromkeys(ids + moments) if a not in skipped]
+    rest = sorted(poses) + [p.get("asset") or tid for tid, p in props.items() if p.get("bubble")]
+    rest = [a for a in dict.fromkeys(rest + sorted(skipped)) if a not in ids]
     answers = {k: v for k, v in (old.get("answers") or {}).items() if k in ids}
-    _write(root, DRAW_STATE, {"first": ids, "rest": rest, "answers": answers})
+    _write(root, DRAW_STATE, {"first": ids, "rest": rest, "answers": answers, "moments": moments,
+                              "skipped": sorted(skipped), "done": bool(old.get("done"))})
     return ids
+
+
+def drawn_props(story: dict) -> set[str]:
+    """Things with a picture of their own: held, set down in a scene, or drawn beside a person in two poses or more
+    (one drawn into a single pose needs none)."""
+    cast = (story.get("cast") or {}).values()
+    held = {t for c in cast for t in (c.get("holds") or {}).values()}
+    floor = {it.get("prop") for sc in story.get("scenes") or [] for it in sc.get("things") or []}
+    uses = [t for c in cast for t in (c.get("beside") or {}).values()]
+    return {t for t in story.get("props") or {} if t in held or t in floor or uses.count(t) != 1}
 
 
 def _mtime(root: Path, aid: str) -> float | None:
@@ -1175,17 +1218,20 @@ def _mtime(root: Path, aid: str) -> float | None:
         return None
 
 
-OK_HEAD = re.compile(r"^(ok|okay|good|fine|nothing|none|no problem|好|没问题|可以)(?:\s*[:：,，;；\-–—]\s*|\s+|$)(.*)$",
-                     re.I)
-WRONG = re.compile(r"\b(?:but|wrong|missing|should|not|instead|too)\b|不对|错|缺|应该", re.I)
+OK_HEAD = re.compile(r"^(okay|ok|good|fine|nothing|none|no problem|keep|好的|好|没问题|没毛病|可以|保留)"
+                     r"(?:\s*[:：,，;；\-–—]\s*|\s+|$)(.*)$", re.I)
+# only a contrast right after the "ok" turns it into a problem: words inside the description never do
+BUT_HEAD = re.compile(r"^(?:but|however|though|except|但是|但|可是|不过|只是|除了)", re.I)
+SKIP_HEAD = re.compile(r"^(?:skip|跳过)\s*[:：,，]?\s*(.*)$", re.I)
 SAID_MIN = 3                    # words (or four characters) of what the picture shows, with an "ok"
 
 
 def _said(text) -> tuple[bool, str]:
-    """(fine, what the picture shows) of an answer: "ok: a man in a cap holds a gold-framed painting"."""
+    """(fine, what the picture shows) of an answer: "ok: a man in a cap holds a gold-framed painting". The head
+    decides: ok, nothing, keep (a sheet left as it is, with why) are fine; anything else names a problem."""
     t = " ".join(str(text or "").split())
     m = OK_HEAD.match(t)
-    if m and not WRONG.search(m.group(2)):
+    if m and not BUT_HEAD.match(m.group(2)):
         return True, m.group(2).strip()
     return False, t
 
@@ -1230,21 +1276,27 @@ def gate(root: Path, ids: list[str]) -> str | None:
     if undrawn:
         return (f"{names} is not step 1 of the drawing; step 1 comes first ({', '.join(undrawn[:6])} not drawn yet): "
                 'run the step 1 calls of story(p, "plan"), look at the sheet, then answer per picture with '
-                'story(p, "looked", answers={...}).')
+                f'story(p, "looked", answers={{...}}); {SIMPLER}.')
     return (f'{names} is not step 1 of the drawing: first answer for every step 1 picture with story(p, "looked", '
             f'answers={{"{wait[0]}": "ok: <what you see in it>", ...}}) for {", ".join(wait[:8])}: "ok: " and what '
-            "the picture shows, or what is wrong in one sentence (that one is drawn again).")
+            f"the picture shows, or what is wrong in one sentence (that one is drawn again); {SIMPLER}.")
 
 
-def looked(root: Path, answers: dict, prompts: dict[str, dict]) -> tuple[str, bool]:
+SIMPLER = ('if a step 1 picture will not come out right, make it simpler in the screenplay (one person instead of '
+           '"with" and "touch", no "by" or "wears") and direct again, or answer it "skip: <why>" and it is drawn with '
+           'step 2')
+
+
+def looked(root: Path, answers: dict, prompts: dict[str, dict] | None = None) -> tuple[str, bool]:
     """Record the answers for step 1; a picture answered with a problem gets its draw call back, with the fix. An
-    "ok" says what the picture shows, in words of its own for each picture."""
+    "ok" says what the picture shows, in words of its own for each picture; "skip: why" moves one to step 2."""
     state = _read(root, DRAW_STATE)
     first = state.get("first") or []
     if not first:
         return 'no drawing steps here: direct a screenplay with pictures first (story(p, "direct")).', False
     problems, redraw, rows = [], [], []
     got = dict(state.get("answers") or {})
+    skipped = list(state.get("skipped") or [])
     descs: dict[str, list[str]] = {}
     for aid, text in answers.items():
         fine, desc = _said(text)
@@ -1255,11 +1307,23 @@ def looked(root: Path, answers: dict, prompts: dict[str, dict]) -> tuple[str, bo
         if aid not in first:
             problems.append(f'{aid} is not a step 1 picture (step 1: {", ".join(first)}).')
             continue
+        text = " ".join(str(text or "").split())
+        skip = SKIP_HEAD.match(text)
+        if skip:
+            # a picture that keeps coming out wrong waits for step 2 instead of holding every other drawing back
+            if len(skip.group(1)) < 4:
+                problems.append(f'{aid}: say why after "skip:" ("skip: the two people keep coming out merged").')
+                continue
+            first = [a for a in first if a != aid]
+            skipped.append(aid)
+            got.pop(aid, None)
+            rows.append(f"{aid} is drawn with step 2.")
+            continue
         m = _mtime(root, aid)
         if m is None:
-            problems.append(f"{aid} is not drawn yet: draw it first, then answer.")
+            problems.append(f'{aid} is not drawn yet: draw it first, then answer (or answer "skip: <why>" when it '
+                            "cannot be drawn).")
             continue
-        text = " ".join(str(text or "").split())
         fine, desc = _said(text)
         if not text:
             problems.append(f'{aid}: answer "ok: <what it shows>", or what is wrong in one sentence.')
@@ -1273,24 +1337,48 @@ def looked(root: Path, answers: dict, prompts: dict[str, dict]) -> tuple[str, bo
             continue
         got[aid] = [text, m]
         if not fine:
-            row = dict(prompts.get(aid) or {})
-            if row:
-                row["prompt"] = f"{row['prompt']} The last drawing of it was wrong; do not repeat this: {text.rstrip('.')}."
-                redraw.append(row)
+            if prompts is None or aid in prompts:
+                redraw.append({"id": aid, "fix": text.rstrip(".")})
             else:
                 rows.append(f"{aid}: draw it again with the fix in the prompt.")
-    state["answers"] = got
+    state.update(first=first, answers=got, skipped=list(dict.fromkeys(skipped)))
+    state["rest"] = [a for a in dict.fromkeys((state.get("rest") or []) + skipped) if a not in first]
     _write(root, DRAW_STATE, state)
     for k in range(0, len(redraw), 8):
         rows.append(f"draw again: draw_many(p, {json.dumps(redraw[k:k + 8], ensure_ascii=False)})")
     if redraw:
-        rows.append("then look at the new sheet and answer for those pictures again.")
+        rows.append(f"then look at the new sheet and answer for those pictures again; {SIMPLER}.")
     left = pending(root)
     if not left:
+        state["done"] = True
+        _write(root, DRAW_STATE, state)
         rows.append('step 1 is done: story(p, "plan") now lists step 2, the rest of the drawings.')
     elif not redraw:
         rows.append(f"still to answer: {', '.join(left)}.")
     return "\n".join(problems + rows), not problems
+
+
+def _calls(rows: list[dict]) -> list[str]:
+    """draw_many calls by id: draw_many fills each prompt from the plan, so no long prompt is copied by hand."""
+    ids = [{"id": r["id"]} for r in rows]
+    return [f"draw_many(p, {json.dumps(ids[k:k + 8], ensure_ascii=False)})" for k in range(0, len(ids), 8)]
+
+
+def fill(pictures: list, prompts: dict[str, dict]) -> list:
+    """draw_many items given by id get the plan's row for that id; "fix" adds what was wrong with the last drawing."""
+    out = []
+    for item in pictures:
+        if not isinstance(item, dict) or str(item.get("prompt") or "").strip() \
+                or str(item.get("id") or "") not in prompts:
+            out.append(item)
+            continue
+        row = prompts[str(item["id"])]
+        fix = str(item.get("fix") or "").strip().rstrip(".")
+        merged = {**row, **{k: v for k, v in item.items() if k != "fix" and v not in (None, "")}}
+        if fix:
+            merged["prompt"] = f"{row['prompt']} The last drawing of it was wrong; do not repeat this: {fix}."
+        out.append(merged)
+    return out
 
 
 def plan_steps(root: Path, rep) -> list[str] | None:
@@ -1305,18 +1393,19 @@ def plan_steps(root: Path, rep) -> list[str] | None:
     takes = [c for c in rep.todraw if c.startswith("take(")]
     out = []
     if step1 or takes:
-        out.append(f"Step 1 of 2: places, model sheets, things and {KEY_MOMENTS} key moments ({len(step1)} drawings):")
+        out.append(f"Step 1 of 2: places, model sheets, things and {KEY_MOMENTS} key moments ({len(step1)} drawings; "
+                   "give the ids as written, draw_many fills each prompt from the plan):")
         out += takes
-        out += [f"draw_many(p, {json.dumps(step1[k:k + 8], ensure_ascii=False)})" for k in range(0, len(step1), 8)]
+        out += _calls(step1)
     wait = pending(root)
     if wait:
         out.append('After step 1: look at every picture on the sheet and answer for each with story(p, "looked", '
                    f'answers={{"{wait[0]}": "ok: <what it shows>", ...}}): "ok: " and what you see, or what is wrong '
                    f"in one sentence (it is drawn again with that fix). Step 2 ({len(step2)} drawings) is refused "
-                   "until then.")
+                   f"until then; {SIMPLER}.")
     elif step2:
         out.append(f"Step 2 of 2: the other {len(step2)} drawings:")
-        out += [f"draw_many(p, {json.dumps(step2[k:k + 8], ensure_ascii=False)})" for k in range(0, len(step2), 8)]
+        out += _calls(step2)
     if step1 or step2:
         out.append('After drawing, direct again (story(p, "direct")) so the film is staged with the drawings.')
     return out + others
@@ -1328,7 +1417,7 @@ def picture_mode(root: Path) -> bool:
 
 
 def fingerprint(root: Path) -> str:
-    """What a fix changes: the screenplay, story.json or a drawing."""
+    """What a fix changes: the screenplay, story.json, the voice or any asset (a drawing, a sound)."""
     root = Path(root)
     h = hashlib.sha1()
     for name in ("screenplay.json", S.STORY_FILE, "project.json"):      # project.json: the compiled film
@@ -1336,14 +1425,26 @@ def fingerprint(root: Path) -> str:
             h.update((root / name).read_bytes())
         except OSError:
             pass
-    for aid, entry in sorted((D.read_raw(root).get("assets") or {}).items()):
-        if isinstance(entry, dict) and entry.get("kind") == "image":
+    # the same inputs delivery compares with the film, so "done" never refuses a render delivery asks for
+    for sub in ("voice", "assets"):
+        for f in sorted((root / sub).rglob("*")) if (root / sub).is_dir() else []:
             try:
-                st = (root / str(entry.get("path") or "")).stat()
-                h.update(f"{aid}:{st.st_size}:{st.st_mtime_ns}".encode())
+                st = f.stat()
             except OSError:
-                pass
+                continue
+            if f.is_file():
+                h.update(f"{f.relative_to(root).as_posix()}:{st.st_size}:{st.st_mtime_ns}".encode())
     return h.hexdigest()
+
+
+def _film_outdated(root: Path) -> bool:
+    """Whether delivery would call the film older than its inputs (voice, assets, components, project.json)."""
+    from .runner import changed_since
+    film = Path(root) / "out" / "film.mp4"
+    try:
+        return film.is_file() and changed_since(Path(root), film.stat().st_mtime) is not None
+    except Exception:  # noqa: BLE001 - no verdict, no refusal
+        return True
 
 
 ROW_KEYS = ("who", "does", "holds", "other", "odoes", "oholds", "where", "by", "wears", "owears", "mark", "card",
@@ -1427,7 +1528,7 @@ def render_gate(root: Path) -> str | None:
                 f'"nothing: <what the sheet shows>", "2": "<what is wrong, one sentence>", ...}}) for sheets 1-{n}.')
     wrong = {k: v for k, v in last["answers"].items() if not is_ok(v)}
     if not wrong:
-        if fingerprint(root) == last.get("fingerprint"):
+        if fingerprint(root) == last.get("fingerprint") and not _film_outdated(root):
             return "the last render was looked at and every sheet was fine: the film is done; nothing to render."
         return None
     sigs = last.get("sigs")
@@ -1443,8 +1544,9 @@ def render_gate(root: Path) -> str | None:
     if same:
         return ("nothing changed on " + "; ".join(f"sheet {k} ({wrong[k]})" for k in same[:4]) + ": a render is "
                 "taken as a fix only when a picture row of that sheet, a drawing or a place it shows changed. Draw the "
-                "drawing again (draw_many with its id and the fix in the prompt), or change the picture row and "
-                'direct again; or, if it cannot be fixed, answer that sheet again with story(p, "seen") and say why.')
+                'drawing again (draw_many(p, [{"id": "<its id>", "fix": "<what was wrong>"}])), or change the picture '
+                'row and direct again; or, if it cannot be fixed, answer that sheet again with story(p, "seen") as '
+                '"keep: <why it stays as it is>".')
     return None
 
 
@@ -1464,7 +1566,7 @@ def after_render(root: Path) -> str:
     return (f'Look at every review sheet at full size, then answer for each before rendering again: story(p, "seen", '
             f'answers={{"1": "nothing: <what the sheet shows>", "2": "<what is wrong, one sentence>"}}) for sheets '
             f"1-{len(sheets)}. The next render is taken only if a row, a drawing or a place of a sheet you named "
-            "changed." + (" Pictures held longer than 2.4 s, look whether anything moves in them: "
+            'changed; a sheet that cannot be fixed is answered "keep: <why it stays>".' + (" Pictures held longer than 2.4 s, look whether anything moves in them: "
                           + "; ".join(held) + "." if held else ""))
 
 
@@ -1475,7 +1577,8 @@ def seen(root: Path, answers: dict) -> tuple[str, bool]:
     if not sheets:
         return "no render to answer for yet: render first.", False
     want = [str(k) for k in range(1, len(sheets) + 1)]
-    norm = {}
+    # answering one sheet again keeps the other sheets' answers
+    norm = dict(last.get("answers") or {})
     for k, v in answers.items():
         key = re.sub(r"\D", "", str(k)).lstrip("0") or "0"
         norm[key] = " ".join(str(v or "").split())
@@ -1503,5 +1606,6 @@ def seen(root: Path, answers: dict) -> tuple[str, bool]:
     wrong = [f"sheet {k}: {norm[k]}" for k in want if not is_ok(norm[k])]
     if not wrong:
         return "every sheet is fine: the film is done.", True
-    return ("noted. Fix each from its picture: a drawing (draw_many with its id and the fix in the prompt), a place, "
-            'or a picture row (then story(p, "direct")); then render again. ' + "; ".join(wrong)), True
+    return ('noted. Fix each from its picture: a drawing (draw_many(p, [{"id": "<its id>", "fix": "<what was '
+            'wrong>"}])), a place, or a picture row (then story(p, "direct")); then render again. A sheet that cannot '
+            'be fixed: answer it again as "keep: <why it stays>". ' + "; ".join(wrong)), True

@@ -41,7 +41,9 @@ def stage(tmp_path, monkeypatch):
     for sub in ("assets", "voice"):
         (project / sub).mkdir(parents=True)
     (root / "library" / "components").mkdir(parents=True)
-    (root / "workspace.json").write_text('{"profile": "vertical", "locale": "en"}', encoding="utf-8")
+    # tries enough for the picture plans here, with the redraws they keep aside
+    (root / "workspace.json").write_text('{"profile": "vertical", "locale": "en", "providers": {"image": '
+                                         '{"max_draws": 80}}}', encoding="utf-8")
     assets = {}
     for cast, poses in DRAWN.items():
         for k, pose in enumerate(poses):

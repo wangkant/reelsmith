@@ -239,7 +239,11 @@ def test_step_two_waits_until_every_step_one_picture_was_answered(stage):
     assert not ok and 'say what you see after "ok"' in text
     text, ok = P.looked(stage, {a: f"ok: picture {a} shown whole" for a in state["first"] if a != moment}
                         | {moment: "the key is missing"}, prompts)
-    assert ok and f'"id": "{moment}"' in text and "do not repeat this: the key is missing." in text
+    assert ok and f'{{"id": "{moment}", "fix": "the key is missing"}}' in text
+    # the redraw is given by id: draw_many fills the plan's prompt and adds the fix
+    row = P.fill([{"id": moment, "fix": "the key is missing"}], prompts)[0]
+    assert row["prompt"].startswith(prompts[moment]["prompt"]) and "do not repeat this: the key is missing." in \
+        row["prompt"] and row["style_ref_asset"] == prompts[moment]["style_ref_asset"]
     assert P.gate(stage, [later])                       # the one with a problem is still open
     time.sleep(0.02)
     _draw_file(stage, moment)                           # drawn again
@@ -511,11 +515,12 @@ def test_every_kind_of_problem_is_shown_the_plan_shape_first(stage):
     ln(script, 5)["pictures"][0]["card"] = "she waits outside all night"
     ln(script, 6)["pictures"][0]["with"]["holds"] = "key"   # a field problem: the director stops early
     d = direct(stage, script)
-    shown = P.order(d.errors, 30)
+    shown = P.order(d.errors)
     assert any("one place holds" in e for e in shown) and any("repeats the narration" in e for e in shown)
     assert shown.index(next(e for e in shown if "one place holds" in e)) < \
         shown.index(next(e for e in shown if "shows nothing" in e))
-    assert any("more like the one above" in e for e in shown)
+    # every problem is shown, none hidden behind a count
+    assert len(shown) == len(d.errors) and not any("more" in e and e.startswith("(") for e in shown)
 
 
 def test_a_long_picture_gets_as_many_words_as_it_needs_never_inside_a_name(stage):
@@ -626,3 +631,99 @@ def test_one_drawing_of_two_is_seen_whole_and_a_picture_has_one_sound(stage):
     assert sc["shots"][0]["shot"] == "wide"
     assert len([s for s in sc["sounds"] if s["on"] == "6"]) == 1
     assert S.build(stage, d.story).errors == []
+
+
+# ------------------------------------------------------------------ what a weak model met
+def test_words_of_how_the_hands_move_are_not_things_and_the_fix_names_the_noun():
+    allowed = {"handcuffs", "coin", "curtains", "key", "rags", "coat"}
+    for text in ("snaps the handcuffs open with a flick of both wrists", "flips the coin forward",
+                 "twists the key hard", "holds the opened handcuffs high", "pulls the curtain aside",
+                 "waves the torn rags of his coat"):
+        assert P.objects(text, allowed) == [], text
+    # a possessive names a thing as an article does; the noun names it, never a word after it
+    assert P.objects("checks his silver watch", allowed) == ["silver watch"]
+    assert P.objects("waves the torn flags of", allowed) == ["torn flags"]
+
+
+def test_an_object_not_in_things_offers_rewriting_does_first(stage):
+    script = plan()
+    ln(script, 5)["pictures"][0]["does"] = "sits on the kerb winding his silver watch, shivering"
+    e = errors(stage, script, "silver watch")
+    assert 'write "does" without it' in e and 'add "watch"' in e
+
+
+def test_answers_are_judged_by_their_head():
+    for fine in ("ok: the painting is in his hands, not on the wall", "ok: 手里拿着画，没缺东西",
+                 "nothing: 他不对劲地低着头", "好的：街道两边是商店", "keep: the hat cannot be drawn smaller"):
+        assert P.is_ok(fine), fine
+    for wrong in ("ok, but the key is missing", "the key is missing", "not ok: two heads", "但是钥匙不见了"):
+        assert not P.is_ok(wrong), wrong
+
+
+def test_a_step_one_picture_can_be_skipped_and_directing_again_keeps_the_key_moments(stage):
+    direct(stage, plan())
+    state = json.loads((stage / P.DRAW_STATE).read_text(encoding="utf-8"))
+    moment = next(a for a in state["first"] if a.startswith(("ann_", "bob_")) and not a.endswith("_sheet"))
+    text, ok = P.looked(stage, {moment: "skip"}, {})
+    assert not ok and 'say why after "skip:"' in text
+    text, ok = P.looked(stage, {moment: "skip: the two hands never meet"}, {})
+    assert ok and "drawn with step 2" in text
+    state = json.loads((stage / P.DRAW_STATE).read_text(encoding="utf-8"))
+    assert moment not in state["first"] and moment in state["rest"]
+    keep = state["moments"]
+    direct(stage, plan())
+    again = json.loads((stage / P.DRAW_STATE).read_text(encoding="utf-8"))
+    assert again["moments"] == [m for m in keep if m != moment] and moment not in again["first"]
+    # a stuck step 1 says how to get past it
+    assert "skip: <why>" in P.gate(stage, [again["rest"][0]])
+
+
+def test_the_plan_gives_drawings_by_id_and_check_points_to_the_plan(stage):
+    d = direct(stage, plan())
+    rep = S.build(stage, d.story)
+    steps = "\n".join(P.plan_steps(stage, rep) or [])
+    assert 'draw_many(p, [{"id": "' in steps and '"prompt"' not in steps
+    assert rep.two_steps and 'story(p, "plan") lists the drawing calls in two steps' in rep.r7()
+    filled = P.fill([{"id": rep.draw_rows[0]["id"]}], rep.prompts)[0]
+    assert filled == rep.prompts[rep.draw_rows[0]["id"]]
+
+
+def test_a_plan_over_the_drawing_tries_is_refused_with_what_to_repeat(stage):
+    ws = stage.parent.parent / "workspace.json"
+    ws.write_text('{"profile": "vertical", "locale": "en", "providers": {"image": {"max_draws": 24}}}',
+                  encoding="utf-8")
+    e = errors(stage, plan(), "tries left")
+    assert "kept for drawing again" in e and "word for word" in e
+    assert not (stage / P.DRAW_STATE).exists()          # a refused plan sets no drawing steps
+
+
+def test_a_render_after_a_new_sound_is_not_called_done(stage):
+    direct(stage, plan())
+    review = stage / "build" / "review"
+    review.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8)).save(review / "sheet_01.png")
+    (stage / "out").mkdir(exist_ok=True)
+    (stage / "out" / "film.mp4").write_bytes(b"x")
+    P.after_render(stage)
+    text, ok = P.seen(stage, {"1": "nothing: Ann holds the key up in the street"})
+    assert ok and "the film is done" in P.render_gate(stage)
+    time.sleep(0.02)
+    (stage / "assets" / "sfx_new.wav").write_bytes(b"RIFF")
+    later = time.time() + 5
+    os.utime(stage / "assets" / "sfx_new.wav", (later, later))
+    assert P.render_gate(stage) is None
+    # a sheet that cannot be fixed is kept with why, and answering it alone keeps the others' answers
+    text, ok = P.seen(stage, {"1": "keep: the street is as the plan says"})
+    assert ok
+
+
+def test_plot_problems_come_with_picture_problems_and_pictures_count_from_one(stage):
+    script = plan()
+    ln(script, 2)["pictures"][0]["with"] = {"who": "bob", "does": "peers in at the window, frowning"}
+    ln(script, 7)["pictures"][0]["does"] = "throws both arms up, kicking one heel by the lantern"
+    d = direct(stage, script)
+    assert any("lantern" in e for e in d.errors) and any("before the narration introduces" in e for e in d.errors)
+    script = plan()
+    ln(script, 2)["pictures"][1]["colour"] = "red"
+    rows = R.direct(stage, script).errors
+    assert any("line 2 picture 2" in e for e in rows), rows

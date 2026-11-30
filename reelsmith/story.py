@@ -434,6 +434,7 @@ class Report:
     summary: str = ""
     draw_rows: list[dict] = field(default_factory=list)     # the draw_many items of todraw, in order
     prompts: dict[str, dict] = field(default_factory=dict)  # every drawing's draw_many item, drawn or not
+    two_steps: bool = False                                  # directed from pictures: drawing goes in two steps
 
     def rows(self) -> list[str]:
         out = [f"error: {e}" for e in self.errors] + ([self.r7()] if self.todraw else []) + \
@@ -443,6 +444,11 @@ class Report:
         return out
 
     def r7(self) -> str:
+        if self.two_steps:
+            # one list of every drawing would be refused by step 1's gate
+            return (f"Not drawn yet: {len(self.missing)} picture(s) or sound(s) (placeholders play; check and render "
+                    'refuse until they exist). story(p, "plan") lists the drawing calls in two steps: step 1 first, '
+                    'answered with story(p, "looked"), then step 2.')
         return ("Not drawn yet (placeholders play; check and render refuse until they exist). One call per group:\n"
                 + "\n".join(f"  {r}" for r in self.todraw))
 
@@ -2570,7 +2576,8 @@ class Build:
             text = person.draw.get(p) or p.replace("_", " ")
             style = look["character"] if look else ""
             prompt = (f"Two characters together: the first is the one of the first model sheet ({whoa}), the second "
-                      f"the one of the second model sheet ({whob}), each in exactly the clothes of their sheet; {text}. "
+                      f"the one of the second model sheet ({whob}), each in the clothes of their sheet unless named "
+                      f"below; {text}. "
                       f"{PAIR_FRAME} {style}").strip()
             if len(prompt) > stock.PROMPT_MAX:
                 prompt = (f"Two characters together, each exactly as on their model sheet (first and second); {text}. "
@@ -3003,7 +3010,10 @@ def save(root: Path, data: dict) -> None:
 
 
 def build(root: Path, data: dict) -> Report:
-    return Build(Path(root), data).run()
+    from .picplan import picture_mode
+    rep = Build(Path(root), data).run()
+    rep.two_steps = picture_mode(Path(root))
+    return rep
 
 
 STORY_TRACKS = frozenset({PREFIX, *(f"{PREFIX}_{k}" for k in ("extra", "title", "sfx", "music", "captions"))})

@@ -989,21 +989,33 @@ def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: st
                      match_asset=match_asset or None, twin_of=twin_of or None, hold_asset=hold_asset or None)
 
 
+def _plan_prompts(root: Path) -> dict[str, dict]:
+    """Every drawing story.json plans, by id, as its draw_many item."""
+    S = _mod("story")
+    data, _ = S.read(root)
+    return S.build(root, data).prompts if data is not None else {}
+
+
 @tool
 def draw_many(project: str, pictures: list[dict]) -> str:
     """Draw 1-8 pictures at once (3 at a time): each item {"id", "prompt", "size"?, "cutout"?, "style_ref_asset"?,
     "match_asset"?, "twin_of"?, "hold_asset"?} with draw's meanings (hold_asset: a thing's picture, shown beside the
     model sheet in style_ref_asset, that the person is drawn holding), each counted, checked and registered as draw
-    does. Returns one line per
-    picture in the order given (ok with its path and seconds, or why not; one failure never loses the others) and
-    a labelled contact sheet of the batch under build/draws/: look at the sheet, open a single picture only for
-    fine detail. Several pictures for one film: send them here in one call, not as separate draws. A plate and the
-    cut-outs matched to it may go in the same call: an item whose match_asset, style_ref_asset or twin_of names another
-    item waits for that picture and uses the new one (and is not tried if it failed)."""
+    does. A drawing story.json plans may be given by its id alone ({"id"}, plus "fix": what was wrong with its last
+    drawing): the plan supplies its prompt. Returns one line per picture in the order given (ok with its path, or
+    why not; one failure never loses the others) and a labelled contact sheet under build/draws/: look at the
+    sheet, open a single picture only for fine detail. An item whose match_asset, style_ref_asset or twin_of names
+    another item waits for that picture and uses the new one (and is not tried if it failed)."""
     pictures = _json_arg(pictures, "pictures")
     if not isinstance(pictures, list) or not pictures:
         raise ToolInputError('pictures must be a non-empty list, e.g. [{"id": "kitchen", "prompt": "...", "size": '
                              '"9:16"}, {"id": "pan", "prompt": "...", "cutout": true, "match_asset": "kitchen"}]')
+    if any(isinstance(p, dict) and not str(p.get("prompt") or "").strip() for p in pictures):
+        pictures = _mod("picplan").fill(pictures, _plan_prompts(_project(project)))
+        bare = [str(p.get("id")) for p in pictures if isinstance(p, dict) and not str(p.get("prompt") or "").strip()]
+        if bare:
+            raise ToolInputError(f'{", ".join(bare[:6])}: no "prompt", and story.json plans no drawing of that id; '
+                                 'give its prompt, or use the ids story(p, "plan") lists')
     wait = _mod("picplan").gate(_project(project), [str(p.get("id")) for p in pictures if isinstance(p, dict)])
     if wait:
         return _fail(wait)
@@ -1278,6 +1290,7 @@ def _story_read(root: Path, data: dict) -> str:
     try:
         b = S.Build(root, data)
         rep = b.run()
+        rep.two_steps = _mod("picplan").picture_mode(root)
     except Exception as exc:  # noqa: BLE001 - the file is shown even when it cannot be built
         return "\n".join(rows + [f"(scenes cannot be laid out: {exc})"])
     if not getattr(b, "scenes", None):
@@ -1305,8 +1318,8 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
     """Make the film. "direct": script = the screenplay (per line: part, link, pictures: one every 1.5-2 s, who is
     seen doing exactly what, holding what, where); the director checks the plan, writes story.json and compiles it
     (no script: the saved one). Fix what it names. "plan": the drawing calls, in two steps. "looked": answers =
-    {drawing id: "ok" or what is wrong} for step 1. "seen": answers = {sheet number: "nothing" or what is wrong}
-    after a render. Adjust story.json: "read"; "write" (story = the whole file); "patch" (scene = one scene by
+    {drawing id: "ok: <what it shows>", what is wrong, or "skip: <why>"} for step 1. "seen": {sheet: "nothing:
+    ...", a problem, "keep: <why>"} after a render. Adjust story.json: "read"; "write" (story = the whole file); "patch" (scene = one scene by
     "id"; cast, sets, props merge, null removes); "schema", "script_schema".
     Anchors: "4" line 4 starts, "4:never" when "never" is said, "4.end", each +/- seconds.
     Example: story(p, "direct", script={"cast": {...}, "sets": {...}, "things": {...}, "lines": [{"n": 1, "part":
@@ -1330,9 +1343,7 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
         if action == "seen":
             text, ok = PP.seen(root, given)
             return ToolResult(text, ok)
-        data, why = S.read(root)
-        prompts = S.build(root, data).prompts if data is not None else {}
-        text, ok = PP.looked(root, given, prompts)
+        text, ok = PP.looked(root, given, _plan_prompts(root))
         return ToolResult(text, ok)
     if action == "write":
         if story is None:
@@ -1392,10 +1403,10 @@ def _story_direct(root: Path, script) -> ToolResult:
         head = f"{R.SCRIPT_FILE} saved"
     d = R.direct(root, data)
     if d.errors:
-        shown = _mod("picplan").order(d.errors, S.MAX_ROWS)
+        shown = _mod("picplan").order(d.errors)
         rows = [f"{head}; the screenplay is refused ({len(d.errors)} problem(s)), story.json is unchanged. Change "
                 "the screenplay:"] + [f"error: {e}" for e in shown] + [f"warning: {w}" for w in d.warnings[:10]]
-        return ToolResult(_lines(rows, 80), False)
+        return ToolResult(_lines(rows, 120), False)
     S.save(root, d.story)
     rep, what = S.compile_project(root, d.story)
     rep.warnings = [R.for_screenplay(w) for w in rep.warnings]
