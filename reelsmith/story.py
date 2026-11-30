@@ -39,9 +39,15 @@ NOD_HOLD_S = 1.2
 WORD_POP_MAX = 1.04             # StoryFilm's words never pop wider than this
 LIMITS = {"hold_max_s": 3.0, "pose_reuse_max": 4, "cut_every_lines": 2, "quiet_max_s": 2.0}
 OFF = {"off_left": -0.18, "off_right": 1.18}
-HALO_EDGE, HALO_BUSY = 48, 0.08  # a plate edge this strong, on this share of the ring around a head, merges with it
+HALO_EDGE, HALO_BUSY = 48, 0.02  # a plate edge this strong, on this share of the band round a head, merges with it
 HALO_FILL = 48                  # so does a colour this far off the plate's paper
-HALO_RING, HALO_R = 1.6, 1.3    # the ring measured and the halo, in head radii
+HALO_NEAR, HALO_R = 0.4, 1.3    # the band measured round the head and hat outline, and the halo, in head radii
+HALO_FAR = 2.4                  # a halo reaches at most this far, in head radii, to a hat held above the head
+HALO_SECTORS = 36               # the rim is drawn or left out per sector of the head's band
+HALO_INK = 100                  # a plate pixel with every channel under this, or grey and this far under the paper, is a line
+HALO_INSIDE = 0.25              # placing a head: drawn things behind the head and hat count at this share
+HALO_RIM = 0.004                # drawn.tsx HALO_RIM: each of the rim's two passes, of the drawing's height
+SWAY_DEG = 0.6                  # drawn.tsx idle sway: the head moves this far round the feet while it holds
 ENTER_MIN_S, ENTER_LONG_S = 0.6, 0.9  # someone who walks in alone walks at least this long (a picture of 2 s or more)
 LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in range(1, 7)), "hand")
 FRONT_LEVELS = ("waist", "head", "hand")   # things at these levels are drawn in front of people
@@ -942,54 +948,235 @@ class Build:
         height."""
         return (round((self.floor - 1.05 * self.fig_h) / self.H, 2), round((self.floor - 0.78 * self.fig_h) / self.H, 2))
 
+    def _plate_rgb(self, plate: str, flip: bool = False):
+        """The plate at a quarter of the canvas scale and its paper colour; None when it is not drawn."""
+        cache = self.__dict__.setdefault("_rgb", {})
+        if (plate, flip) in cache:
+            return cache[(plate, flip)]
+        entry, pic, out = self.assets.get(plate), self.picture(plate), None
+        if isinstance(entry, dict) and pic:
+            try:
+                from PIL import Image, ImageOps
+                with Image.open(self.root / str(entry.get("path") or "")) as im:
+                    rgb = im.convert("RGB").resize((self.W // 4, max(1, round(self.W * pic["h"] / pic["w"]) // 4)))
+                from .providers.draw import plate_fill
+                paper = (plate_fill(self.root / str(entry.get("path") or "")) or {}).get("paper") or "#ffffff"
+                out = (ImageOps.mirror(rgb) if flip else rgb, paper)
+            except (OSError, ValueError):
+                out = None
+        cache[(plate, flip)] = out
+        return out
+
     def _plate_edges(self, plate: str, flip: bool = False):
         """Where the plate draws something a head could merge with: its edges (the strongest of its colour channels) and
         whatever is coloured well off its paper, at a quarter of the canvas scale; None when it is not drawn."""
         cache = self.__dict__.setdefault("_edges", {})
         if (plate, flip) in cache:
             return cache[(plate, flip)]
-        entry, pic, out = self.assets.get(plate), self.picture(plate), None
-        if isinstance(entry, dict) and pic:
-            try:
-                from PIL import Image, ImageChops, ImageFilter, ImageOps
-                with Image.open(self.root / str(entry.get("path") or "")) as im:
-                    rgb = im.convert("RGB").resize((self.W // 4, max(1, round(self.W * pic["h"] / pic["w"]) // 4)))
-                bands = [c.filter(ImageFilter.FIND_EDGES) for c in rgb.split()]
-                out = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
-                # a coloured mass behind a head (a dome, a curtain) merges with a dark hat as much as a line does
-                from .providers.draw import plate_fill
-                paper = (plate_fill(self.root / str(entry.get("path") or "")) or {}).get("paper") or "#ffffff"
-                off = ImageChops.difference(rgb, Image.new("RGB", rgb.size, paper)).split()
-                far = ImageChops.lighter(ImageChops.lighter(off[0], off[1]), off[2])
-                out = ImageChops.lighter(out, far.point(lambda v: 255 if v > HALO_FILL else 0))
-                if flip:
-                    out = ImageOps.mirror(out)
-            except (OSError, ValueError):
-                out = None
+        got, out = self._plate_rgb(plate, flip), None
+        if got is not None:
+            from PIL import Image, ImageChops, ImageFilter
+            rgb, paper = got
+            bands = [c.filter(ImageFilter.FIND_EDGES) for c in rgb.split()]
+            out = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+            # a coloured mass behind a head (a dome, a curtain) merges with a dark hat as much as a line does
+            off = ImageChops.difference(rgb, Image.new("RGB", rgb.size, paper)).split()
+            far = ImageChops.lighter(ImageChops.lighter(off[0], off[1]), off[2])
+            out = ImageChops.lighter(out, far.point(lambda v: 255 if v > HALO_FILL else 0))
         cache[(plate, flip)] = out
         return out
 
-    def head_busy(self, sset: dict | None, cast: str, pose: str, x: float, flip: bool, size: float) -> float:
-        """How busy the wall is right around a head (and its hat): the share of a ring just outside it where the plate
-        draws an edge. A line or a coloured shape there merges with the head's outline; behind the head it is hidden."""
+    def _head_band(self, cast: str, pose: str, flip: bool, size: float) -> tuple | None:
+        """The band just outside the outline of a head, its hat and whatever touches them, at a quarter of the canvas
+        scale: (points as (dx, dy) from the drawing's top left, the disc's middle dx, dy and radius); None when
+        undrawn."""
+        key = (cast, pose, flip, round(size, 4))
+        cache = self.__dict__.setdefault("_bands", {})
+        if key in cache:
+            return cache[key]
+        cache[key] = None
+        entry = self.assets.get(f"{cast}_{pose}")
+        if not isinstance(entry, dict) or not self.picture(f"{cast}_{pose}"):
+            return None
+        f = self.figure(cast, pose, 0.0, flip, size)
+        try:
+            from PIL import Image, ImageFilter, ImageOps
+            with Image.open(self.root / str(entry.get("path") or "")) as im:
+                if not ("A" in im.getbands() or "transparency" in im.info):
+                    return None
+                alpha = im.convert("RGBA").getchannel("A")
+        except (OSError, ValueError):
+            return None
+        w4, h4 = max(1, round(f["w"] / 4)), max(1, round(f["h"] / 4))
+        alpha = alpha.resize((w4, h4))
+        if flip:
+            alpha = ImageOps.mirror(alpha)
+        cx, cy, r = (f["disc"][0] - f["left"]) / 4, (f["disc"][1] - f["top"]) / 4, f["disc"][2] / 4
+        k = max(1, round(HALO_NEAR * r))
+        pad = k + 1
+        solid = Image.new("L", (w4 + 2 * pad, h4 + 2 * pad), 0)
+        solid.paste(alpha.point(lambda v: 255 if v >= 128 else 0), (pad, pad))
+        s = solid.load()
+        # the head and hat only: across a little more than the head, down to the cheeks
+        i0, i1 = max(0, int(cx - 1.8 * r) + pad), min(solid.width, int(cx + 1.8 * r) + pad + 1)
+        j1 = min(solid.height, int(cy + 0.5 * r) + pad + 1)
+        # each band point with its distance from the outline, in quarter px (grown one pixel at a time)
+        dist: dict[tuple, int] = {}
+        grown = solid
+        for m in range(1, k + 1):
+            grown = grown.filter(ImageFilter.MaxFilter(3))
+            g = grown.load()
+            for j in range(j1):
+                for i in range(i0, i1):
+                    if g[i, j] and not s[i, j] and (i, j) not in dist:
+                        dist[(i, j)] = m
+        pts = [(i - pad, j - pad, m) for (i, j), m in dist.items()]
+        inner = [(i - pad, j - pad) for j in range(j1) for i in range(i0, i1) if s[i, j]]
+        # how far the rim the film draws reaches out from the outline (drawn.tsx HALO_RIM, two passes)
+        reach = max(1, round(2 * HALO_RIM * f["h"] / 4))
+        sway = math.sin(math.radians(SWAY_DEG)) * max(0.0, self.floor - f["disc"][1])
+        cache[key] = (pts, cx, cy, r, inner, reach, sway)
+        return cache[key]
+
+    def _band_at(self, cast: str, pose: str, x: float, flip: bool, size: float):
+        """The head's band placed on the canvas: (points as (i, j, px from the outline) in quarter-canvas px, the disc's
+        middle, its radius, the points inside the head and hat, the rim's reach, the head's sway in canvas px); None
+        when undrawn."""
+        band = self._head_band(cast, pose, flip, size)
+        if band is None:
+            return None
+        f = self.figure(cast, pose, x, flip, size)
+        ox, oy = f["left"] / 4, f["top"] / 4
+        return ([(int(ox + dx), int(oy + dy), m) for dx, dy, m in band[0]], (ox + band[1], oy + band[2]), band[3],
+                [(int(ox + dx), int(oy + dy)) for dx, dy in band[4]], band[5], band[6])
+
+    def head_busy(self, sset: dict | None, cast: str, pose: str, x: float, flip: bool, size: float,
+                  inside: bool = False) -> float:
+        """How busy the wall is right around a head (and its hat): the share of a band just outside their outline where
+        the plate draws an edge. A line or a coloured shape there merges with the outline; behind the head it is
+        hidden. With inside, a head standing on a drawn thing (a dome, a lamp behind the face) counts as busy too."""
         edges = self._plate_edges(sset["plate"], bool(sset.get("flip"))) if sset else None
-        if edges is None:
+        placed = self._band_at(cast, pose, x, flip, size) if edges is not None else None
+        if placed is None:
             return 0.0
-        cx, cy, r = self.figure(cast, pose, x, flip, size)["disc"]
-        cx, cy, r = cx / 4, cy / 4, r / 4
-        x0, y0 = max(0, int(cx - HALO_RING * r)), max(0, int(cy - HALO_RING * r))
-        x1, y1 = min(edges.width, int(cx + HALO_RING * r) + 1), min(edges.height, int(cy + HALO_RING * r) + 1)
-        if x1 - x0 < 2 or y1 - y0 < 2:
-            return 0.0
-        px = edges.crop((x0, y0, x1, y1)).load()
-        hit = n = 0
-        for j in range(y1 - y0):
-            for i in range(x1 - x0):
-                d = math.hypot(x0 + i + 0.5 - cx, y0 + j + 0.5 - cy) / max(r, 1e-6)
-                if 1.0 <= d <= HALO_RING:
+        px, W, H = edges.load(), edges.width, edges.height
+
+        def share(pts) -> float:
+            hit = n = 0
+            for i, j, *_ in pts:
+                if 0 <= i < W and 0 <= j < H:
                     n += 1
                     hit += px[i, j] >= HALO_EDGE
-        return hit / n if n else 0.0
+            return hit / n if n else 0.0
+        band = share(placed[0])
+        return max(band, HALO_INSIDE * share(placed[3])) if inside else band
+
+    def _wall_busy(self, sset: dict | None, x0: float, y0: float, x1: float, y1: float) -> float:
+        """The share of a canvas box where the plate draws an edge or a coloured shape."""
+        edges = self._plate_edges(sset["plate"], bool(sset.get("flip"))) if sset and sset.get("plate") else None
+        if edges is None:
+            return 0.0
+        box = [max(0, int(x0 / 4)), max(0, int(y0 / 4)), min(edges.width, int(x1 / 4) + 1),
+               min(edges.height, int(y1 / 4) + 1)]
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return 0.0
+        hist = edges.crop(box).histogram()
+        return sum(hist[HALO_EDGE:]) / max(1, sum(hist))
+
+    def _sectors(self, placed, rgb, paper: str) -> dict[int, tuple[bool, float, str | None]]:
+        """Per sector of a placed band: whether line work meets the outline there, how far out it reaches (head radii)
+        and the one plain colour right by the outline, within the rim's reach (None when mixed)."""
+        pr, pg, pb = (int(paper[i:i + 2], 16) for i in (1, 3, 5))
+        lum0 = 0.3 * pr + 0.59 * pg + 0.11 * pb
+        px, W, H = rgb.load(), rgb.width, rgb.height
+        (cx, cy), r, step, rim = placed[1], placed[2], 360 / HALO_SECTORS, placed[4]
+        seen: dict[int, list] = {}
+        for i, j, m in placed[0]:
+            if not (0 <= i < W and 0 <= j < H):
+                continue
+            a = math.degrees(math.atan2(i + 0.5 - cx, cy - j - 0.5)) % 360
+            seen.setdefault(int(a // step) % HALO_SECTORS, []).append(
+                (px[i, j], math.hypot(i + 0.5 - cx, j + 0.5 - cy) / max(r, 1e-6), m))
+        out = {}
+        for sec, cols in seen.items():
+            ink, rest, reach = 0, [], 0.0
+            for c, d, m in cols:
+                lum, chroma = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2], max(c) - min(c)
+                if max(c) < HALO_INK or (chroma < 40 and lum < lum0 - HALO_INK):
+                    ink += 1
+                    reach = max(reach, d)
+                else:
+                    rest.append((c, m))
+            lines = ink >= max(2, 0.04 * len(cols))
+            # the colour the rim lies on: only what is within its reach of the outline (or the nearest there is)
+            near = min((m for _, m in rest), default=None)
+            cs = [c for c, m in rest if near is not None and m <= max(rim, near)]
+            col = None
+            if cs:
+                plain = [c for c in cs if max(abs(c[0] - pr), abs(c[1] - pg), abs(c[2] - pb)) <= HALO_FILL
+                         or _shade_of(c, (pr, pg, pb))]
+                if len(plain) >= 0.85 * len(cs):
+                    col = paper.lower()
+                else:
+                    mid = tuple(sorted(c[k] for c in cs)[len(cs) // 2] for k in range(3))
+                    if sum(max(abs(c[k] - mid[k]) for k in range(3)) <= 40 or _shade_of(c, mid)
+                           for c in cs) >= 0.85 * len(cs):
+                        col = "#%02x%02x%02x" % mid
+            out[sec] = (lines, reach, col)
+        return out
+
+    def head_rims(self, sset: dict | None, cast: str, pose: str, x: float, flip: bool,
+                  size: float) -> dict[int, tuple[str, float]]:
+        """Where a rim helps a head: the sectors of its band (0 at the top, clockwise, on the unmirrored drawing) where
+        the plate's line work meets the outline, with the one plain colour right by the outline as the head sways and
+        how far out (in head radii) the line work reaches. A sector without lines, or whose colour by the outline is
+        mixed or changes as the head sways, gets none: a rim there would only wash the wall."""
+        got = self._plate_rgb(sset["plate"], bool(sset.get("flip"))) if sset else None
+        placed = self._band_at(cast, pose, x, flip, size) if got is not None else None
+        if placed is None:
+            return {}
+        rgb, paper = got
+        sway = placed[5]
+        seen = [self._sectors(placed if dx == 0 else self._band_at(cast, pose, x + dx, flip, size), rgb, paper)
+                for dx in (0.0, -sway, sway)]
+        out = {}
+        for sec, (lines, reach, col) in seen[0].items():
+            if col is None or not any(s.get(sec, (False,))[0] for s in seen):
+                continue
+            if all(s.get(sec, (0, 0, None))[2] is not None and _near_col(s[sec][2], col) for s in seen[1:]):
+                out[(HALO_SECTORS - 1 - sec) if flip else sec] = (col, max(s.get(sec, (0, 0.0))[1] for s in seen))
+        return out
+
+    def _rims(self, sset: dict | None, p: dict, pose: str) -> tuple[list[dict], float]:
+        """A pose's rims over every beat it holds: one per colour, its arcs in degrees on the unmirrored drawing (a
+        sector two beats see in different colours gets none), and how far out the line work they cut reaches, in head
+        radii."""
+        secs: dict[int, str | None] = {}
+        reach = 0.0
+        for b in p["beats"]:
+            if b["pose"] != pose:
+                continue
+            x = self.x_at(p, b["t"] + 1e-6)
+            for sec, (col, d) in self.head_rims(sset, p["cast"], pose, x, b["flip"], p["size"]).items():
+                secs[sec] = col if secs.get(sec, col) == col else None
+                reach = max(reach, d)
+        groups: dict[str, list] = {}
+        for sec in sorted(s for s, c in secs.items() if c):
+            col = next((g for g in groups if max(abs(int(g[k:k + 2], 16) - int(secs[sec][k:k + 2], 16))
+                                                 for k in (1, 3, 5)) <= 24), secs[sec])
+            groups.setdefault(col, []).append(sec)
+        step, out = 360 / HALO_SECTORS, []
+        for col, ss in groups.items():
+            arcs: list[list[float]] = []
+            for sec in ss:
+                if arcs and abs(arcs[-1][1] - sec * step) < 1e-6:
+                    arcs[-1][1] = (sec + 1) * step
+                else:
+                    arcs.append([sec * step, (sec + 1) * step])
+            if len(arcs) > 1 and arcs[0][0] == 0 and arcs[-1][1] == 360:
+                arcs[0][0] = arcs.pop()[0] - 360
+            out.append({"color": col, "arcs": [[_r(a, 1), _r(b, 1)] for a, b in arcs]})
+        return out, reach
 
     def _busy_poses(self, sset: dict | None, p: dict) -> set[str]:
         """The poses whose head stands over a busy wall at any of their beats (a walk never gets a halo)."""
@@ -1002,13 +1189,14 @@ class Build:
                 out.add(b["pose"])
         return out
 
-    def _halo(self, cast: str, pose: str) -> list[float] | None:
-        """A head's halo on its own drawing, unmirrored: [x, y, r] as shares of the picture (r of its height)."""
+    def _halo(self, cast: str, pose: str, reach: float = 0.0) -> list[float] | None:
+        """A head's halo on its own drawing, unmirrored: [x, y, r] as shares of the picture (r of its height), out to
+        the line work its rims cut (a hat held up above the head)."""
         pic = self.picture(f"{cast}_{pose}")
         disc = (pic or {}).get("disc")
         if not disc:
             return None
-        return [disc[0], disc[1], round(HALO_R * disc[2], 4)]
+        return [disc[0], disc[1], round(min(HALO_FAR, max(HALO_R, reach + 0.15)) * disc[2], 4)]
 
     def _ground(self, sset: dict | None, bare: bool) -> dict | None:
         """Where the stage lays its own ground (a tint from y to the bottom edge) and whether it washes the backdrop:
@@ -2267,8 +2455,14 @@ class Build:
                             hb = f["headbox"]
                             # a head box wider than a head (a hat, a thing held up) is not trusted for the middle
                             mid = (hb[0] + hb[2]) / 2 if hb[2] - hb[0] < 0.3 * f["h"] else f["x"]
-                            x = mid + (0.19 if facing else -0.19) * f["h"]
                             y = max(hb[1], f["head"]) + 0.01 * f["h"]
+                            s = 1.1 * 0.18 * self.fig_h
+                            sides = [mid + (0.19 if fc else -0.19) * f["h"] for fc in (facing, not facing)]
+                            # the side the face looks to, unless a lamp or a frame on the wall there is under the mark
+                            busy = [self._wall_busy(self.cur["set"], sx - 0.15 * s, y - 0.55 * s, sx + 0.15 * s,
+                                                    y + 0.45 * s) for sx in sides]
+                            x = sides[1] if busy[0] > HALO_BUSY and busy[1] + 0.02 < busy[0] and \
+                                0.04 * self.W < sides[1] < 0.96 * self.W else sides[0]
                     else:
                         got = self._point_of(mk.of, t, people, place)
                         if got is None:
@@ -2809,13 +3003,14 @@ class Build:
                     scale = self.pose_k(p["cast"], pose) if info else 1.0
                     poses[pose] = {"pic": pic(aid), **twins, "feet": _r(info["feet"], 3) if info else 0.5,
                                    **({"scale": round(scale, 4)} if scale != 1 else {}), "drawn": self.has(aid)}
-                # a soft patch of paper behind a head over a busy wall keeps the hat from merging with what is drawn
-                # there; a group is many heads, so it never gets one
+                # a thin rim of the wall's own colour where its lines meet a head keeps the hat from merging with
+                # them; a group is many heads, so it never gets one
                 busy = set() if person.group else self._busy_poses(out["set"], p)
                 for pose in busy - set(self.walk_drawings(p["cast"])):
-                    halo = self._halo(p["cast"], pose)
+                    rims, reach = self._rims(out["set"], p, pose)
+                    halo = self._halo(p["cast"], pose, reach) if rims else None
                     if halo:
-                        poses[pose]["halo"] = halo
+                        poses[pose]["halo"], poses[pose]["rims"] = halo, rims
                 halo_paper = (((out["set"] or {}).get("fill") or {}).get("paper") or "#fbf7ee") \
                     if any("halo" in row for row in poses.values()) else None
                 def glide(t: float) -> dict:
@@ -3008,6 +3203,17 @@ class Build:
 
 _BANDS: dict = {}
 BANDS = 24
+
+
+def _near_col(a: str, b: str, tol: int = 24) -> bool:
+    """Whether two #rrggbb colours read as one."""
+    return max(abs(int(a[k:k + 2], 16) - int(b[k:k + 2], 16)) for k in (1, 3, 5)) <= tol
+
+
+def _shade_of(c: tuple, base: tuple) -> bool:
+    """Whether colour c is base darkened toward the ink (a line's soft edge on it)."""
+    t = sum(a * b for a, b in zip(c, base)) / max(1, sum(b * b for b in base))
+    return 0.15 <= t <= 1.0 and max(abs(a - t * b) for a, b in zip(c, base)) <= 25
 
 
 def image_bands(path: Path) -> list | None:

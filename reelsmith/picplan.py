@@ -29,6 +29,12 @@ PLACE_SHARE = 0.4               # of the film's time, one place at most
 CARD_MAX_HAN, CARD_MAX_WORDS = 6, 3
 KEY_MOMENTS = 3                 # moments drawn with the places and sheets, before the rest
 SIZE_ONE, SIZE_TWO, SIZE_ASIDE = 1.0, 0.9, 1.15
+BACK = (1.0, 0.92, 0.85)        # how much smaller a person may stand to keep a head off a busy wall
+ALT_W = 0.04                    # a thing on a person's left instead of their right must be this much quieter
+NEAR_W = 0.5                    # a scene this much less busy per share of width moves away from its neighbours' place
+THING_GAP = 0.32                # a thing beside one person stands this far right of their feet (0.36 on a wall)
+THING_ROOM = 0.26               # and never nearer than this (a narrow thing a little nearer), kept inside the safe area
+BUBBLE_W = 0.44                 # a thought bubble's width, of the canvas
 GROUP_ASPECT = 1.0              # a group is drawn square (stock.GROUP_SIZE): undrawn, staged as wide as that
 GROUP_FILL = 0.95               # of the safe area's width: as wide as a group stands
 _CROWD = r"(?:crowd|group|throng|mob|gang|band|bunch|audience|onlookers|bystanders|spectators)"
@@ -795,6 +801,11 @@ class Stager:
         self.beside: dict[str, dict[str, str]] = {}
         self.wears: dict[str, dict[str, str]] = {}
         self.sides: dict[frozenset, str] = {}   # two people seen together keep their sides: who stood left
+        self.back: dict[str, float] = {}        # scenes whose people stand a little smaller, their heads off a busy wall
+        self.last: tuple | None = None          # the last scene's place, people, shift and size
+        self.near: dict[str, list[float]] = {}  # where the scenes before and after in the same place stand them
+        self.placed: list[dict[str, float]] = []
+        self.turned: set[str] = set()           # one-person scenes mirrored to face a thing on their left
 
     # ---------------------------------------------------------- drawings
     def artist(self, text: str, who: str) -> str:
@@ -829,6 +840,18 @@ class Stager:
             if wears:
                 self.wears.setdefault(cid, {})[pid] = wears
         return mine[key]
+
+    def _match_heads(self) -> None:
+        """The measuring build sizes every pose as the film will: matched to the median head of the poses the film
+        lists, a pose holding a thing by the face kept whole."""
+        bld = self.d.b
+        for cid, mine in self.poses.items():
+            person = bld.story.cast.get(cid)
+            if person is not None and mine:
+                person.poses = sorted(set(mine.values()))
+                person.holds = dict(self.held.get(cid, {}))
+        for cache in ("_head_refs", "_bands"):
+            bld.__dict__.pop(cache, None)
 
     def pair(self, a: str, b: str) -> str:
         if (a, b) not in self.pairs:
@@ -869,8 +892,9 @@ class Stager:
     # ---------------------------------------------------------- the story
     def run(self) -> dict:
         d, pics = self.d, self.d.pics
-        self.sides = {}
+        self.sides, self.last, self.near = {}, None, {}
         self.assign()
+        self._match_heads()
         runs: list[list[Pic]] = []
         for p in pics:
             # a picture with a bubble or a thing beside the person stands them aside: a scene of its own
@@ -880,9 +904,21 @@ class Stager:
             else:
                 runs.append([p])
         tags = self._tags()
+        # where each scene's people would stand on their own, so a scene can stay near the next one in that place
+        alone = [self._xs(run, *self._size(run)[::-1]) for run in runs]
+        self.sides, self.last, self.placed = {}, None, []
         scenes, prev_where = [], None
-        for run in runs:
+        for i, run in enumerate(runs):
+            self.near = {}
+            for j, xs in ((i - 1, self.placed[-1] if self.placed else {}), (i + 1, alone[i + 1] if i + 1 < len(runs)
+                                                                         else {})):
+                if 0 <= j < len(runs) and runs[j][0].where == run[0].where and set(xs) == set(alone[i]):
+                    for key, x in xs.items():
+                        self.near.setdefault(key, []).append(x)
             scenes.append(self._scene(run, prev_where, tags))
+            if self.last and self.last[2] != scenes[-1]["id"]:
+                self.last = None            # a scene placed another way (a group, a wide drawing) breaks the chain
+            self.placed.append({k: v["at"] for k, v in scenes[-1]["people"].items()})
             prev_where = run[0].where
         last = pics[-1]
         # the last picture ends close on its person, unless they walk off in it (a close shot after they left)
@@ -925,7 +961,7 @@ class Stager:
                               **({"what": t.what} if t.what else {})}
         for p in pics:
             if p.bubble:
-                props[self._bubble(p)] = {"w": 0.44, "what": p.bubble, "bubble": True}
+                props[self._bubble(p)] = {"w": BUBBLE_W, "what": p.bubble, "bubble": True}
         d.drawn_for = self.drawn
         return {"story": 1, "music": {"sound": "bed_room", "volume": 0.16}, "cast": cast, "sets": sets,
                 "props": props, "scenes": scenes}
@@ -986,9 +1022,12 @@ class Stager:
             cid = self._cast(p)[0]
             group = self._group(cid)
             if side and not group:
-                return {cid: 0.3}
+                # the thing stands on whichever side keeps the head off a busy wall (its usual right in a near tie),
+                # moving with the person inside the safe area
+                xs, far, turn = self._beside(run, cid, 1)
+                return self._quiet(run, sid, xs, size, far, turn, alt=self._beside(run, cid, -1))
             if sid in self.roomy and not group:
-                return {cid: 0.4}
+                return self._quiet(run, sid, {cid: 0.4}, size, (0.0, -0.04, 0.04))
             fig = _figure(self.d.b, cid, p.pose, False, size)
             if group and not self.d.b.picture(f"{cid}_{p.pose}"):
                 # not drawn yet: staged as wide as its drawing will be, so drawing it moves nobody
@@ -1010,7 +1049,7 @@ class Stager:
                 k = self.grow.setdefault(sid, max(1.0, min(1.35, 0.8 * self.d.W / max(1.0, fig["w"]))))
                 fig = _figure(self.d.b, cid, p.pose, False, size * k)
                 return {cid: round(0.5 - (fig["left"] + fig["right"]) / 2 / self.d.W, 3)}
-            return {cid: self._quiet_x(p.where, cid, p.pose, size)}
+            return self._quiet(run, sid, {cid: 0.5}, size, (0.0, -0.06, 0.06, -0.1, 0.1, -0.14, 0.14))
         left, right = self._order(p)
         poses = {p.who: [q.pose for q in run], p.other: [q.opose for q in run]}
         need = self._need(left, poses[left], right, poses[right], size)
@@ -1019,28 +1058,134 @@ class Stager:
         need *= self.wider.get(sid, 1.0)
         half = min(0.34, need / self.d.W / 2)
         self.sides[frozenset((left, right))] = left
-        return {left: 0.5 - half, right: 0.5 + half}
+        return self._quiet(run, sid, {left: 0.5 - half, right: 0.5 + half}, size, (0.0, -0.03, 0.03, -0.06, 0.06))
+
+    def _thing_w(self, tid: str) -> float:
+        t = self.sc.things.get(tid)
+        return t.w if t is not None and t.w else 0.16
+
+    def _edge(self, w: float, side: int) -> float:
+        """The furthest a thing w wide stands to one side (1 right, -1 left), its middle inside the safe area."""
+        safe = self.d.b.profile.safe
+        return (safe.x + safe.w) / self.d.W - w / 2 - 0.01 if side > 0 else safe.x / self.d.W + w / 2 + 0.01
+
+    def _thing_max(self, tid: str, side: int = 1) -> float:
+        return self._edge(self._thing_w(tid), side)
+
+    def _bubble_max(self, tid: str, side: int = 1) -> float:
+        """The furthest a bubble's middle stands to one side: inside the safe area, or where it stands beside a person
+        in their usual place when it is wider than that leaves."""
+        usual = 0.5 + side * (THING_GAP + 0.04 - 0.2)
+        return max(usual, self._edge(BUBBLE_W, side)) if side > 0 else min(usual, self._edge(BUBBLE_W, side))
+
+    def _room(self, tid: str) -> float:
+        """How near a thing beside one person may stand: a narrow thing nearer, never nearer than a body and half it."""
+        return max(0.2, min(THING_ROOM, self._thing_w(tid) / 2 + 0.12))
+
+    def _thing_x(self, tid: str, x: float, wall: bool, side: int = 1) -> float:
+        """Where a thing beside one person standing at x stands: to their right (side 1) or left, inside the safe
+        area."""
+        at = x + side * (THING_GAP + (0.04 if wall else 0.0))
+        return min(at, self._thing_max(tid, 1)) if side > 0 else max(at, self._thing_max(tid, -1))
+
+    def _thing_at(self, tid: str, x: float, side: int) -> float:
+        """Where a thing or a bubble beside one person standing at x is put."""
+        if tid.startswith("bubble_"):
+            at = x + side * (THING_GAP + 0.04)
+            return min(at, self._bubble_max(tid, 1)) if side > 0 else max(at, self._bubble_max(tid, -1))
+        near = x + side * self._room(tid)
+        at = self._thing_x(tid, x, self._level(tid) != "floor", side)
+        if side > 0:
+            return min(max(near, at), self._thing_max(tid, 1))
+        return max(min(near, at), self._thing_max(tid, -1))
+
+    def _beside(self, run: list[Pic], cid: str, side: int) -> tuple[dict[str, float], tuple[float, ...], bool]:
+        """One person beside a thing or a bubble on one side: where they stand, how far they may shift with it kept
+        in the safe area and its gap kept, and whether they are mirrored to face it."""
+        x0 = 0.5 - side * 0.2
+        if any(q.bubble for q in run):
+            bubbles = [self._bubble(q) for q in run if q.bubble]
+            far = tuple(side * dx for dx in (0.0, -0.04, 0.04, -0.08, 0.08)
+                        if all(side * (x0 + side * (dx + THING_GAP + 0.04) - self._bubble_max(t, side)) <= 1e-9
+                               for t in bubbles))
+        else:
+            things = [(q.thing, self._level(q.thing) != "floor") for q in run if q.thing]
+            far = tuple(side * dx for dx in (0.0, -0.04, 0.04, -0.08, 0.08, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2)
+                        if all(side * (self._thing_x(t, x0 + side * dx, wall, side) - x0 - side * dx)
+                               >= self._room(t) - 1e-9 for t, wall in things))
+        return {cid: x0}, far or (0.0,), side < 0
 
     def _group(self, cid: str) -> int:
         c = self.sc.cast.get(cid)
         return int(c.group or 0) if c is not None else 0
 
-    def _quiet_x(self, where: str, cid: str, pose: str, size: float) -> float:
-        """Where one person stands: the middle, or a little aside when the place's wall is busy around the head there
-        (hooks, a frame, a lamp, a dome in the window) and quiet aside, measured as the film measures it for a halo, so
-        the head is moved off what it would merge with before it is given a rim."""
-        bld = self.d.b
+    def _quiet(self, run: list[Pic], sid: str, xs: dict[str, float], size: float, shifts: tuple[float, ...],
+               mirror: bool = False, alt: tuple | None = None) -> dict[str, float]:
+        """Where the people of a scene stand: as laid out, or moved together a little aside and a little further back
+        when the place's wall is busy round a head or its hat in any pose of the scene (a lamp, a frame, a window), as
+        the film measures it for a rim. One place for the whole scene, and the place of the scene before when it
+        shows the same people in the same place, so nobody jumps between pictures."""
+        bld, W, where = self.d.b, self.d.W, run[0].where
+        poses: dict[str, set] = {}
+        for q in run:
+            for key, pose in self._poses_of(q).items():
+                poses.setdefault(key, set()).add(pose)
+        two = len(xs) > 1
+        kind = "bubble" if any(q.bubble for q in run) else "thing" if any(q.thing for q in run) else ""
         plate = {"plate": f"{where}_plate"}
-        best = None
-        for x in (0.5, 0.42, 0.58, 0.36, 0.64):
-            try:
-                busy = bld.head_busy(plate, cid, pose, x * self.d.W, False, size)
-            except KeyError:
-                return 0.5
-            score = busy + 0.03 * abs(x - 0.5) / 0.14        # the middle wins a near tie
-            if best is None or score < best[0]:
-                best = (score, x)
-        return best[1]
+        # a scene smaller already stands no further back than BACK allows in all
+        ks = [k for k in BACK if k * self.shrink.get(sid, 1.0) >= BACK[-1] - 1e-9] or [1.0]
+        # the layout as given, and the mirrored one (a thing on the person's other side) when there is one
+        layouts = [(xs, shifts, mirror, 0.0)] + ([(*alt, ALT_W)] if alt else [])
+
+        def key_of(lay: dict) -> tuple:
+            return where, kind, tuple(sorted((key, round(x, 3)) for key, x in lay.items()))
+
+        def worst_at(lay: dict, flip: bool, dx: float, k: float) -> float:
+            worst = 0.0
+            for key, x in lay.items():
+                if not 0.15 <= x + dx <= 0.85:
+                    return math.inf
+                for pose in sorted(poses.get(key, ())):
+                    # a head standing on a drawn thing (a dome behind the face) counts as busy as one beside it
+                    worst = max(worst, bld.head_busy(plate, key, pose, (x + dx) * W, flip or (two and x > 0.5),
+                                                     size * k, inside=True))
+            return worst
+        got = None
+        try:
+            for lay, sh, flip, _ in layouts:
+                if got is None and self.last and self.last[0] == key_of(lay):
+                    # the scene before kept, when it is allowed here and quiet for this scene's own poses too
+                    dx, k = self.last[1]
+                    if any(abs(dx - v) < 1e-9 for v in sh) and k in ks and worst_at(lay, flip, dx, k) <= S.HALO_BUSY:
+                        got = (lay, flip, dx, k)
+            if got is None:
+                best = None
+                for lay, sh, flip, extra in layouts:
+                    for k in ks:
+                        for dx in sh:
+                            # the place as laid out, its usual side, the full size and where the scenes before and
+                            # after stand win a near tie
+                            score = worst_at(lay, flip, dx, k) + extra + 0.02 * abs(dx) / 0.06 + \
+                                0.05 * (1 - k) / 0.075 + NEAR_W * max(
+                                    [min(abs(x + dx - t) for t in self.near[key]) for key, x in lay.items()
+                                     if self.near.get(key)], default=0.0)
+                            if best is None or score < best[0] - 1e-9:
+                                best = (score, lay, flip, dx, k)
+                got = best[1:]
+        except KeyError:
+            return xs
+        lay, flip, dx, k = got
+        self.last = (key_of(lay), (dx, k), sid)
+        if k != 1.0:
+            self.back[sid] = k
+        else:
+            self.back.pop(sid, None)
+        if flip and not two:
+            self.turned.add(sid)
+        else:
+            self.turned.discard(sid)
+        return {key: round(x + dx, 3) for key, x in lay.items()}
 
     def _order(self, p: Pic) -> tuple[str, str]:
         """Left and right of two people: the sides they had when last seen together, so a cut never swaps them."""
@@ -1060,20 +1205,27 @@ class Stager:
         gaps = [right[k] - left[k] for k in right if k in left]
         return max([0.2 * bld.fig_h, *gaps]) + 0.03 * self.d.W
 
-    def _scene(self, run: list[Pic], prev_where: str | None, tags: dict) -> dict:
+    def _size(self, run: list[Pic]) -> tuple[str, float]:
+        """A scene's id and how big its people stand."""
         first = run[0]
         sid = f"l{first.n}" + ("" if first.k == 1 else "abcdefghij"[min(first.k - 2, 9)])
         two = bool(first.other) and not first.figure
         aside = not two and any(q.bubble or q.thing for q in run)
         # one person beside a thought or a thing is seen wide, so stands bigger
-        size = (SIZE_TWO if two else SIZE_ASIDE if aside else SIZE_ONE) * self.shrink.get(sid, 1.0)
+        return sid, (SIZE_TWO if two else SIZE_ASIDE if aside else SIZE_ONE) * self.shrink.get(sid, 1.0)
+
+    def _scene(self, run: list[Pic], prev_where: str | None, tags: dict) -> dict:
+        first = run[0]
+        sid, size = self._size(run)
+        two = bool(first.other) and not first.figure
         xs = self._xs(run, size, sid)
         people = {}
         for key, x in xs.items():
             pose = first.opose if two and key == first.other else first.pose
-            people[key] = {"at": round(x, 3), "pose": pose, "size": round(size * self.grow.get(sid, 1.0), 3),
+            people[key] = {"at": round(x, 3), "pose": pose,
+                           "size": round(size * self.grow.get(sid, 1.0) * self.back.get(sid, 1.0), 3),
                            "tag": False,
-                           **({"mirror": True} if two and x > 0.5 else {})}
+                           **({"mirror": True} if (two and x > 0.5) or sid in self.turned else {})}
         scene = {"id": sid, "start": first.anchor, "set": first.where, "people": people, "beats": [],
                  "shots": [], "words": [], "marks": [], "things": [], "sounds": []}
         if two:
@@ -1128,8 +1280,9 @@ class Stager:
                 shown.add(tid)
                 bubble = tid.startswith("bubble_")
                 lvl = "waist" if bubble else self._level(tid)
+                at = self._thing_at(tid, xs.get(first.who, 0.3), -1 if sid in self.turned else 1)
                 scene["things"].append({"prop": tid, "do": "appear" if bubble or lvl == "wall" else "drop",
-                                        "at": 0.62 if lvl == "floor" else 0.66, "level": lvl,
+                                        "at": round(at, 3), "level": lvl,
                                         "on": p.anchor, **({"by": "pop"} if bubble else {})})
                 snd.append({"sound": SFX["thing"], "on": p.anchor})
             if p.stamp and things:

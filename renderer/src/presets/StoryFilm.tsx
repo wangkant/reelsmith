@@ -170,7 +170,7 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
     if (!src) continue;
     const twin = (k?: string) => refOf(pics, k) ?? undefined;
     poses[id] = { src, shut: twin(sp.shut), half: twin(sp.half), blink: twin(sp.blink), blinkOpen: twin(sp.blink_open), feet: sp.feet,
-      scale: sp.scale, halo: sp.halo };
+      scale: sp.scale, halo: sp.halo, rims: sp.rims };
   }
   const beats = p.beats.map((b) => ({ at: b.at, pose: b.pose, flip: b.flip, dir: b.dir }));
   // a held drawing never stands dead still: it breathes, shifts its weight and bobs a little (each person on its own

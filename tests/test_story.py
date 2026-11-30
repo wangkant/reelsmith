@@ -1186,8 +1186,11 @@ def test_a_busy_wall_behind_a_head_gets_a_paper_rim_on_the_head_alone(ws):
     assert people and all(str(p.get("halo", "")).startswith("#") for p in people)   # the plate's own paper
     for p in people:
         for pose, row in p["poses"].items():
+            if "halo" not in row:
+                continue                                                # a walk drawing or a head clear of lines
             x, y, r = row["halo"]                                       # shares of the drawing: under its crown
-            assert 0.4 < x < 0.6 and 0.0 < y < 0.25 and 0.05 < r < 0.15, (pose, row["halo"])
+            assert 0.4 < x < 0.6 and 0.0 < y < 0.25 and 0.05 < r < 0.25, (pose, row["halo"])
+            assert row["rims"] and all(rim["color"].startswith("#") and rim["arcs"] for rim in row["rims"])
 
 
 def test_a_group_never_gets_a_rim(ws):
@@ -1219,6 +1222,122 @@ def test_a_coloured_shape_touching_a_head_is_as_busy_as_a_line_and_a_plain_wall_
     assert busy(540) > S.HALO_BUSY
     # the same dome far to the side leaves this head alone
     assert busy(540 - 4 * r) == 0
+
+
+def _rims_on(ws, plate):
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    fresh = S.Build(ws, base())
+    fresh.run()
+    return fresh.head_rims({"plate": "kitchen_plate"}, "ann", "think", 540, False, 1.0)
+
+
+def test_a_rim_goes_only_where_wall_lines_meet_the_head_and_takes_the_walls_own_colour(ws):
+    im = Image.open(ws / "assets" / "ann_think.png")
+    ImageDraw.Draw(im).ellipse([100, 12, 200, 112], fill=(255, 255, 255, 255), outline=(20, 20, 20, 255), width=8)
+    im.save(ws / "assets" / "ann_think.png")                     # a face drawn solid, as drawings have it
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    d = ImageDraw.Draw(plate)
+    d.line([cx + 1.15 * r, cy - r, cx + 1.15 * r, cy + 0.3 * r], fill=(20, 20, 20), width=8)   # a frame's edge
+    d.rectangle([cx - 3 * r, cy - 1.6 * r, cx - 0.6 * r, cy + 0.8 * r], fill=(200, 60, 50))    # a red curtain behind
+    rims = _rims_on(ws, plate)
+    right = {s: c for s, (c, _) in rims.items() if 45 <= s * 10 < 135}
+    left = {s: c for s, (c, _) in rims.items() if 225 <= s * 10 < 315}
+    assert right and not left, rims                               # the plain red is never washed
+    assert all(int(c[1:3], 16) > 200 for c in right.values())     # the paper's colour over the paper
+    # a fold drawn in the curtain right by the head: a rim there, in the curtain's red
+    d.line([cx - 1.2 * r, cy - 1.6 * r, cx - 1.2 * r, cy + 0.8 * r], fill=(20, 20, 20), width=8)
+    left = {s: c for s, (c, _) in _rims_on(ws, plate).items() if 225 <= s * 10 < 315}
+    assert left and all(abs(int(c[1:3], 16) - 200) < 30 and int(c[3:5], 16) < 100 for c in left.values()), left
+
+
+def test_a_rim_takes_the_colour_right_by_the_outline_never_a_curtain_further_out(ws):
+    im = Image.open(ws / "assets" / "ann_think.png")
+    ImageDraw.Draw(im).ellipse([100, 12, 200, 112], fill=(255, 255, 255, 255), outline=(20, 20, 20, 255), width=8)
+    im.save(ws / "assets" / "ann_think.png")
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    d = ImageDraw.Draw(plate)
+    d.rectangle([cx - 3 * r, cy - 1.6 * r, cx - 1.3 * r, cy + 0.8 * r], fill=(200, 60, 50))    # a curtain 0.3 r out
+    d.line([cx - 1.15 * r, cy - 1.6 * r, cx - 1.15 * r, cy + 0.8 * r], fill=(20, 20, 20), width=8)
+    left = {s: c for s, (c, _) in _rims_on(ws, plate).items() if 225 <= s * 10 < 315}
+    assert all(int(c[3:5], 16) > 200 for c in left.values()), left   # the paper by the outline, or none
+
+
+def test_a_rim_is_left_out_where_the_head_sways_off_a_colour_onto_paper(ws):
+    im = Image.open(ws / "assets" / "ann_think.png")
+    ImageDraw.Draw(im).ellipse([100, 12, 200, 112], fill=(255, 255, 255, 255), outline=(20, 20, 20, 255), width=8)
+    im.save(ws / "assets" / "ann_think.png")
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    band = b._band_at("ann", "think", 540, False, 1.0)
+    assert band[5] > 0                                                # the head sways while it holds
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    d = ImageDraw.Draw(plate)
+    # a curtain whose edge lies right on the outline: the sway shows paper there half the time
+    d.rectangle([cx - 3 * r, cy - 1.6 * r, cx - r - 4, cy + 0.8 * r], fill=(200, 60, 50))
+    d.line([cx - 1.25 * r, cy - 1.6 * r, cx - 1.25 * r, cy + 0.8 * r], fill=(20, 20, 20), width=8)
+    left = {s: c for s, (c, _) in _rims_on(ws, plate).items() if 225 <= s * 10 < 315}
+    assert not any(int(c[3:5], 16) < 120 for c in left.values()), left
+
+
+def test_a_head_standing_on_a_drawn_thing_counts_as_busy_when_placing_it(ws):
+    im = Image.open(ws / "assets" / "ann_think.png")
+    ImageDraw.Draw(im).ellipse([100, 12, 200, 112], fill=(255, 255, 255, 255), outline=(20, 20, 20, 255), width=8)
+    im.save(ws / "assets" / "ann_think.png")
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    ImageDraw.Draw(plate).ellipse([cx - 0.6 * r, cy - 0.6 * r, cx + 0.6 * r, cy + 0.4 * r], fill=(214, 120, 96))
+    plate.save(ws / "assets" / "kitchen_plate.png")                   # a dome hidden behind the face
+    fresh = S.Build(ws, base())
+    fresh.run()
+    sset = {"plate": "kitchen_plate"}
+    assert fresh.head_busy(sset, "ann", "think", 540, False, 1.0) <= S.HALO_BUSY
+    assert fresh.head_busy(sset, "ann", "think", 540, False, 1.0, inside=True) > S.HALO_BUSY
+    assert fresh.head_busy(sset, "ann", "think", 540 - 4 * r, False, 1.0, inside=True) == 0
+
+
+def test_an_exclaim_mark_goes_to_the_quiet_side_of_the_head(ws):
+    d = base()
+    d["scenes"][1]["marks"] = [{"mark": "exclaim", "of": "bob", "on": "2:eats"}]
+    mk = next(m for s in built(ws, d).compiled["scenes"] for m in s["marks"] if m["mark"] == "exclaim")
+    x0, y0, r = mk["x"], mk["y"], mk["r"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    ImageDraw.Draw(plate).rectangle([x0 - 0.4 * r, y0 - 0.7 * r, x0 + 0.4 * r, y0 + 0.5 * r], fill=(190, 140, 60))
+    plate.save(ws / "assets" / "kitchen_plate.png")                   # a brass lamp where the mark was
+    mk = next(m for s in built(ws, d).compiled["scenes"] for m in s["marks"] if m["mark"] == "exclaim")
+    assert abs(mk["x"] - x0) > 0.3 * r, (x0, mk["x"])
+
+
+def test_a_halo_reaches_out_to_the_line_work_its_rims_cut_and_no_further(ws):
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    disc = b.picture("ann_think")["disc"]
+    assert b._halo("ann", "think")[2] == pytest.approx(S.HALO_R * disc[2], abs=1e-3)
+    assert b._halo("ann", "think", 1.8)[2] == pytest.approx(1.95 * disc[2], abs=1e-3)
+    assert b._halo("ann", "think", 9.0)[2] == pytest.approx(S.HALO_FAR * disc[2], abs=1e-3)
+
+
+def test_a_plain_coloured_shape_by_a_head_gives_no_halo_in_the_film(ws):
+    rep = built(ws, base())
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    for p in rep.compiled["scenes"][2]["people"]:
+        assert not any("halo" in row for row in p["poses"].values())
+    b = S.Build(ws, base())
+    b.run()
+    cx, cy, r = b.figure("ann", "angry", 540, False, 1.0)["disc"]
+    ImageDraw.Draw(plate).ellipse([cx - 1.3 * r, cy - 1.8 * r, cx + 1.3 * r, cy + 0.8 * r], fill=(214, 120, 96))
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    rep = built(ws, base())
+    ann = rep.compiled["scenes"][2]["people"][0]
+    assert not any("halo" in row for row in ann["poses"].values())
 
 
 def test_a_hand_at_the_ear_or_a_frame_held_up_never_pulls_the_head_aside(tmp_path):

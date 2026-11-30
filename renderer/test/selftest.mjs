@@ -734,8 +734,8 @@ console.log("story film: the StoryFilm preset plays a compiled story (story/stor
   fs.writeFileSync(path.join(haloDir, "story.resolved.json"), JSON.stringify(doc));
   const rh = run(["inspect", path.join(haloDir, "story.resolved.json"), dir, haloDir, "230", "262"]);
   const rim = (f) => path.join(haloDir, `still_${String(f).padStart(5, "0")}.png`);
-  // just outside the head ring (centre x about 546, y 480, outer radius about 66) on its left and right
-  const left = (file) => pixels(file, 462, 460, 16, 40), rightOf = (file) => pixels(file, 614, 460, 16, 40);
+  // just outside the head's outline on its left and right, where the thin rim reaches
+  const left = (file) => pixels(file, 462, 460, 16, 40), rightOf = (file) => pixels(file, 596, 440, 16, 40);
   const floor = (file) => pixels(file, 0, 1500, 1080, 200);
   check(rh.code === 0 && diff(left(rim(230)), left(png(230))) > 5 && diff(rightOf(rim(230)), rightOf(png(230))) < 1 &&
     diff(floor(rim(230)), floor(png(230))) < 1,
@@ -744,6 +744,20 @@ console.log("story film: the StoryFilm preset plays a compiled story (story/stor
   check(diff(rightOf(rim(262)), rightOf(png(262))) > 5 && diff(left(rim(262)), left(png(262))) < 1,
     `a mirrored beat mirrors the rim with the drawing (${[rightOf, left].map((g) =>
       diff(g(rim(262)), g(png(262))).toFixed(2)).join(", ")})`);
+  // a rim over some arcs only: arcs turn about the halo's centre, here left of the head, so the head's left edge
+  // lies on the right arc and nothing shows there with the left arc
+  const arcsAt = (arcs, tag) => {
+    for (const p of Object.values(ann3.poses)) p.rims = [{ color: "#202020", arcs }];
+    const d = path.join(OUT, `story-arcs-${tag}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "story.resolved.json"), JSON.stringify(doc));
+    const r = run(["inspect", path.join(d, "story.resolved.json"), dir, d, "230"]);
+    return { r, at: path.join(d, "still_00230.png") };
+  };
+  const onLeft = arcsAt([[200, 340]], "left"), onRight = arcsAt([[20, 160]], "right");
+  const [l1, l2] = [onRight, onLeft].map((o) => diff(left(o.at), left(png(230))));
+  check(onLeft.r.code === 0 && onRight.r.code === 0 && l1 > 5 && l2 < 1,
+    `a rim drawn over arcs stays inside them (${l1.toFixed(2)}, ${l2.toFixed(2)} ${onLeft.r.result?.error ?? ""})`);
 }
 
 console.log("live player");

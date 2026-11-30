@@ -134,11 +134,15 @@ how many lines and seconds its films have (`"lines": [16, 20]`, `"length_s": [55
 Once it passes, the director writes `story.json` and compiles it: a scene for each run of pictures in one place with
 the same people, one person in the middle or two facing each other, a drawing for every picture landing on its word
 with the thing drawn in the hands, mid shots on the people, a wide shot on a person beside a bubble or a thing and on
-one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. One person
-stands where the wall around the head is quiet (no line, frame or coloured shape touching it), and a head still over
-a busy wall gets a thin rim of the plate's paper round its outline, so the wall's lines stop short of the hat; two
-people keep their sides from cut to cut; someone who walks in or off walks in or off, and a picture never shows an
-empty room: someone who walks in alone is already partly in frame on its first frame, and someone who walks off alone
+one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. The people
+of a scene, alone, beside a thing or facing each other, stand where the wall round and behind every head and hat
+they show in the scene is quiet (no line, lamp, frame or coloured shape touching it or under it): moved together a
+little aside, or standing a little smaller, in one place for the whole scene; a person beside a thing or a bubble
+stands on its other side, facing it, when only that clears the head. A head still over a busy wall gets a thin rim
+only where the wall's lines meet its outline, in the one plain colour right by the outline as the head sways, so the
+lines stop short of the hat and nothing else is washed; an exclamation or question mark goes to the quiet side of
+the head. Two people keep their sides from cut to cut; someone who walks in or off walks in or off, and a picture
+never shows an empty room: someone who walks in alone is already partly in frame on its first frame, and someone who walks off alone
 holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with a
 small plain patch where heads stand and the wall full of the place's things round it; a plate whose wall is bare
 where people stand is drawn again. It says how many drawings the film needs and how many

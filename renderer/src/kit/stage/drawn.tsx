@@ -22,7 +22,13 @@ export type Pose = {
   /** the head as [x, y, r] shares of the picture (r of its height): with Performer's `halo` colour, a rim of that colour
    *  hugs the drawing's outline inside this disc, so a hat never merges with a line drawn on the wall behind it */
   halo?: [number, number, number];
+  /** where the rim is drawn inside the halo, each in its own colour (the wall's colour there): arcs in degrees
+   *  clockwise from the top on the unmirrored drawing; without it the rim goes all round in Performer's `halo` colour */
+  rims?: Rim[];
 };
+
+/** A rim of `color` over the arcs [from, to] (degrees clockwise from the top) of a head's halo. */
+export type Rim = { color: string; arcs: [number, number][] };
 
 const insetOf = (pose: Pose): [number, number] | null => {
   const i = pose.inset ?? (isAsset(pose.src) ? pose.src.inset : null);
@@ -228,22 +234,42 @@ export function Performer({ poses, beats, x, y, h, flip = false, level: levelIn,
       position: "absolute", left: x - fx + (n.dx ?? 0), top: y - sole + a.dy + (n.dy ?? 0), width: w, height: hh,
       transform: `rotate(${a.rot + (n.rot ?? 0)}deg) scale(${flip !== a.flip ? -sx : sx}, ${sy})`, transformOrigin: `${fx}px ${sole}px`,
     }}>
-      {halo && pose.halo ? <HeadRim src={assetSrc(pic)} w={w} hh={hh} disc={pose.halo} color={halo} /> : null}
+      {halo && pose.halo ? (pose.rims ?? [{ color: halo, arcs: [] }]).map((r, i) =>
+        <HeadRim key={i} src={assetSrc(pic)} w={w} hh={hh} disc={pose.halo!} color={r.color} arcs={r.arcs} />) : null}
       <Img src={assetSrc(pic)} style={{ position: "relative", width: w, height: hh, display: "block" }} />
     </div>
   );
 }
 
-/** The drawing again under itself, grown by a rim of `color` and kept only inside the head's disc: the wall's lines
- *  stop short of the head's outline. Inside Performer's transform, so it follows every flip, scale and nod. */
-function HeadRim({ src, w, hh, disc, color }: { src: string; w: number; hh: number; disc: [number, number, number]; color: string }) {
+/** The conic mask stops that show `arcs` (degrees clockwise from the top) and hide the rest, softened at each end. */
+const arcStops = (arcs: [number, number][], soft = 3): string => {
+  const parts: string[] = [];
+  const spans = arcs.flatMap(([a, b]) => {
+    const s = ((a % 360) + 360) % 360, len = Math.min(360, b - a);
+    return s + len > 360 ? [[s, 360], [0, s + len - 360]] : [[s, s + len]];
+  }).sort((p, q) => p[0] - q[0]);
+  for (const [a, b] of spans) {
+    const full = b - a >= 360;
+    parts.push(`transparent ${Math.max(0, a - (full ? 0 : soft))}deg`, `#000 ${a}deg`, `#000 ${b}deg`,
+      `transparent ${Math.min(360, b + (full ? 0 : soft))}deg`);
+  }
+  return parts.join(", ");
+};
+
+/** The drawing again under itself, grown by a thin rim of `color` and kept inside the head's disc (and its `arcs`,
+ *  when given): the wall's lines stop short of the head's outline. Inside Performer's transform, so it follows every
+ *  flip, scale and nod. */
+function HeadRim({ src, w, hh, disc, color, arcs }: { src: string; w: number; hh: number; disc: [number, number, number]; color: string; arcs: [number, number][] }) {
   const k = Math.max(1, HALO_RIM * hh);
-  const mask = `radial-gradient(circle ${disc[2] * hh}px at ${disc[0] * w}px ${disc[1] * hh}px, #000 0%, #000 72%, transparent 100%)`;
+  const at = `${disc[0] * w}px ${disc[1] * hh}px`;
+  const round = `radial-gradient(circle ${disc[2] * hh}px at ${at}, #000 0%, #000 80%, transparent 100%)`;
+  const mask = arcs.length ? `${round}, conic-gradient(from 0deg at ${at}, ${arcStops(arcs)})` : round;
   return <Img src={src} style={{ position: "absolute", left: 0, top: 0, width: w, height: hh, display: "block",
-    filter: `drop-shadow(0 0 ${k}px ${color}) drop-shadow(0 0 ${k}px ${color}) drop-shadow(0 0 ${k}px ${color})`,
-    WebkitMaskImage: mask, maskImage: mask }} />;
+    filter: `drop-shadow(0 0 ${k}px ${color}) drop-shadow(0 0 ${k}px ${color})`,
+    WebkitMaskImage: mask, maskImage: mask, WebkitMaskComposite: arcs.length ? "source-in" : undefined,
+    maskComposite: arcs.length ? "intersect" : undefined }} />;
 }
-const HALO_RIM = 0.006;   // of the drawing's height: each of the three passes that build the rim
+const HALO_RIM = 0.004;   // of the drawing's height: each of the two passes that build the rim
 
 export type PoseSheetProps = {
   poses: Record<string, Pose>;

@@ -75,6 +75,8 @@ export type StoryPose = {
   drawn: boolean;
   /** Pose.halo: a paper rim around the head over a busy wall, [x, y, r] as shares of the picture (r of its height) */
   halo?: [number, number, number];
+  /** Pose.rims: where the rim is drawn and in which colour (the wall's colour there) */
+  rims?: { color: string; arcs: [number, number][] }[];
 };
 
 export type StoryPerson = {

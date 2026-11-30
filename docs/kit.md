@@ -290,7 +290,7 @@ type LineStyleValue = {color: string, weight, paper: string, spark: string}
 type Mouth = 0 | 1 | 2
 type MouthOptions = {open?, hold?, wide?, narrow?}
 type Nudge = {dx?, dy?, rot?, sy?}
-type Pose = {src: Asset, shut?: Asset, half?: Asset, blink?: Asset, blinkOpen?: Asset, scale?, feet?, imgW?, imgH?, inset?: [n, n], halo?: [n, n, n]}
+type Pose = {src: Asset, shut?: Asset, half?: Asset, blink?: Asset, blinkOpen?: Asset, scale?, feet?, imgW?, imgH?, inset?: [n, n], halo?: [n, n, n], rims?: Rim[]}
 type Toss = {x, y, r, sx, sy, t, landed: boolean}
 // kit/stage/craft.tsx
 bakedAt(data: T[], f) → T

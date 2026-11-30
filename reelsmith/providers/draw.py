@@ -506,14 +506,15 @@ PLATE_CLEAR = ("Keep the middle half of the picture's width clear from the floor
 
 
 def plate_heads(top: float = 0.18, bottom: float = 0.3) -> str:
-    """The plate prompt's words for where heads stand (`top` to `bottom`, shares of the height): a small plain patch
-    there, so a hat never merges with what hangs behind it, and a full wall around it, so a mid shot still shows the
-    place."""
-    return (f"Only a small patch of the back wall is plain: where standing people's heads will be, from {top:.0%} to "
-            f"{bottom:.0%} of the picture's height from the top, in the middle third of its width; never a hook, a "
-            "frame, a lamp or a window in that patch, never right behind a head. Everywhere else the wall is full of "
-            "the place's things: shelves, wares, pictures and lamps right up to both sides of that patch from chest "
-            "height up, and above it, so a close view of a person still shows where they are.")
+    """The plate prompt's words for where heads stand (`top` to `bottom`, shares of the height): a narrow plain band
+    there, as wide as two people stand apart, so a hat never merges with what hangs behind it, and a full wall around
+    it, so a mid shot still shows the place."""
+    return (f"Only a narrow band of the back wall is plain: where standing people's heads will be, from {top:.0%} to "
+            f"{bottom:.0%} of the picture's height from the top, across the middle half of its width; never a hook, a "
+            "frame, a lamp or a window in that band, never right behind a head, and a lamp or a chain hanging above "
+            "it ends above it. Everywhere else the wall is full of the place's things: shelves, wares, pictures and "
+            "lamps right up to both ends of that band from chest height up, and above it, so a close view of a person "
+            "still shows where they are.")
 
 
 PLATE_HEADS = plate_heads()

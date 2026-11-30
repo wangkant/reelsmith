@@ -8,6 +8,7 @@ import time
 import pytest
 from PIL import Image, ImageDraw
 from test_direct import stage  # noqa: F401 - the fixture
+from test_story import base, ws  # noqa: F401 - the fixture
 
 from reelsmith import direct as R
 from reelsmith import picplan as P
@@ -802,7 +803,7 @@ def test_with_a_look_a_group_is_drawn_wide_as_its_different_people():
     assert one[0]["size"] == "2:3" and "group" not in one[0]["prompt"]
 
 
-def test_a_place_is_drawn_with_a_small_plain_patch_where_the_heads_stand_and_a_full_wall_round_it(stage):
+def test_a_place_is_drawn_with_a_narrow_plain_band_where_the_heads_stand_and_a_full_wall_round_it(stage):
     from reelsmith.providers.draw import plate_heads
     d = direct(stage, plan())
     assert d.errors == [], d.errors
@@ -812,7 +813,8 @@ def test_a_place_is_drawn_with_a_small_plain_patch_where_the_heads_stand_and_a_f
     assert 0.1 < top < bottom < 0.4
     prompt = rep.prompts["street_plate"]["prompt"]
     assert plate_heads(top, bottom) in prompt and "never right behind a head" in prompt
-    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both sides of that patch" in prompt
+    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both ends of that band" in prompt
+    assert "across the middle half" in prompt and "ends above it" in prompt
 
 
 def test_one_person_whose_who_mentions_others_is_never_made_a_group(stage):
@@ -889,3 +891,97 @@ def test_someone_walking_off_in_the_films_last_picture_is_not_cut_close_on_after
     assert d.errors == [], d.errors
     last = d.story["scenes"][-1]
     assert "exit" in last["people"]["ann"] and not any(sh["shot"] == "close" for sh in last["shots"])
+
+
+# ------------------------------------------------------------------ heads kept off a busy wall
+def _stager(ws, things=None):
+    from types import SimpleNamespace as NS
+    b = S.Build(ws, base())
+    assert b.run().errors == []
+    d = NS(b=b, W=b.W, script=NS(cast={}, things=things or {}))
+    return P.Stager(d), b
+
+
+def _alone(pose="think", thing=None):
+    from types import SimpleNamespace as NS
+    return NS(where="kitchen", figure=None, who="ann", pose=pose, other=None, opose=None, bubble=None, thing=thing)
+
+
+def test_one_person_moves_aside_or_stands_back_from_a_lamp_touching_the_head_and_stays_put_on_a_plain_wall(ws):
+    st, b = _stager(ws)
+    assert st._quiet([_alone()], "s1", {"ann": 0.5}, 1.0, (0.0, -0.06, 0.06)) == {"ann": 0.5}
+    assert "s1" not in st.back                                  # a plain wall: the middle at full size
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    ImageDraw.Draw(plate).ellipse([cx - 0.8 * r, cy - 2.2 * r, cx + 0.8 * r, cy - 0.95 * r], fill=(214, 160, 70))
+    plate.save(ws / "assets" / "kitchen_plate.png")             # a brass lamp right on top of the head
+    st, b = _stager(ws)
+    xs = st._quiet([_alone()], "s1", {"ann": 0.5}, 1.0, (0.0, -0.06, 0.06, -0.1, 0.1))
+    k = st.back.get("s1", 1.0)
+    busy = b.head_busy({"plate": "kitchen_plate"}, "ann", "think", xs["ann"] * b.W, False, k)
+    assert busy < b.head_busy({"plate": "kitchen_plate"}, "ann", "think", 540, False, 1.0) and busy <= S.HALO_BUSY
+    # where the scenes before and after in that place stand her wins a near tie
+    st, _ = _stager(ws)
+    st.near = {"ann": [0.4]}
+    assert st._quiet([_alone()], "s2", {"ann": 0.5}, 1.0, (0.0, -0.1, 0.1))["ann"] == 0.4
+
+
+def test_a_thing_beside_one_person_moves_with_them_and_stays_inside_the_safe_area(ws):
+    from types import SimpleNamespace as NS
+    st, b = _stager(ws, {"coins": NS(w=0.2), "trunk": NS(w=0.3)})
+    safe = b.profile.safe
+    right = (safe.x + safe.w) / b.W
+    assert st._thing_x("coins", 0.3, False) == pytest.approx(0.62)
+    assert st._thing_x("coins", 0.5, False) + 0.1 <= right + 1e-9
+    assert st._thing_x("coins", 0.3, True) == pytest.approx(0.66)
+    assert st._room("coins") == pytest.approx(0.22) and st._room("trunk") == pytest.approx(P.THING_ROOM)
+    assert st._bubble_max("bubble_x") >= 0.3 + P.THING_GAP + 0.04
+
+
+def _solid_face(ws):
+    im = Image.open(ws / "assets" / "ann_think.png")
+    ImageDraw.Draw(im).ellipse([100, 12, 200, 112], fill=(255, 255, 255, 255), outline=(20, 20, 20, 255), width=8)
+    im.save(ws / "assets" / "ann_think.png")
+
+
+def test_a_head_standing_on_a_dome_behind_the_face_moves_off_it(ws):
+    _solid_face(ws)
+    st, b = _stager(ws)
+    cx, cy, r = b.figure("ann", "think", 540, False, 1.0)["disc"]
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    ImageDraw.Draw(plate).ellipse([cx - 0.6 * r, cy - 0.6 * r, cx + 0.6 * r, cy + 0.4 * r], fill=(214, 120, 96))
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    st, b = _stager(ws)
+    assert st._quiet([_alone()], "s1", {"ann": 0.5}, 1.0, (0.0, -0.2, 0.2))["ann"] != 0.5
+
+
+def test_a_scene_never_takes_over_a_shift_it_may_not_use_or_one_from_another_kind_of_scene(ws):
+    from types import SimpleNamespace as NS
+    st, _ = _stager(ws)
+    bub = NS(**{**vars(_alone()), "bubble": "a cake"})
+    st.last = (("kitchen", "thing", (("ann", 0.3),)), (0.16, 1.0), "s0")       # a thing scene before
+    assert st._quiet([bub], "s1", {"ann": 0.3}, 1.0, (0.0, -0.04, -0.08)) == {"ann": 0.3}
+    st.last = (("kitchen", "bubble", (("ann", 0.3),)), (0.16, 1.0), "s0")      # not a shift this scene allows
+    assert st._quiet([bub], "s1", {"ann": 0.3}, 1.0, (0.0, -0.04, -0.08)) == {"ann": 0.3}
+    st.last = (("kitchen", "bubble", (("ann", 0.3),)), (-0.04, 1.0), "s0")     # allowed and quiet: kept
+    assert st._quiet([bub], "s1", {"ann": 0.3}, 1.0, (0.0, -0.04, -0.08)) == {"ann": 0.26}
+    assert st._thing_at("bubble_cake", 0.5, 1) <= st._bubble_max("bubble_cake") + 1e-9   # never past its edge
+
+
+def test_a_thing_goes_on_the_persons_left_when_only_that_keeps_the_head_off_a_busy_wall(ws):
+    from types import SimpleNamespace as NS
+    st, b = _stager(ws, {"coins": NS(w=0.2, at=None)})
+    q = NS(**{**vars(_alone()), "thing": "coins"})
+    xs, far, turn = st._beside([q], "ann", 1)
+    assert st._quiet([q], "s1", xs, 1.0, far, turn, alt=st._beside([q], "ann", -1)) == {"ann": 0.3}
+    assert "s1" not in st.turned                                              # a plain wall: the usual right
+    plate = Image.new("RGB", (1080, 1920), (240, 232, 214))
+    d = ImageDraw.Draw(plate)
+    for y in range(0, 1100, 24):                                              # a window full of lines on the left
+        d.line([0, y, 560, y], fill=(20, 20, 20), width=8)
+    plate.save(ws / "assets" / "kitchen_plate.png")
+    st, b = _stager(ws, {"coins": NS(w=0.2, at=None)})
+    got = st._quiet([q], "s1", xs, 1.0, far, turn, alt=st._beside([q], "ann", -1))
+    assert got["ann"] > 0.6 and "s1" in st.turned
+    at = st._thing_at("coins", got["ann"], -1)
+    assert at < got["ann"] - st._room("coins") + 1e-9 and at >= b.profile.safe.x / b.W + 0.1
