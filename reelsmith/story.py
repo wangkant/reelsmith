@@ -120,6 +120,7 @@ class StorySet(_M):
 class Prop(_M):
     asset: Optional[str] = None
     w: float = Field(0.2, gt=0.02, le=1)
+    what: Optional[str] = Field(None, max_length=200)
 
 
 class Title(_M):
@@ -1204,6 +1205,7 @@ class Build:
                     it = self._item(th.prop, aid, w, h, sx, sy, t + j * step, by, level, len(items))
                     it["pile"] = th.arrange if th.do == "pile" else None
                     it["place"] = place
+                    it["holder"] = th.from_ if holder is not None and th.level is None else None
                     items.append(it)
             elif th.do in ("toss", "hand"):
                 if th.do == "hand":
@@ -1230,14 +1232,18 @@ class Build:
                 elif holder is not None:
                     start = self._held(holder, w, h)
                     it = self._item(th.prop, aid, w, h, start[0], start[1], t, "none", "hand", len(items))
+                    it["holder"] = th.from_
                     items.append(it)
                 else:
                     self.err(f'{place}: "{th.prop}" is not on stage yet: "appear" it first, or {th.do} it "from" a '
                              "person.")
                     continue
                 it.setdefault("place", place)
+                # a thing that stays in the same hand follows it flat; only a handover arcs
+                same = th.do == "hand" and it.get("holder") == th.to
                 it["moves"].append({"do": th.do, "t0": t, "t1": t + MOVE_S[th.do], "from": list(start),
-                                    "to": list(end), "place": place})
+                                    "to": list(end), "place": place, "lift": 0.0 if same else None})
+                it["holder"] = th.to if th.do == "hand" else None
                 it["level"] = level
                 # one layer for the item's life: a thing ever held stays in front, or the handover hides behind bodies
                 it["front"] = it["front"] or level in FRONT_LEVELS
@@ -1720,7 +1726,9 @@ class Build:
         reach = [self._screen(cut, x, 0)[0] for r0, r1, x0, x1 in f["rows"]
                  if self._screen(cut, 0, r0)[1] < cy + pop and self._screen(cut, 0, r1)[1] > cy - pop for x in (x0, x1)]
         rx1, rx0 = max([hx1, *reach]), min([hx0, *reach])
-        for x, y in ((cx, hy0 - gap - pop), (rx1 + gap + half, cy), (rx0 - gap - half, cy)):
+        # over the head means over the hair or hat drawn above the head box too
+        top = min([hy0, *(self._screen(cut, 0, r0)[1] for r0, *_ in f["rows"])])
+        for x, y in ((cx, top - gap - pop), (rx1 + gap + half, cy), (rx0 - gap - half, cy)):
             x = min(max(x, safe.x + half), safe.x + safe.w - half)
             y = max(y, safe.y + pop)
             box = (x - half, y - pop, x + half, y + pop)
@@ -2342,7 +2350,7 @@ class Build:
             if aid in catalogue["prop"]:
                 take_props.append(f"prop:{aid}")
             else:
-                desc = re.sub(r"^prop_", "", aid).replace("_", " ")
+                desc = (prop.what or "").rstrip(".") or re.sub(r"^prop_", "", aid).replace("_", " ")
                 draw_props.append({"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone"
                                    + (f". {look['prop']}" if look else ""), "cutout": True})
         if take_props:
@@ -2433,7 +2441,8 @@ class Build:
                       "w": _r(it["w"]), "h": _r(it["h"]), "x": _r(it["x"]), "y": _r(it["y"]), "at": T(it["t"]),
                       "by": it["by"], "front": it["front"], "pile": it["pile"],
                       "moves": [{"do": m["do"], "at": T(m["t0"]), "end_at": T(m["t1"]),
-                                 "from": [_r(v) for v in m["from"]], "to": [_r(v) for v in m["to"]]}
+                                 "from": [_r(v) for v in m["from"]], "to": [_r(v) for v in m["to"]],
+                                 **({"lift": m["lift"]} if m.get("lift") is not None else {})}
                                 for m in it["moves"]],
                       "leave_at": T(it["leave"]) if it["leave"] is not None else None,
                       "leave_by": it["leave_by"] or "none"} for it in out["items"]]
@@ -2759,7 +2768,8 @@ def story_path(root: Path) -> Path:
 def read(root: Path) -> tuple[dict | None, str]:
     path = story_path(root)
     if not path.is_file():
-        return None, f"no {STORY_FILE} yet: write one with story(p, \"write\", story={{...}})"
+        return None, (f"no {STORY_FILE} yet: direct a screenplay with story(p, \"direct\", script={{...}}), which "
+                      f"writes it")
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:

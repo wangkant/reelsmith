@@ -146,7 +146,7 @@ def _check_rules(rules: dict) -> None:
     story = rules.get("story", {})
     if not isinstance(story, dict):
         raise WorkspaceError("rules.json: \"story\" must be an object (hold_max_s, pose_reuse_max, cut_every_lines, "
-                             "quiet_max_s)")
+                             "quiet_max_s, parts, lines, length_s)")
     for key in ("hold_max_s", "quiet_max_s"):
         v = story.get(key)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
@@ -155,6 +155,14 @@ def _check_rules(rules: dict) -> None:
         v = story.get(key)
         if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
             raise WorkspaceError(f"rules.json: story.{key} must be a whole number >= 1 (got {v!r})")
+    for key in ("lines", "length_s"):
+        v = story.get(key)
+        if v is not None and not (isinstance(v, list) and len(v) == 2 and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in v) and v[0] <= v[1]):
+            raise WorkspaceError(f"rules.json: story.{key} must be [min, max] (got {v!r})")
+    parts = story.get("parts")
+    if parts is not None and not (isinstance(parts, list) and parts and all(isinstance(x, str) for x in parts)):
+        raise WorkspaceError(f"rules.json: story.parts must be a list of part names (got {parts!r})")
 
 
 def default_rules() -> dict:

@@ -256,7 +256,7 @@ function Item({ it, c }: { it: StoryItem; c: Ctx }) {
   if (m) {
     const len = Math.max(1, m.end_at - m.at);
     if (m.do === "toss" || m.do === "hand") {
-      const t = toss(f, m.at, m.from, m.to, len, m.do === "toss" ? 0.16 * H : 0.05 * H, m.do === "toss" ? 360 : 0);
+      const t = toss(f, m.at, m.from, m.to, len, (m.lift ?? (m.do === "toss" ? 0.16 : 0.05)) * H, m.do === "toss" ? 360 : 0);
       x = t.x; y = t.y; sx = t.sx; sy = t.sy; rot = t.r;
     } else if (m.do === "drop") {
       const d = drop(f, m.at, m.from[1], m.to[1], { dur: len, fps });

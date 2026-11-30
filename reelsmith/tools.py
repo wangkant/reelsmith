@@ -1,5 +1,6 @@
 """Every agent-facing tool (spec 10) as a plain function returning text. The MCP server, the CLI and the runner call
 these. No tool raises: a failure comes back as text that says what to do, with `ok` False on the result."""
+import copy
 import functools
 import importlib
 import json
@@ -1285,23 +1286,27 @@ def _story_read(root: Path, data: dict) -> str:
 
 @tool
 def story(project: str, action: str = "read", story: dict | str | None = None, scene: dict | str | None = None,
-          cast: dict | str | None = None, sets: dict | str | None = None, props: dict | str | None = None) -> str:
-    """Write the film as story.json: who stands where, which pose on which word, what things do, when the picture
-    cuts. Every write is checked and compiled into the timeline at once: fix each problem it reports.
-    action "read": the file, each scene's lines, which poses are drawn. "write": story = the whole file (none:
-    compile the saved file again).
-    "patch": scene = one scene, replacing the scene with its "id" (a new id goes at the end, or after "after";
-    {"id": "s4", "remove": true} removes one); cast, sets, props merge entries (null removes one).
-    "plan": a table per line, then the calls that draw what is missing. "schema": the JSON Schema.
-    Times are anchors, never frames: "4" line 4 starts, "4:never" when "never" is said in line 4, "4:cups#2" the
-    second "cups", "4.end" the line ends; add +0.3 or -0.2 seconds when needed.
-    Example: story(p, "patch", scene={"id": "s3", "start": "3", "set": "kitchen",
-    "people": {"ann": {"at": "left", "pose": "think"}}, "beats": [{"who": "ann", "pose": "shrug", "on": "3:never"}]})"""
+          cast: dict | str | None = None, sets: dict | str | None = None, props: dict | str | None = None,
+          script: dict | str | None = None) -> str:
+    """Make the film. "direct": script = the screenplay (per narration line: part, link, set, who does which act,
+    feel, thing in hand); the plot is checked, then the director writes story.json and compiles it (no script:
+    direct the saved screenplay.json again). Fix every problem it names, in the screenplay.
+    Adjust a directed scene in story.json: "read" (the file, each scene's lines, drawn poses); "write" (story = the
+    whole file; none: compile it again); "patch" (scene = one scene by "id", {"id": "l4", "remove": true} removes
+    it; cast, sets, props merge entries, null removes one); "plan" (a table per line, then the calls that draw what
+    is missing); "schema" (story.json's JSON Schema; "script_schema" the screenplay's).
+    Anchors in story.json: "4" line 4 starts, "4:never" when "never" is said, "4.end", each +/- seconds.
+    Example: story(p, "direct", script={"cast": {...}, "sets": {...}, "lines": [{"n": 1, "part": "hook",
+    "set": "inn", "does": [{"who": "ann", "act": "give", "what": "key", "to": "bob", "on": "key"}]}]})"""
     S = _mod("story")
     root = _project(project)
     action = str(action or "read").strip().lower()
     if action == "schema":
         return json.dumps(S.schema(), ensure_ascii=False, indent=1)
+    if action == "script_schema":
+        return json.dumps(_mod("direct").schema(), ensure_ascii=False, indent=1)
+    if action == "direct":
+        return _story_direct(root, script)
     if action == "write":
         if story is None:
             if not S.story_path(root).is_file():
@@ -1311,14 +1316,17 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
             return _story_result(rep, what, f"{S.STORY_FILE} compiled again as it is")
         data = _story_obj(story, "story")
         S.save(root, data)
+        _mod("direct").stamp(root, None)
         rep, what = S.compile_project(root, data)
         return _story_result(rep, what, f"{S.STORY_FILE} saved")
     data, why = S.read(root)
     if action == "patch":
         if data is None:
             return _fail(f"{why}; patch changes an existing story")
+        before = copy.deepcopy(data)
         done = _story_patch(data, scene, cast, sets, props)
         S.save(root, data)
+        _mod("direct").restamp(root, before, data)
         rep, what = S.compile_project(root, data)
         return _story_result(rep, what, f"{S.STORY_FILE} saved ({', '.join(done)})")
     if data is None:
@@ -1334,7 +1342,36 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
         elif not rep.todraw:
             rows.append("Everything is drawn.")
         return ToolResult(_lines(rows, 120), not rep.errors)
-    raise ToolInputError(f'action {action!r}: one of "read", "write", "patch", "plan", "schema"')
+    raise ToolInputError(f'action {action!r}: one of "direct", "read", "write", "patch", "plan", "schema", '
+                         '"script_schema"')
+
+
+def _story_direct(root: Path, script) -> ToolResult:
+    """Check the screenplay, stage it as story.json and compile it; a refused screenplay leaves story.json as it
+    was."""
+    S, R = _mod("story"), _mod("direct")
+    if script is None:
+        data, why = R.read(root)
+        if data is None:
+            raise ToolInputError(why)
+        head = f"{R.SCRIPT_FILE} directed again"
+    else:
+        data = _story_obj(script, "script")
+        R.save(root, data)
+        head = f"{R.SCRIPT_FILE} saved"
+    d = R.direct(root, data)
+    if d.errors:
+        rows = [f"{head}; the screenplay is refused ({len(d.errors)} problem(s)), story.json is unchanged. Change "
+                "the screenplay:"] + [f"error: {e}" for e in d.errors[:S.MAX_ROWS]] + \
+            [f"warning: {w}" for w in d.warnings[:10]]
+        return ToolResult(_lines(rows, 80), False)
+    S.save(root, d.story)
+    rep, what = S.compile_project(root, d.story)
+    # only a film that compiles counts as directed
+    R.stamp(root, data if what.startswith("compiled") else None, d.story)
+    res = _story_result(rep, what, f"{head}; the director wrote {S.STORY_FILE}")
+    extra = [f"warning: {w}" for w in d.warnings] + [f"director: {n}" for n in d.notes]
+    return ToolResult(_lines([str(res), *extra], 120), res.ok) if extra else res
 
 
 STORY_DOC = ROOT / "docs" / "story.md"

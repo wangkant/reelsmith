@@ -118,7 +118,8 @@ export type StoryItem = {
   front: boolean;
   pile: "stack" | "row" | "shelves" | "scatter" | "grid" | null;
   /** base points: toss and hand go on an arc, drop falls and squashes, tip falls over where it stands */
-  moves: { do: "toss" | "hand" | "drop" | "tip"; at: number; end_at: number; from: [number, number]; to: [number, number] }[];
+  /** lift: the arc's height as a share of the canvas height (0: a thing following the same hand) */
+  moves: { do: "toss" | "hand" | "drop" | "tip"; at: number; end_at: number; from: [number, number]; to: [number, number]; lift?: number }[];
   leave_at: number | null;
   leave_by: "poof" | "shrink" | "cut" | "off_left" | "off_right" | "none";
 };
