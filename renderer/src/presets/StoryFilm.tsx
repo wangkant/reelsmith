@@ -2,7 +2,7 @@
 // drawn poses, props with weight, hard cuts, word cards and marks) with the stage kit. Every time is a frame from the
 // clip start and every position canvas px, both worked out in Python, so validation and playback agree.
 import React from "react";
-import { Img, useCurrentFrame } from "remotion";
+import { Img, random, useCurrentFrame } from "remotion";
 import {
   actAt, AngerVein, assetSrc, Boil, Bubbles, Burst, Confetti, Cracks, DizzyStars, drop, DustPuff, FocusLines, fontFamily,
   Framing, framingAt, GloomLines, Hearts, IdeaBulb, ImpactFlash, in2, isAsset, LineStyle, MusicNotes, out3, Performer, Petals,
@@ -52,6 +52,42 @@ function SetPlate({ sc, c }: { sc: StoryScene; c: Ctx }) {
   };
   return plate ? <Img src={assetSrc(plate)} style={full(plate)} />
     : <Placeholder x={c.W * 0.04} y={c.H * 0.04} w={c.W * 0.92} h={c.H * 0.3} id={set.plate} ink={ink} />;
+}
+
+/** The stage's own ground where the plate leaves paper: a flat tint from the floor line to the bottom edge (multiplied,
+ *  so a drawn floor still shows), a hand-drawn edge and a few texture strokes; `wash` tints the backdrop above. */
+function Ground({ sc, c }: { sc: StoryScene; c: Ctx }) {
+  const g = sc.ground;
+  if (!g) return null;
+  const look = c.doc.look;
+  const ink = themeColor(c.theme, look.line.color, "ink");
+  const tint = themeColor(c.theme, look.accents[1] ?? "gold", "gold");
+  const lw = look.line.weight * c.u;
+  const { W, H } = c;
+  const seed = sc.id;
+  const wobble = (y: number, k: string) => {
+    let d = `M${-lw} ${y.toFixed(1)}`;
+    for (let i = 1; i <= 12; i++) d += ` L${((W + 2 * lw) * i / 12 - lw).toFixed(1)} ${(y + (random(`${seed}${k}${i}`) - 0.5) * 0.006 * H).toFixed(1)}`;
+    return d;
+  };
+  // short strokes across the ground, sparser near the edge, as a pen marks planks or earth
+  const strokes = Array.from({ length: 16 }, (_, i) => {
+    const r = (k: string) => random(`${seed}g${k}${i}`);
+    const y = g.y + (0.08 + 0.9 * Math.pow(r("y"), 0.8)) * (H - g.y);
+    const x = r("x") * W, len = (0.05 + 0.08 * r("l")) * W;
+    return <path key={i} d={`M${x.toFixed(1)} ${y.toFixed(1)} q${(len / 2).toFixed(1)} ${(-0.004 * H).toFixed(1)} ${len.toFixed(1)} 0`}
+      fill="none" stroke={ink} strokeWidth={lw * 0.55} strokeLinecap="round" opacity={0.45} />;
+  });
+  return (
+    <svg width={W} height={H} style={{ position: "absolute", left: 0, top: 0, mixBlendMode: "multiply" }}>
+      {g.wash ? <rect x={0} y={0} width={W} height={Math.min(g.y, H)} fill={withAlpha(tint, 0.14)} /> : null}
+      {g.y < H ? <>
+        <path d={`${wobble(g.y, "e")} L${W + lw} ${H + lw} L${-lw} ${H + lw} Z`} fill={withAlpha(tint, 0.42)} />
+        {g.edge ? <path d={wobble(g.y, "e")} fill="none" stroke={ink} strokeWidth={lw} strokeLinecap="round" strokeLinejoin="round" /> : null}
+        {strokes}
+      </> : null}
+    </svg>
+  );
 }
 
 function SetFront({ sc, c }: { sc: StoryScene; c: Ctx }) {
@@ -137,7 +173,10 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
       scale: sp.scale };
   }
   const beats = p.beats.map((b) => ({ at: b.at, pose: b.pose, flip: b.flip, dir: b.dir }));
-  const o: ActOptions = p.idle === "still" ? { breath: 0, sway: 0 } : p.idle === "sway" ? { sway: 2.2, swayPeriod: 2.6 } : {};
+  // a held drawing never stands dead still: it breathes, shifts its weight and bobs a little (each person on its own
+  // rhythm); "still" keeps only the line boil
+  const o: ActOptions = p.idle === "still" ? { breath: 0, sway: 0 } : p.idle === "sway" ? { sway: 2.2, swayPeriod: 2.6 }
+    : { breath: 0.018, breathPeriod: 2.4 + random(`${p.key}b`) * 0.8, sway: 1.1, swayPeriod: 3.4 + random(`${p.key}s`) * 1.4 };
   const act = actAt(beats, f, { fps, ...o });
   const { x: standX, walk } = placeAt(p, f);
   const h = p.h, y = p.y;
@@ -152,6 +191,7 @@ function Person({ p, c, key2 }: { p: StoryPerson; c: Ctx; key2: string }) {
       }
     }
     if (p.idle === "bob") dy -= 0.01 * h * Math.abs(Math.sin((Math.PI * g) / (0.45 * fps)));
+    if (p.idle === "breathe") dy -= 0.005 * h * (1 + Math.sin((2 * Math.PI * g) / (2.9 * fps) + 6.28 * random(`${p.key}p`)));
     if (p.idle === "shiver") { dx += 0.004 * h * Math.sin(g * 2.9); rot += 0.6 * Math.sin(g * 3.7); }
     if (p.enter === "drop") {
       const d = drop(g, p.on_at, y - c.H * 1.1, y, { dur: Math.round(0.35 * fps), fps });
@@ -339,7 +379,7 @@ function Word({ w, c, sc }: { w: StoryWord; c: Ctx; sc: StoryScene }) {
     return <div style={{ ...base, color: paper, background: fill, border: `${look.words.frame * u}px solid ${ink}`, borderRadius: w.size * 0.3,
       padding: `${w.size * 0.06}px ${w.size * 0.4}px`, transform: `translate(-50%, -50%) scale(${pop[0]}, ${pop[1]})` }}>
       <div style={{ fontSize: w.size }}>{w.text}</div>
-      {w.sub ? <div style={{ fontSize: look.tag.sub * u, opacity: 0.92 }}>{w.sub}</div> : null}
+      {w.sub ? <div style={{ fontSize: w.sub_size ?? look.tag.sub * u, opacity: 0.92 }}>{w.sub}</div> : null}
     </div>;
   }
   if (w.kind === "label") {
@@ -352,8 +392,8 @@ function Word({ w, c, sc }: { w: StoryWord; c: Ctx; sc: StoryScene }) {
       {runs(w.text, accent)}</div>;
   }
   if (w.kind === "note") {
-    return <div style={{ ...base, fontSize: w.size, color: ink, background: withAlpha(paper, 0.8), padding: `0 ${w.size * 0.3}px`,
-      borderRadius: w.size * 0.2, opacity: Math.min(1, j / at30(6, fps)), transform: "translate(-50%, -50%)" }}>{w.text}</div>;
+    return <div style={{ ...base, fontSize: w.size, color: ink, background: withAlpha(paper, 0.92), padding: `0 ${w.size * 0.3}px`,
+      borderRadius: w.size * 0.2, border: `${Math.max(2, look.words.frame * u * 0.5)}px solid ${withAlpha(ink, 0.5)}`, opacity: Math.min(1, j / at30(6, fps)), transform: "translate(-50%, -50%)" }}>{w.text}</div>;
   }
   // strike: a line drawn through the card it names
   const grow = out3(prog(f, w.at, at30(6, fps)));
@@ -383,13 +423,17 @@ export default function StoryFilm({ props }: { props: StoryFilmProps }) {
       <Framing cuts={sc.shots} scene={[W, H]} f={f}>
         <LineStyle color={themeColor(theme, look.line.color, "ink")} weight={look.line.weight * u} paper={themeColor(theme, "snow")}
           spark={themeColor(theme, look.accents[1] ?? "gold", "gold")}>
+          {/* the set holds still and the people and things boil on it, so they read as alive, not pasted */}
+          <SetPlate sc={sc} c={c} />
+          <Ground sc={sc} c={c} />
+          <Furniture sc={sc} c={c} />
           <Boil amount={look.boil.amount} every={look.boil.every} seed={1 + (n % 7)} f={f}>
-            <SetPlate sc={sc} c={c} />
-            <Furniture sc={sc} c={c} />
             {sc.items.filter((it) => !it.front).map((it) => <Item key={it.id} it={it} c={c} />)}
             {sc.people.map((p) => <Person key={p.key} p={p} c={c} key2={sc.id} />)}
             {sc.items.filter((it) => it.front).map((it) => <Item key={it.id} it={it} c={c} />)}
-            <SetFront sc={sc} c={c} />
+          </Boil>
+          <SetFront sc={sc} c={c} />
+          <Boil amount={look.boil.amount} every={look.boil.every} seed={3 + (n % 7)} f={f}>
             {sc.marks.flatMap((m, i) => markStarts(m, fps, sc.end_at).map((at) => <Mark key={`${i}.${at}`} m={m} sc={sc} c={c} at={at} />))}
           </Boil>
         </LineStyle>

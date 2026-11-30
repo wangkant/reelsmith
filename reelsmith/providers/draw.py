@@ -390,6 +390,185 @@ def feet_of(path: Path, band: float = FEET_BAND) -> float | None:
     return round((low[0] + low[2]) / 2 / a.width, 3)
 
 
+_HEADS: dict = {}
+
+
+def head_of(path: Path) -> tuple[float, float, float, float] | None:
+    """A cut-out figure's head as (left, top, right, bottom) shares of its picture: the topmost solid blob left when
+    every line thinner than a head is worn away (so a staff, a raised arm or a hat brim is not taken for it); None
+    for a picture without alpha or without such a blob."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key in _HEADS:
+        return _HEADS[key]
+    _HEADS[key] = None
+    from PIL import Image, ImageFilter
+    try:
+        with Image.open(path) as im:
+            if not ("A" in im.getbands() or "transparency" in im.info):
+                return None
+            alpha = im.convert("RGBA").getchannel("A")
+    except (OSError, ValueError):
+        return None
+    box = alpha.getbbox()
+    if box is None:
+        return None
+    scale = min(1.0, 320 / alpha.height)
+    small = alpha.resize((max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale))))
+    solid = small.point(lambda v: 255 if v >= 128 else 0)
+    tall, top = (box[3] - box[1]) * scale, box[1] * scale
+    # a head is a solid disc about a fifth of the figure across; lines, a staff, a beard or a neck are much thinner
+    size = max(3, (round(tall * 0.07) // 2) * 2 + 1)
+    core = solid.filter(ImageFilter.MinFilter(size)).tobytes()
+    w, h = solid.size
+    seed = next((y * w + x for y in range(h) for x in range(w) if core[y * w + x]), None)
+    if seed is None or seed // w > top + 0.28 * tall:
+        # a face left see-through by the cut-out: what is drawn in the top fifth
+        pic = solid.crop((0, round(top), w, round(top + 0.2 * tall))).getbbox()
+        if pic is None:
+            return None
+        out = (pic[0] / w, top / h, pic[2] / w, (top + 0.2 * tall) / h)
+        _HEADS[key] = tuple(round(v, 4) for v in out)
+        return _HEADS[key]
+    seen, todo, cells = {seed}, [seed], []
+    while todo:
+        i = todo.pop()
+        cells.append(i)
+        y, x = divmod(i, w)
+        for j in (i - 1 if x else -1, i + 1 if x + 1 < w else -1, i - w, i + w):
+            if 0 <= j < w * h and j not in seen and core[j]:
+                seen.add(j)
+                todo.append(j)
+    y0 = min(c // w for c in cells)
+    upper = [c % w for c in cells if c // w <= y0 + 0.12 * tall]
+    across = max(upper) - min(upper) + 1 + size
+    # merged into the shoulders: a head is about as tall as it is wide
+    y1 = min(max(c // w for c in cells), y0 + 1.15 * across - size)
+    xs = [c % w for c in cells if c // w <= y1]
+    grow = size / 2                               # give back what the wearing took off the edge
+    out = (max(0.0, (min(xs) - grow) / w), max(0.0, (y0 - grow) / h), min(1.0, (max(xs) + 1 + grow) / w),
+           min(1.0, (y1 + 1 + grow) / h))
+    _HEADS[key] = tuple(round(v, 4) for v in out)
+    return _HEADS[key]
+
+
+# a set plate is measured against its own paper: the band from the stage's floor line down must carry a visible
+# tint, the upper half real things, and the paper must still show. Calibrated on an approved film's plates (floor
+# pixels 10+ luminance under the paper: 0.99-1.0, painted share 0.00-0.15), kept stock (1.0, 0.02-0.07), a faint floor
+# (0.08), blank plates (0.03) and over-painted ones (painted 0.63-0.69)
+PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64}
+PLATE_TINT, PLATE_THING = 10, 14     # floor: luminance this far under the paper; things: a channel this far off it
+PLATE_STRONG = 90                    # a pixel is painted when its channels spread this far (a strong colour)
+PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The place fills the upper half with real "
+                "things (walls, furniture, buildings or several landscape features) drawn right to both side edges. "
+                "The floor or ground runs from just below the middle of the picture to the very bottom edge and is "
+                "covered all over by one clearly visible pale flat tint (light sand, pale wood or grey-beige), darker "
+                "than the paper and much lighter than the accent colours, with texture lines (planks, tiles, "
+                "flagstones, earth or grass strokes in black ink) down to the bottom edge.")
+PLATE_CALM = ("The picture is painted over: keep most of it the off-white paper colour. Walls, sky and the floor stay "
+              "paper or one pale sand tint; dull red and warm ochre fill only small things (a door, a cloth, a roof, "
+              "a lantern), never whole walls, the whole sky or the whole ground; no green, blue or any other colour.")
+_PLATES: dict = {}
+
+
+def plate_fill(path: Path, floor_from: float = PLATE_RULE["from"]) -> dict | None:
+    """How full a set plate is: `floor` the share of the band from `floor_from` (share of the height) to the bottom
+    that differs from the paper, `back` the share of the upper background holding things, `horizon` the share of the
+    height of the first long ink line across above the floor (where the plate's floor starts) or None."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns, round(floor_from, 3))
+    if key in _PLATES:
+        return _PLATES[key]
+    from collections import Counter
+
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            small = im.convert("RGB").resize((180, 320))
+    except (OSError, ValueError):
+        return None
+    W, H = small.size
+    raw = small.tobytes()
+    px = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+    lum = sorted(sum(c) for c in px)
+    # the paper is the lightest colour that covers some area: a plate tinted almost everywhere keeps a little of it
+    cut = lum[int(0.97 * len(lum))]
+    paper = Counter((r // 4 * 4 + 2, g // 4 * 4 + 2, b // 4 * 4 + 2) for r, g, b in px
+                    if r + g + b >= cut).most_common(1)[0][0]
+
+    def share(y0: float, y1: float, d: int) -> float:
+        rows = px[int(y0 * H) * W:int(y1 * H) * W]
+        return sum(1 for c in rows if max(abs(c[0] - paper[0]), abs(c[1] - paper[1]), abs(c[2] - paper[2])) > d) \
+            / max(1, len(rows))
+
+    def lum(c: tuple) -> float:
+        return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+    # a floor counts only where a phone would see it: a channel 8 levels off reads as blank paper
+    band = px[int(floor_from * H) * W:]
+    seen = sum(1 for c in band if lum(paper) - lum(c) > PLATE_TINT) / max(1, len(band))
+    # strong colour or a hue outside the warm palette (green, blue) over much of the plate
+    paint = sum(1 for c in px if max(c) - min(c) > PLATE_STRONG or (max(c) - min(c) > 30 and c[1] >= c[0])) / len(px)
+    horizon = None
+    for y in range(int(0.36 * H), int(min(0.95, floor_from + 0.02) * H)):
+        if sum(1 for c in px[y * W:(y + 1) * W] if sum(c) < 330) > 0.55 * W:
+            horizon = round(y / H, 3)
+            break
+    out = {"floor": round(seen, 3), "back": round(share(0.03, 0.45, PLATE_THING), 3), "paint": round(paint, 3),
+           "horizon": horizon, "paper": "#%02x%02x%02x" % paper}
+    _PLATES[key] = out
+    return out
+
+
+def plate_rule(project: Path) -> dict | None:
+    """The workspace look's plate check ({"floor", "back", "from"} shares), or None when the look turns it off."""
+    rule = dict(PLATE_RULE)
+    look = {}
+    try:
+        from ..workspace import find_workspace
+        ws = find_workspace(Path(project))
+        path = ws.stock_dir / "look.json" if ws else None
+        look = json.loads(path.read_text(encoding="utf-8-sig")) if path and path.is_file() else {}
+    except (OSError, ValueError, AttributeError):
+        pass
+    look = look if isinstance(look, dict) else {}
+    own = look.get("plates")
+    if own is False:
+        return None
+    stage = look.get("stage")
+    if isinstance(stage, dict) and isinstance(stage.get("floor"), (int, float)):
+        rule["from"] = float(stage["floor"])
+    if isinstance(own, dict):
+        rule.update({k: float(v) for k, v in own.items() if k in rule and isinstance(v, (int, float))})
+    return rule
+
+
+def plate_problem(fill: dict | None, rule: dict) -> str:
+    """'' for a full plate, else what is blank, in words the session can act on."""
+    if not fill:
+        return ""
+    bad = []
+    if fill["floor"] < rule["floor"]:
+        bad.append(f"its floor is blank paper ({fill['floor']:.0%} of the band under the floor line is tinted, "
+                   f"{rule['floor']:.0%} needed)")
+    if fill["back"] < rule["back"]:
+        bad.append(f"its upper half is nearly empty ({fill['back']:.0%} holds things, {rule['back']:.0%} needed)")
+    if fill.get("paint", 0) > rule.get("paint", 1):
+        bad.append(f"it is painted over ({fill['paint']:.0%} strong or off-palette colour, at most {rule['paint']:.0%}: "
+                   "the paper must show and only small things take the accent colours)")
+    return " and ".join(bad)
+
+
+def plate_fix(problem: str) -> str:
+    """The instruction a redraw adds for a plate's problem."""
+    return PLATE_CALM if "painted over" in problem else PLATE_REDRAW
+
+
 def _flat_ref(ref: Path, workdir: Path) -> Path:
     """A reference with alpha laid on a light ground: its clear pixels would otherwise read as black."""
     try:
@@ -539,8 +718,12 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
     max_draws = int(cfg.get("max_draws") or 30)
     timeout = float(cfg.get("timeout_s") or TIMEOUT_S)
     asked = f"{prompt}\n\n{CUTOUT_NOTE}" if cutout else prompt
-    last = None
-    for _ in range(2):                    # one retry for a try that drew nothing or no real alpha
+    # a set plate (<set>_plate) that comes back blank is drawn once more with a stronger instruction
+    rule = plate_rule(ctx.project) if asset_id.lower().endswith("_plate") and not cutout and twin_base is None \
+        else None
+    last, blank, tries = None, "", 0
+    while tries < 2:                      # one retry for a try that drew nothing or no real alpha
+        tries += 1
         blocked = _blocked(provider.name)
         if blocked:
             return _down(asset_id, provider.name, blocked), True, None
@@ -553,6 +736,11 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
                         cut if cutout else None, note)
         if last.kind == "ok":
             _reachable(provider.name)
+            if rule is not None:
+                blank = plate_problem(plate_fill(ctx.assets_dir / f"{asset_id}.png", rule["from"]), rule)
+                if blank and PLATE_REDRAW not in asked and PLATE_CALM not in asked:
+                    asked, tries = f"{asked}\n\n{plate_fix(blank)}", tries - 1
+                    continue
             twin_line, not_twin = "", None
             if twin_base is not None and last.cut:
                 from .twin import part_of, register, report
@@ -576,11 +764,17 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
                       "feet).") if feet is not None else ""
             made = {"path": entry["path"], "width": w, "height": h, "cut": bool(last.cut), "seconds": last.seconds,
                     "edges": last.cut["edges"] if last.cut else [], "reg": reg, "placed": placed + stands,
-                    "not_twin": not_twin, "feet": feet}
+                    "not_twin": not_twin, "feet": feet, "blank": blank}
             if last.cut:
                 return (f"Drew {asset_id!r} as a cut-out: assets/{asset_id}.png, {w}x{h} with a real alpha channel "
                         f"({last.cut['clear']:.0%} of it transparent), in {last.seconds:.0f} s.{reg}"
                         f"{_edge_note(last.cut['edges'])}{placed}{stands} Look at it once before using it."), False, made
+            if blank:
+                fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
+                       if plate_fix(blank) == PLATE_CALM else
+                       "names more things in the place and a tinted, textured floor down to the bottom edge")
+                return (f"Drew {asset_id!r}: assets/{asset_id}.png, {w}x{h}, but even drawn twice {blank}. Redraw it "
+                        f"with a prompt that {fix}.{reg}"), False, made
             return (f"Drew {asset_id!r}: assets/{asset_id}.png, {w}x{h}, in {last.seconds:.0f} s."
                     f"{reg} Look at it once before using it."), False, made
         if last.kind in PROVIDER_DOWN:
@@ -642,7 +836,9 @@ def draw_many(project, pictures, *, provider: ImageProvider | None = None, fit=f
             lines.append(f"{n}. {aid}: failed: {text}")
             continue
         kind = " cut-out" if made["cut"] else ""
-        status = f"drawn but NOT A TWIN of {made['not_twin']!r}" if made.get("not_twin") else "ok"
+        status = f"drawn but NOT A TWIN of {made['not_twin']!r}" if made.get("not_twin") else \
+            f"drawn but UNFIT: {made['blank']}; redraw it with a prompt that answers this" \
+            if made.get("blank") else "ok"
         lines.append(f"{n}. {aid}: {status}, {made['path']}, {made['width']}x{made['height']}{kind}, {secs:.0f} s."
                      f"{made['reg']}{_edge_note(made['edges'])}{made.get('placed', '')}")
         tiles.append((f"{n} {aid}" + (" (cut-out)" if made["cut"] else ""), ctx.project / made["path"], made["cut"]))

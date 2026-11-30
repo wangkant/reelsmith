@@ -944,3 +944,181 @@ def test_a_mirror_keeps_the_feet_where_they_stand(ws):
         # the drawn feet stay at 540: the bottom band is centred on it either way
         low = f["rows"][-1]
         assert (low[2] + low[3]) / 2 == pytest.approx(540, abs=4)
+
+
+# ------------------------------------------------------------------ framing, words and the stage
+def staffman() -> Image.Image:
+    """A man leaning right, his head a solid disc far right of his feet, a staff to the floor on his left."""
+    im = Image.new("RGBA", (420, 700), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    dr.ellipse([260, 10, 380, 130], fill=(250, 245, 235, 255), outline=(20, 20, 20, 255), width=8)
+    dr.line([300, 130, 160, 430], fill=(20, 20, 20, 255), width=8)
+    dr.line([160, 430, 110, 696], fill=(20, 20, 20, 255), width=8)
+    dr.line([160, 430, 210, 696], fill=(20, 20, 20, 255), width=8)
+    dr.line([20, 0, 20, 699], fill=(20, 20, 20, 255), width=12)
+    return im
+
+
+def staff_story(ws) -> dict:
+    add_picture(ws, "bob_staff", staffman(), "a leaning man with a staff")
+    d = base()
+    d["cast"]["bob"]["poses"].append("staff")
+    d["scenes"][1]["people"]["bob"]["pose"] = "staff"
+    d["scenes"][1]["shots"] = [{"shot": "close", "of": "bob", "on": "2:eats"}]
+    return d
+
+
+def shot_of(b, scene: str) -> dict:
+    return [c for c in next(o for o in b.scenes if o["id"] == scene)["shots"] if not c.get("start")][0]
+
+
+def test_a_close_shot_frames_the_head_not_the_staff_or_the_feet(ws):
+    d = staff_story(ws)
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    bob = next(p for p in next(o for o in b.scenes if o["id"] == "bite")["people"])
+    c = shot_of(b, "bite")
+    f = b.fig_at(bob, c["t"])
+    x0, y0, x1, y1 = f["headbox"]
+    assert (x1 - x0) < 0.4 * f["w"] and x0 > f["left"] + 0.5 * f["w"]     # the disc, not the staff
+    (sx0, sy0), (sx1, sy1) = b._screen(c, x0, y0), b._screen(c, x1, y1)
+    margin = 0.3 * (sy1 - sy0)
+    assert sx0 > margin and sx1 < b.W - margin and sy0 > margin               # the whole head, with room
+    assert abs((sy0 + sy1) / 2 - b.H / 3) < 2                              # eyes about the upper third
+    half = b.W / (2 * c["z"])                                                # across: on the head, held in the picture
+    assert c["z"] == pytest.approx(1.8) and c["x"] == pytest.approx(min(max((x0 + x1) / 2, half), b.W - half))
+    assert abs(c["x"] - f["x"]) > 100
+
+
+def test_a_close_shot_of_two_people_or_of_a_place_keeps_every_head_inside(ws):
+    for shot in ({"shot": "close", "of": ["ann", "bob"], "on": "1:huge"},
+                 {"shot": "close", "at": "middle", "on": "1:huge"}):
+        d = base()
+        d["scenes"][0]["shots"] = [shot]
+        b = S.Build(ws, d)
+        assert b.run().errors == []
+        c = shot_of(b, "bake")
+        assert 1 < c["z"] < 1.8                                         # pulled back until both fit
+        for p in next(o for o in b.scenes if o["id"] == "bake")["people"]:
+            x0, y0, x1, y1 = b.fig_at(p, c["t"])["headbox"]
+            (sx0, sy0), (sx1, sy1) = b._screen(c, x0, y0), b._screen(c, x1, y1)
+            assert 0 < sx0 < sx1 < b.W and 0 < sy0 < sy1 < b.H / 2, (shot, sx0, sy0, sx1, sy1)
+    d = base()
+    d["scenes"][0]["shots"] = [{"shot": "close", "of": ["ann", "cat"], "on": "1:huge"}]
+    assert 'names people of this scene (ann, bob); cat is not one' in one(ws, d, '"of"')
+
+
+def test_a_name_tag_sits_over_the_head_as_the_shot_frames_it_and_moves_off_a_card(ws):
+    d = staff_story(ws)
+    d["scenes"][1]["words"] = [{"kind": "tag", "of": "bob", "on": "2:eats"}]
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    c = shot_of(b, "bite")
+    tag = next(w for w in next(o for o in b.scenes if o["id"] == "bite")["words"] if w["kind"] == "tag")
+    bob = next(o for o in b.scenes if o["id"] == "bite")["people"][0]
+    x0, y0, x1, y1 = b.fig_at(bob, tag["t"])["headbox"]
+    (sx0, sy0), (sx1, _) = b._screen(c, x0, y0), b._screen(c, x1, y1)
+    assert abs(tag["x"] - (sx0 + sx1) / 2) < 2 and sy0 - 1.5 * tag["h"] < tag["y"] < sy0
+    # a card where the tag would go: the tag moves beside or under the head, never under the card
+    d["scenes"][1]["words"].append({"text": "One bite", "on": "2:eats"})
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    words = next(o for o in b.scenes if o["id"] == "bite")["words"]
+    tag, card = (next(w for w in words if w["kind"] == k) for k in ("tag", "card"))
+    assert abs(tag["y"] - card["y"]) > (tag["h"] + card["h"]) / 2 or \
+        abs(tag["x"] - card["x"]) > (tag["w"] + card["w"]) / 2
+
+
+def test_words_are_never_smaller_than_a_phone_can_read(ws):
+    d = base()
+    d["look"] = {"tag": {"size": 20, "sub": 12}, "note": {"size": 14}}
+    d["scenes"][1]["words"] = [{"kind": "note", "text": "Source: the bakery", "on": "2:bite"},
+                               {"text": "tiny", "on": "2:eats", "size": 18}]
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    words = [w for o in b.scenes for w in o["words"]]
+    tag = next(w for w in words if w["kind"] == "tag" and w["sub"])
+    note = next(w for w in words if w["kind"] == "note")
+    assert tag["size"] >= 46 and tag["sub_size"] >= 30 and note["size"] >= 34
+    # the source sits left in the safe area just over the captions band
+    safe, cap = b.profile.safe, b.profile.captions
+    assert note["x"] - note["w"] / 2 == pytest.approx(safe.x) and note["y"] + note["h"] / 2 < cap.y
+
+
+def test_a_scene_needs_a_set_unless_it_says_bare_and_a_bare_or_blank_stage_gets_a_ground(ws):
+    d = base()
+    del d["scenes"][1]["set"]
+    msg = one(ws, d, 'has no "set"')
+    assert msg.startswith('scene bite has no "set"') and "one of the sets (kitchen)" in msg and '"bare": true' in msg
+    d["scenes"][1]["bare"] = True
+    b = S.Build(ws, d)
+    rep = b.run()
+    assert rep.errors == []
+    scenes = {s["id"]: s for s in rep.compiled["scenes"]}
+    assert scenes["bite"]["set"] is None and scenes["bite"]["ground"]["wash"] and scenes["bite"]["ground"]["edge"]
+    assert scenes["bite"]["ground"]["y"] < b.floor
+    # the fixture's kitchen plate is one flat colour: blank, so the stage lays its ground there and says so
+    assert scenes["bake"]["ground"] and any("sets.kitchen: the plate kitchen_plate: its floor is blank paper" in w
+                                            for w in rep.warnings)
+
+
+def test_a_set_to_draw_says_what_is_in_it_and_how_its_floor_looks(ws):
+    d = base()
+    d["sets"]["steppe"] = {}
+    d["scenes"][1]["set"] = "steppe"
+    assert 'sets.steppe is not drawn yet and not in the catalogue: give it "what"' in one(ws, d, "sets.steppe")
+    d["sets"]["steppe"] = {"what": "a grass steppe: round felt tents, a cart, low hills, horses far off"}
+    rep = built(ws, d)
+    line = next(r for r in rep.todraw if "steppe_plate" in r)
+    assert "a grass steppe: round felt tents" in line and "lower third is clear" in line
+
+
+def _box(w, pad=S.WORD_POP_MAX):
+    return (w["x"] - w["w"] * pad / 2, w["y"] - w["h"] * pad / 2, w["x"] + w["w"] * pad / 2, w["y"] + w["h"] * pad / 2)
+
+
+def test_words_never_lie_on_a_head_a_body_or_a_held_thing(ws):
+    d = base()
+    d["scenes"][1]["people"] = {"bob": {"at": "left", "pose": "eat"}, "ann": {"at": "far_right", "pose": "think"}}
+    d["scenes"][1]["things"] = [{"prop": "cake", "do": "appear", "from": "bob", "on": "2:bite"}]
+    b = S.Build(ws, d)
+    rep = b.run()
+    assert rep.errors == [], rep.errors
+    for out in b.scenes:
+        b.cur = out
+        for w in out["words"]:
+            if w["kind"] == "tag":
+                for t in (w["t"], w["until"] - 0.05):
+                    assert not b._in_way(out, t, b._cut_at(t, out), _box(w)), (out["id"], w["text"], t)
+                assert w["until"] - w["t"] >= S.TAG_MIN_S - 1e-6 or not w.get("auto")
+            if w["kind"] in ("card", "stamp"):
+                assert not b._on_faces(out, w, _box(w, 1.06), things=w["kind"] == "stamp"), (out["id"], w["text"])
+
+
+def test_a_held_thing_hangs_under_the_holders_face(ws):
+    d = base()
+    d["props"]["cake"]["w"] = 0.3
+    d["scenes"][1]["things"] = [{"prop": "cake", "do": "appear", "from": "bob", "on": "2:bite"}]
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    out = b.scenes[1]
+    it = out["items"][0]
+    f = b.fig_at(out["people"][0], it["t"])
+    x, y = b.pos_at(it, it["t"])
+    x0, _, x1, y1 = f["headbox"]
+    assert x - it["w"] / 2 < x1 and x + it["w"] / 2 > x0          # in front of the face's column
+    assert y - it["h"] >= y1 and y <= b.floor                       # but under the chin
+
+
+def test_a_close_shot_of_a_thing_on_a_wall_keeps_it_over_the_captions_and_reaches_the_floor(ws):
+    d = base()
+    d["scenes"][0]["things"] = [{"prop": "cake", "do": "appear", "at": "right", "level": "wall", "on": "1:cake"}]
+    d["scenes"][0]["marks"] = []
+    b = S.Build(ws, d)
+    assert b.run().errors == []
+    c = next(c for c in b.scenes[0]["shots"] if c["kind"] == "close")
+    it = b.scenes[0]["items"][0]
+    _, top = b._screen(c, 0, it["y"] - it["h"])
+    _, bottom = b._screen(c, 0, it["y"])
+    assert b.profile.safe.y <= top < bottom <= b.profile.captions.y
+    assert c["y"] + b.H / (2 * c["z"]) >= b.floor - 1                # a strip of floor at the bottom edge

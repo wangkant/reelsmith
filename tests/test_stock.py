@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from reelsmith import stock as S
 from reelsmith import tools as T
@@ -17,19 +17,34 @@ LOOK = {"sheet": "sheet.png", "who": "a round orange cat in a green apron", "cha
         "set": "STYLE-S.", "prop": "STYLE-P."}
 
 
+def plate(blank=False, size=(1024, 1536)) -> Image.Image:
+    """A set plate on off-white paper: things drawn in the upper half and a tinted floor, or a line on empty paper."""
+    im = Image.new("RGB", size, (248, 242, 230))
+    d = ImageDraw.Draw(im)
+    w, h = size
+    d.line([0, int(0.5 * h), w, int(0.5 * h)], fill=(20, 20, 20), width=6)
+    if not blank:
+        for k in range(4):
+            d.rectangle([40 + k * w // 4, int(0.12 * h), 40 + k * w // 4 + w // 8, int(0.45 * h)], fill=(200, 80, 60),
+                        outline=(20, 20, 20), width=6)
+        d.rectangle([0, int(0.5 * h) + 3, w, h], fill=(222, 196, 158))
+    return im
+
+
 class Painter:
     """Cut-outs are a drawn figure (twins: the same figure redrawn with the mouth or the eyes shut); plates are
     opaque."""
     name = "fake"
 
-    def __init__(self, tmp):
-        self.tmp, self.calls = tmp, []
+    def __init__(self, tmp, blank: int = 0):
+        self.tmp, self.calls, self.blank = tmp, [], blank      # blank: how many plates come back as empty paper
 
     def draw(self, prompt, gen_size, workdir, ref, timeout, **kw):
         self.calls.append(dict(prompt=prompt, ref=Path(ref).name if ref else None, **kw))
         out = self.tmp / f"gen-{len(self.calls)}.png"
         if not prompt.endswith(D.CUTOUT_NOTE):
-            Image.new("RGB", (1024, 1536), (180, 200, 220)).save(out)
+            plate(blank=self.blank > 0).save(out)
+            self.blank -= 1
             return D.Shot("ok", out, 1.0, thread="t")
         twin = prompt.startswith(D.TWIN_PREFIX)
         eyes = "shut" if "eyes are shut" in prompt else "open"
@@ -197,6 +212,56 @@ def test_a_set_is_drawn_plate_first_then_its_piece_matched_to_it(ws, tmp_path, m
     assert counter["ref"] == "kitchen_plate.png" and counter["ref_note"] == D.MATCH_CUT_NOTE
     assert "STYLE-P." in coin["prompt"]
     assert "set kitchen back to front: kitchen_plate, the figure, kitchen_counter" in r
+
+
+def test_a_blank_plate_is_redrawn_once_and_a_second_blank_one_is_a_problem_not_kept(ws, tmp_path, monkeypatch):
+    with_look(ws)
+    painter = Painter(tmp_path, blank=1)
+    monkeypatch.setattr(D, "make_provider", lambda ctx: painter)
+    assert T.take(str(ws), ["set:kitchen"]).ok
+    plates = [c["prompt"] for c in painter.calls if S.PLATE_FLOOR in c["prompt"]]
+    assert len(plates) == 2 and D.PLATE_REDRAW not in plates[0] and D.PLATE_REDRAW in plates[1]
+    assert (stock_dir(ws) / "sets" / "kitchen.json").is_file()
+
+    painter = Painter(tmp_path, blank=2)
+    monkeypatch.setattr(D, "make_provider", lambda ctx: painter)
+    r = T.take(str(ws), ["set:market"])
+    assert not r.ok and "set:market: failed, a PROBLEM to fix: market_plate came back unfit twice" in r, r
+    assert "its floor is blank paper" in r and "upper half is nearly empty" in r
+    assert not (stock_dir(ws) / "sets" / "market.json").exists()
+
+    look = stock_dir(ws) / "look.json"
+    look.write_text(json.dumps({**LOOK, "plates": False}), encoding="utf-8")
+    painter = Painter(tmp_path, blank=1)
+    monkeypatch.setattr(D, "make_provider", lambda ctx: painter)
+    assert T.take(str(ws), ["set:office"]).ok                      # a look may turn the check off
+    assert len([c for c in painter.calls if S.PLATE_FLOOR in c["prompt"]]) == 1
+
+
+def test_plate_fill_tells_full_plates_from_blank_ones(tmp_path):
+    full, blank = tmp_path / "full.png", tmp_path / "blank.png"
+    plate().save(full)
+    plate(blank=True).save(blank)
+    f, b = D.plate_fill(full), D.plate_fill(blank)
+    assert f["floor"] > 0.9 and f["back"] > 0.2 and abs(f["horizon"] - 0.5) < 0.01
+    assert b["floor"] < 0.05 and b["back"] < 0.05
+    assert D.plate_problem(f, D.PLATE_RULE) == "" and "floor is blank paper" in D.plate_problem(b, D.PLATE_RULE)
+
+
+def test_a_plate_painted_over_or_with_a_faint_floor_is_a_problem(tmp_path):
+    painted, faint = tmp_path / "painted.png", tmp_path / "faint.png"
+    im = plate()
+    ImageDraw.Draw(im).rectangle([0, 0, im.width, int(0.5 * im.height)], fill=(190, 60, 40))
+    ImageDraw.Draw(im).rectangle([0, int(0.5 * im.height) + 3, im.width, im.height], fill=(120, 140, 70))
+    im.save(painted)
+    im = plate()
+    ImageDraw.Draw(im).rectangle([0, int(0.5 * im.height) + 3, im.width, im.height], fill=(244, 236, 222))
+    im.save(faint)
+    p, f = D.plate_fill(painted), D.plate_fill(faint)
+    assert p["paint"] > 0.9 and "painted over" in D.plate_problem(p, D.PLATE_RULE)
+    assert D.plate_fix(D.plate_problem(p, D.PLATE_RULE)) == D.PLATE_CALM
+    assert f["floor"] < 0.05 and "floor is blank paper" in D.plate_problem(f, D.PLATE_RULE)   # 4-6 levels off
+    assert D.plate_fill(tmp_path / "missing.png") is None
 
 
 def test_a_look_may_say_where_a_set_keeps_its_floor(ws, tmp_path, monkeypatch):

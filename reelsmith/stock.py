@@ -404,6 +404,8 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
     reports += _draw_all(root, ctx, sheet, to_draw, provider) if to_draw else []
     drawn_ok = {m for text in reports for m in re.findall(r"^\d+\. (\S+): ok,", text, re.M)}
     drawn_ok -= _misplaced_blinks(reports)
+    blank = {m: why for text in reports
+             for m, why in re.findall(r"^\d+\. (\S+): drawn but UNFIT: ([^;]+);", text, re.M)}
     for kind, iid, entry, pics in to_draw:
         if kind == "pose" and cast:
             if pics[0]["id"] in drawn_ok:
@@ -413,6 +415,15 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
                     f"; without {', '.join(lost)} (failed or not a twin: usable without it)" if lost else "")
             else:
                 said[(kind, iid)] = f"failed: {pics[0]['id']} was not drawn (see the draw report below)"
+            continue
+        if pics[0]["id"] in blank:
+            why = blank[pics[0]["id"]]
+            fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
+                   if "painted over" in why else
+                   "names more things in the place and a tinted, textured floor to the bottom edge")
+            said[(kind, iid)] = (f"failed, a PROBLEM to fix: {pics[0]['id']} came back unfit twice ({why}), so it is "
+                                 f"not kept in stock. Fix it before any scene uses it: draw {pics[0]['id']!r} again "
+                                 f"with a prompt that {fix}, then look at it")
             continue
         try:
             said[(kind, iid)] = _keep_drawn(root, stock, kind, entry, pics, drawn_ok)

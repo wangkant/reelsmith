@@ -47,6 +47,9 @@ export type StoryScene = {
   items: StoryItem[];
   /** hard cuts; the first is the scene's own wide start (z 1, centre) */
   shots: { at: number; x: number; y: number; z: number }[];
+  /** the stage's own ground: a tint from y to the bottom edge (a blank plate floor, a plate that stops short, a bare
+   *  scene), with a drawn edge line when `edge`; `wash` tints the backdrop above it (a blank upper half) */
+  ground?: { y: number; wash: boolean; edge: boolean } | null;
   words: StoryWord[];
   marks: StoryMark[];
 };
@@ -127,10 +130,13 @@ export type StoryWord = {
   sub: string;
   at: number;
   until_at: number;
-  /** the centre, in the unframed picture (words sit outside Framing; a label is projected with framingAt) */
+  /** the centre: a label's in the unframed picture (projected with framingAt), every other word's on the screen
+   *  (a tag as the shot in force frames its person) */
   x: number; y: number;
   /** the estimated box and the font size, px */
   w: number; h: number; size: number;
+  /** a tag's role line, px */
+  sub_size?: number;
   font: string;
   style: "plain" | "accent";
   /** a card's row in the words zone */

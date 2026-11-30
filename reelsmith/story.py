@@ -41,7 +41,9 @@ LIMITS = {"hold_max_s": 3.0, "pose_reuse_max": 4, "cut_every_lines": 2, "quiet_m
 OFF = {"off_left": -0.18, "off_right": 1.18}
 LEVEL_NAMES = ("floor", "waist", "head", "wall", "table", *(f"shelf{n}" for n in range(1, 7)), "hand")
 FRONT_LEVELS = ("waist", "head", "hand")   # things at these levels are drawn in front of people
-LYING_RATIO = 1.4               # a pose wider than this many times its height is lying, sized by its length
+TAG_MIN_S = 1.5                 # a name and a role need this long on screen to be read
+WORD_MIN = {"card": 56, "stamp": 64, "tag": 46, "sub": 30, "note": 34, "label": 36}   # px at a 1080 short side
+LYING_RATIO = 1.4              # a pose wider than this many times its height is lying, sized by its length
 MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
          "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
 AREA_MARKS = ("confetti", "rain", "snow", "petals", "bubbles")
@@ -52,11 +54,11 @@ STAGE: dict = {
     "levels": {"waist": 0.24, "head": 0.42, "wall": 0.36, "table": 0.11, "shelf_gap": 0.12},
     "shots": {"wide": 1.0, "mid": 1.35, "close": 1.8},
     "lead": {"pose": 0.13, "shot": 0.07, "scene": 0.07, "word": 0, "mark": -0.1},
-    "line": {"color": "ink", "weight": 8}, "boil": {"amount": 2.5, "every": 3},
+    "line": {"color": "ink", "weight": 8}, "boil": {"amount": 3, "every": 2},
     "paper": "paper", "accents": ["accent", "gold"],
     "words": {"zone": [0.13, 0.25], "font": "display", "size": 84, "min": 64, "frame": 5, "tilt": 3},
     "tag": {"size": 76, "sub": 48, "fill": "accent"}, "stamp": {"size": 120, "color": "accent"},
-    "note": {"size": 32}, "title": {"size": 110},
+    "note": {"size": 40}, "title": {"size": 110},
     "name_tags": True, "tag_for": 2.0, "nods": True, "mouths": "shut",
 }
 _NO_SPACE = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
@@ -108,6 +110,7 @@ class Furniture(_M):
 
 
 class StorySet(_M):
+    what: Optional[str] = Field(None, max_length=300)
     plate: Optional[str] = None
     front: list[str] = Field(default_factory=list)
     flip: bool = False
@@ -188,7 +191,7 @@ class Thing(_M):
 class Shot(_M):
     shot: Literal["wide", "mid", "close"]
     on: Anchor
-    of: Optional[str] = None
+    of: Optional[Union[str, list[str]]] = None
     at: Optional[Place] = None
     zoom: Optional[float] = Field(None, ge=1, le=4)
 
@@ -245,10 +248,11 @@ class Scene(_M):
     sounds: list[Sound] = Field(default_factory=list)
     extra: list[Extra] = Field(default_factory=list)
     nods: bool = True
+    bare: bool = False
 
     @model_validator(mode="after")
     def _set_or_component(self):
-        if (self.set is None) == (self.component is None):
+        if self.set is not None and self.component is not None:
             raise ValueError('give "set" (where it happens) or "component" (a library component plays it), not both')
         if self.component and (self.people or self.beats or self.things):
             raise ValueError("a component scene has no people, beats or things: the component draws it")
@@ -678,8 +682,10 @@ class Build:
         m = _FEET.search(str(entry.get("note") or ""))
         # unnoted feet are measured: a mirror turns the drawing about them, so a guess moves the person
         feet = float(m.group(1)) if m else (measured_feet(path) if path.is_file() else None)
+        from .providers.draw import head_of
         return {"w": size[0], "h": size[1], "feet": 0.5 if feet is None else feet, "inset": inset,
-                "bands": image_bands(path) if path.is_file() else None}
+                "bands": image_bands(path) if path.is_file() else None,
+                "headbox": head_of(path) if path.is_file() else None}
 
     def has(self, aid: str, kind: str = "image") -> bool:
         entry = self.assets.get(aid)
@@ -697,7 +703,15 @@ class Build:
         left = x - feet * w
         top_pad, bottom_pad = pic["inset"] if pic["inset"] else (0.02 * max(pic["w"], pic["h"]), 0)
         top = self.floor - (pic["h"] - bottom_pad) * s
-        head = top + top_pad * s
+        hb = pic.get("headbox")
+        if hb:
+            # the head itself, not the top of whatever the drawing holds up (a staff, a sign, a raised hand)
+            a, b = (1 - hb[2], 1 - hb[0]) if flip else (hb[0], hb[2])
+            headbox = (left + a * w, top + hb[1] * hh, left + b * w, top + hb[3] * hh)
+        else:
+            y0 = top + top_pad * s
+            headbox = (x - 0.1 * h, y0, x + 0.1 * h, y0 + 0.2 * h)
+        head = headbox[1]
         bands = pic.get("bands")
         hx, hy = (person.hands.get(pose) or hand_point(bands, person.facing))[:2]
         if flip:
@@ -712,7 +726,7 @@ class Build:
         else:
             rows = [(head, self.floor, *foot)]
         return {"w": w, "h": hh, "left": left, "right": left + w, "foot": foot, "rows": rows,
-                "head": head, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
+                "head": head, "headbox": headbox, "top": top, "hand": (left + hx * w, top + hy * hh), "x": x}
 
     # ---------------------------------------------------------- the whole pass
     def run(self) -> Report:
@@ -744,6 +758,7 @@ class Build:
             self.title_t = self.anchor(self.story.title.until, "word", "title until")
         self._auto_tags()
         self._words_room()
+        self._words_clear()
         self._rules()
         self._to_draw()
         if not rep.errors:
@@ -795,7 +810,52 @@ class Build:
                 rows_y = []
             furniture.append({"kind": f.kind, "x0": _r(x0), "x1": _r(x1), "y": _r(y), "rows": f.rows,
                               "rows_y": [_r(v) for v in rows_y]})
-        return {"plate": plate, "front": list(s.front), "flip": s.flip, "furniture": furniture}
+        return {"plate": plate, "front": list(s.front), "flip": s.flip, "furniture": furniture,
+                "fill": self._plate_fill(sid, plate)}
+
+    def _plate_fill(self, sid: str, plate: str) -> dict | None:
+        """How full a drawn plate is (draw's plate_fill at this stage's floor line) and its drawn height; a warning
+        when it is blank."""
+        from .providers.draw import plate_fill, plate_problem, plate_rule
+        entry = self.assets.get(plate)
+        pic = self.picture(plate)
+        rule = plate_rule(self.root)
+        if not isinstance(entry, dict) or pic is None or rule is None:
+            return None
+        fill = plate_fill(self.root / str(entry.get("path") or ""), self.floor / self.H)
+        if fill is None:
+            return None
+        problem = plate_problem(fill, rule)
+        if problem and "painted over" in problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. Its scenes will look heavier than the rest and the "
+                      f"figures lose contrast on it: draw {plate} again keeping the paper showing, a pale sand floor "
+                      "and the accent colours on small things only.")
+        elif problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. The film lays a plain ground under it, but a full "
+                      f"plate looks finished: draw {plate} again with more things in the place and a tinted, textured "
+                      "floor down to the bottom edge.")
+        return {**fill, "plate_h": self.W * pic["h"] / pic["w"], "rule": rule}
+
+    def _ground(self, sset: dict | None, bare: bool) -> dict | None:
+        """Where the stage lays its own ground (a tint from y to the bottom edge) and whether it washes the backdrop:
+        a scene without a set, a plate whose floor or upper half came back blank, or one that ends above the bottom."""
+        edge = self.floor - 0.06 * self.H
+        if sset is None:
+            return {"y": _r(edge), "wash": True, "edge": True} if bare else None
+        fill = sset.get("fill")
+        if not fill:
+            return None
+        rule, y, line = fill["rule"], None, False
+        if fill["floor"] < rule["floor"]:
+            # the plate's own floor line when it has one, else a drawn edge a little above the feet
+            seen = fill["horizon"] * fill["plate_h"] if fill["horizon"] is not None else None
+            y, line = (seen, False) if seen is not None and seen < self.floor else (edge, True)
+        if fill["plate_h"] < self.H - 1 and (y is None or fill["plate_h"] < y):
+            y, line = fill["plate_h"], True
+        wash = fill["back"] < rule["back"]
+        if y is None and not wash:
+            return None
+        return {"y": _r(y if y is not None else self.H), "wash": wash, "edge": line}
 
     # ---------------------------------------------------------- scenes (R4)
     def _scenes(self) -> list[tuple[float, float]] | None:
@@ -864,6 +924,12 @@ class Build:
                          "sets or use one of these.")
             else:
                 out["set"] = self._sets[sc.set]
+        elif sc.component is None and not sc.bare:
+            have = ", ".join(self.story.sets) or "none yet"
+            self.err(f'{name} has no "set": every scene happens somewhere, or the film shows empty paper. Give it '
+                     f'"set": one of the sets ({have}), or add a place to sets with "what" (a sentence naming the '
+                     'things in it). Only a scene meant to be bare writes "bare": true.')
+        out["ground"] = self._ground(out["set"], sc.component is None and out["set"] is None)
         self.cur = out
         people = {}
         for key, on in sc.people.items():
@@ -1112,7 +1178,7 @@ class Build:
                 if x is None:
                     continue
                 if holder is not None and th.level is None:
-                    x, y = holder["hand"]
+                    x, y = self._held(holder, w, h)
                 else:
                     y = self.level_y(th.level, x, sc, place, holder)
                 if y is None:
@@ -1147,7 +1213,7 @@ class Build:
                         continue
                     if not self.on_stage(people[th.to], t + MOVE_S["hand"], f'{place} "to" {th.to} on "{th.on}"'):
                         continue
-                    end = self.fig_at(people[th.to], t + MOVE_S["hand"])["hand"]
+                    end = self._held(self.fig_at(people[th.to], t + MOVE_S["hand"]), w, h)
                     level = "hand"
                 else:
                     tx = self.slot_x(th.to if th.to is not None else "middle", place)
@@ -1162,7 +1228,7 @@ class Build:
                     it = live[-1]
                     start = self.pos_at(it, t)
                 elif holder is not None:
-                    start = holder["hand"]
+                    start = self._held(holder, w, h)
                     it = self._item(th.prop, aid, w, h, start[0], start[1], t, "none", "hand", len(items))
                     items.append(it)
                 else:
@@ -1191,6 +1257,15 @@ class Build:
                         it["leave_by"] = by
         for it in items:
             it["moves"].sort(key=lambda m: m["t0"])
+
+    def _held(self, fig: dict, w: float, h: float) -> tuple[float, float]:
+        """Where a held thing stands (its bottom centre): at the hand, but never over the holder's face: a thing that
+        would reach the head hangs from the chin down instead."""
+        x, y = fig["hand"]
+        x0, y0, x1, y1 = fig["headbox"]
+        if x - w / 2 < x1 and x + w / 2 > x0 and y - h < y1:
+            y = min(self.floor, y1 + 0.06 * (y1 - y0) + h)
+        return x, y
 
     def _item(self, prop, aid, w, h, x, y, t, by, level, k) -> dict:
         return {"id": f"{prop}_{k + 1}", "prop": prop, "asset": aid, "w": w, "h": h, "x": x, "y": y, "t": t,
@@ -1248,26 +1323,103 @@ class Build:
                 continue
             z = float(sh.zoom or z_of.get(sh.shot, 1.0))
             x, y = self.W / 2, self.H / 2
+            thing = None
             if sh.shot != "wide" or sh.zoom:
-                if sh.of is not None:
+                whom = sh.of if isinstance(sh.of, list) else [sh.of] if sh.of in people else None
+                if whom is not None:
+                    bad = [k for k in whom if k not in people]
+                    if bad or not whom:
+                        self.err(f'{place}: "of" {json.dumps(sh.of, ensure_ascii=False)} names people of this scene '
+                                 f'({", ".join(people) or "none"}); '
+                                 f'{", ".join(bad) or "the list is empty"} is not one.')
+                        continue
+                    if not all(self.on_stage(people[k], t, f"{place} of {k}") for k in whom):
+                        continue
+                    x, y, z = self._frame_heads([self.fig_at(people[k], t)["headbox"] for k in whom], sh.shot, z)
+                elif sh.of is not None:
                     got = self._point_of(sh.of, t, people, place, shot=sh.shot)
                     if got is None:
                         continue
                     x, y = got
+                    thing = self._thing_at(sh.of, t)
+                    if thing is not None:
+                        x, y, z = self._frame_thing(thing, t, z)
                 elif sh.at is not None:
                     sx = self.slot_x(sh.at, place)
                     if sx is None:
                         continue
-                    x, y = sx, self.floor - 0.5 * self.fig_h
+                    # a shot at a place frames the heads of the people standing in it
+                    reach = 0.9 * self.W / z
+                    heads = [f["headbox"] for f in (self.fig_at(p, t) for p in people.values()
+                                                    if p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t)
+                                                    and t < p.get("exit_t", math.inf))
+                             if abs((f["headbox"][0] + f["headbox"][2]) / 2 - sx) < reach]
+                    if heads:
+                        x, y, z = self._frame_heads(heads, sh.shot, z)
+                    else:
+                        x, y = sx, self.floor - 0.5 * self.fig_h
                 else:
                     self.err(f'{place}: a {sh.shot} shot needs "of" (a person or a prop of the scene) or "at" (a slot).')
                     continue
             if sh.shot == "wide" and not sh.zoom:
                 z = 1.0
+            elif z < 1.15 and thing is not None:
+                self.warn(f"{place}: {sh.of} stands too high or too tall to cut close on with a strip of floor under "
+                          "it, so the shot plays almost wide: put it lower (a table or the floor), or make it smaller.")
+            elif z < 1.15:
+                self.warn(f"{place}: the heads it frames stand too far apart for a {sh.shot} shot, so it plays almost "
+                          "wide: put the people on neighbouring slots, or cut close on one of them.")
             x, y = self._fit(x, y, z)
             cuts.append({"t": t, "x": x, "y": y, "z": z, "kind": sh.shot, "of": sh.of})
+            if z > 1.0:
+                cap = self.profile.captions
+                for it in self.cur["items"]:
+                    if it is thing or not (it["t"] <= t + 1e-6 and (it["leave"] is None or it["leave"] > t)):
+                        continue
+                    px, py = self.pos_at(it, t)
+                    (a, top), (b, bot) = self._screen(cuts[-1], px - it["w"] / 2, py - it["h"]),                         self._screen(cuts[-1], px + it["w"] / 2, py)
+                    if a < self.W and b > 0 and top < cap.y + cap.h and bot > cap.y + 0.25 * cap.h:
+                        self.warn(f"{place}: the {sh.shot} shot lays the captions across {it['prop']}: stand it "
+                                  "higher (a table or a wall) or further aside, or cut close on it instead.")
+                        break
         cuts.sort(key=lambda c: c["t"])
         self.cur["shots"] = cuts
+
+    def _frame_heads(self, heads: list[tuple], shot: str, z: float) -> tuple[float, float, float]:
+        """A shot of people: every head whole inside the frame with a margin, the heads centred across and in the
+        upper third (close) or upper quarter (mid); the zoom drops until they fit."""
+        x0, y0 = min(h[0] for h in heads), min(h[1] for h in heads)
+        x1, y1 = max(h[2] for h in heads), max(h[3] for h in heads)
+        hh = max(h[3] - h[1] for h in heads)
+        m = 0.35 * hh
+        third = 1 / 3 if shot == "close" else 0.25
+        fit_w = self.W / (x1 - x0 + 2 * m)
+        fit_h = self.H * third / ((y1 - y0) / 2 + m)
+        z = max(1.0, min(z, fit_w, fit_h))
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        return cx, cy + self.H / z * (0.5 - third), z
+
+    def _thing_at(self, of: str, t: float) -> dict | None:
+        items = [it for it in self.cur["items"] if it["prop"] == of and it["t"] <= t + 0.6
+                 and (it["leave"] is None or it["leave"] > t)]
+        return items[-1] if items else None
+
+    def _frame_thing(self, it: dict, t: float, z: float) -> tuple[float, float, float]:
+        """A shot of a thing: its bottom stands just over the captions band, as feet do in a wide shot, and the
+        frame reaches down to the floor; a thing high on a wall goes to the top of the frame, the zoom dropping until
+        the frame holds the thing and a strip of floor."""
+        safe, H = self.profile.safe, self.H
+        px, bottom = self.pos_at(it, t)
+        top = bottom - it["h"]
+        m = 0.03 * H
+        line = self.profile.captions.y - 0.02 * H
+        floor = self.floor + 0.02 * H
+        z = max(1.0, min(z, (line - safe.y - m) / max(1.0, it["h"])))
+        y = bottom - (line - H / 2) / z
+        if y + H / (2 * z) < floor:
+            z = max(1.0, min(z, (H - safe.y - m) / max(1.0, floor - top)))
+            y = floor - H / (2 * z)
+        return px, y, z
 
     def _fit(self, x: float, y: float, z: float) -> tuple[float, float]:
         hw, hh = self.W / (2 * z), self.H / (2 * z)
@@ -1379,16 +1531,19 @@ class Build:
                 row["until"] = b
         base = {"card": st["words"]["size"], "stamp": st["stamp"]["size"], "tag": st["tag"]["size"],
                 "label": st["words"]["min"] * 0.75, "note": st["note"]["size"], "strike": st["words"]["size"]}[kind]
-        size = float(row["size"] or base) * u
-        lo = float(st["words"]["min"]) * u if kind == "card" else size * 0.8
+        # never smaller than a phone can read, whatever the look or the row asks
+        size = max(float(row["size"] or base), WORD_MIN.get(kind, 0)) * u
+        lo = max(float(st["words"]["min"]), WORD_MIN["card"]) * u if kind == "card" else size * 0.8
         frame = float(st["words"]["frame"]) * u
         room = safe.w / WORD_POP_MAX - (0.12 * size if kind == "card" else 0)   # the pop and the tilt
-        width = text_width(row["text"], size) + (2 * frame + 0.8 * size if kind in ("card", "tag") else 0)
+        width = text_width(row["text"], size) + (2 * frame + 0.8 * size if kind in ("card", "tag") else
+                                                 0.6 * size if kind == "note" else 0)
         if kind == "card" and width > room and not row["size"]:
             while size > lo and width > room:
                 size = max(lo, size - 2 * u)
                 width = text_width(row["text"], size) + 2 * frame + 0.8 * size
-        sub = float(st["tag"]["sub"]) * u if kind == "tag" and row["sub"] else 0.0
+        sub = max(float(st["tag"]["sub"]), WORD_MIN["sub"]) * u if kind == "tag" and row["sub"] else 0.0
+        row["sub_size"] = _r(sub)
         # StoryFilm's tag: the name, the role under it at the look's sub size, padding and frame
         sub_w = text_width(row["sub"], sub) + 2 * frame + 0.8 * size if sub else 0.0
         if sub_w > room:
@@ -1418,28 +1573,12 @@ class Build:
             z0, z1 = st["words"]["zone"]
             row["x"], row["y"] = cx, (z1 * self.H + self.floor - self.fig_h * 0.6) / 2
         elif kind == "note":
-            row["x"], row["y"] = cx, self.profile.captions.y - size * 1.2
+            # a source sits in one place: left in the safe area just over the captions band
+            row["x"], row["y"] = safe.x + row["w"] / 2, self.profile.captions.y - row["h"] / 2 - 8 * u
         elif kind == "tag":
             if not self.on_stage(people[row["of"]], row["t"], f'{row["place"]} of {row["of"]}'):
                 return
-            f = self.fig_at(people[row["of"]], row["t"])
-            # over the head, held inside the safe area; pushed down onto a tall person, it moves beside the head
-            pop, half = row["h"] * WORD_POP_MAX / 2, row["w"] * WORD_POP_MAX / 2
-            lo, hi = safe.x + half, safe.x + safe.w - half
-            x = min(max(f["x"], lo), hi)
-            y = min(max(safe.y + pop, f["head"] - row["h"] * 0.8), safe.y + safe.h - pop)
-            body = [r for r in f["rows"] if r[0] < y + pop and r[1] > y - pop]
-            if body and min(r[2] for r in body) < x + half and max(r[3] for r in body) > x - half:
-                gap = 0.15 * size
-                sides = [min(r[2] for r in body) - gap - half, max(r[3] for r in body) + gap + half]
-                fits = [sx for sx in sides if lo <= sx <= hi]
-                if fits:
-                    x = min(fits, key=lambda sx: abs(sx - f["x"]))
-                else:
-                    self.err(f'{row["place"]} "{row["text"]}": the tag of {row["of"]} has no room over or beside the '
-                             f'head: give {row["of"]} a smaller "size", another slot, or a shorter '
-                             "name and role.")
-            row["x"], row["y"] = x, y
+            self._tag_place(row, people[row["of"]], b)
         elif kind == "label":
             got = self._label_point(row, people)
             if got is None:
@@ -1453,6 +1592,143 @@ class Build:
                          f'{", ".join(ids) or "none"}).')
                 return
             row["card"] = card
+
+    def _cut_at(self, t: float, out: dict | None = None) -> dict:
+        cur = {"x": self.W / 2, "y": self.H / 2, "z": 1.0, "t": 0.0}
+        for c in sorted((out or self.cur)["shots"], key=lambda c: c["t"]):
+            if c["t"] <= t + 1e-6:
+                cur = c
+        return cur
+
+    def _screen(self, cut: dict, x: float, y: float) -> tuple[float, float]:
+        return self.W / 2 + (x - cut["x"]) * cut["z"], self.H / 2 + (y - cut["y"]) * cut["z"]
+
+    def _tag_place(self, row: dict, p: dict, end: float) -> None:
+        """A name tag is laid on the picture as one shot frames it and ends at the next cut. It takes the first spot
+        clear of every head, body and thing while it is up; an automatic tag that would last under TAG_MIN_S in the
+        shot in force waits for a later shot of the scene, and one with no clear spot anywhere is dropped."""
+        tag_for = float(self.stage["tag_for"])
+        auto = bool(row.get("auto"))
+        starts = [row["t"]] + ([c["t"] + 0.07 for c in sorted(self.cur["shots"], key=lambda c: c["t"])
+                                if c["t"] > row["t"] + 1e-6] if auto else [])
+        short, placed = None, False
+        # the look's size first, then smaller down to the smallest a phone can read, before the next shot
+        u, frame = self.u, float(self.stage["words"]["frame"]) * self.u
+        size0, sub0 = float(row["size"]), float(row["sub_size"])
+        floor_k = max(WORD_MIN["tag"] * u / size0, (WORD_MIN["sub"] * u / sub0) if sub0 else 0)
+        dims = []
+        for k in sorted({1.0, max(floor_k, 0.84), max(floor_k, 0.7), min(1.0, floor_k)}, reverse=True):
+            size, sub = size0 * k, sub0 * k
+            w = text_width(row["text"], size) + 2 * frame + 0.8 * size
+            if sub:
+                w = max(w, text_width(row["sub"], sub) + 2 * frame + 0.8 * size)
+            h = size * 1.15 * (row["text"].count("\n") + 1) + 2 * frame + (1.15 * sub + 0.12 * size if sub else 0)
+            dims.append((_r(size), _r(sub), _r(w), _r(h)))
+        for t in starts:
+            if t >= end - 0.3 or not self._up(p, t):
+                continue
+            later = [c["t"] for c in self.cur["shots"] if c["t"] > t + 1e-6]
+            until = min([row["until"] if not auto or t == row["t"] else min(end, t + tag_for)] + later)
+            cut = self._cut_at(t)
+            avoid = self._words_near(row, t, until)
+            for size, sub, w, h in dims:
+                row["size"], row["sub_size"], row["w"], row["h"] = size, sub, w, h
+                spots = self._tag_spots(row, self.fig_at(p, t), cut, [t, max(t, until - 0.05)], avoid)
+                if spots:
+                    break
+            if not spots:
+                continue
+            if until - t >= min(tag_for, TAG_MIN_S) - 1e-6:
+                row["t"], row["until"], row["x"], row["y"], row["spots"] = t, until, *spots[0], spots
+                placed = True
+                break
+            short = short or (t, until, spots, (size, sub, w, h))
+        if not placed:
+            if short is None or auto:
+                if auto:
+                    row["drop"] = True          # _auto_tags tries the person's next scene, never a flash of a tag
+                else:
+                    self.err(f'{row["place"]} "{row["text"]}": the tag of {row["of"]} has no room over or beside the '
+                             f'head clear of the other people and things: give {row["of"]} another slot, a wider shot '
+                             "at that moment, or a shorter name and role.")
+                return
+            t, until, spots, (row["size"], row["sub_size"], row["w"], row["h"]) = short
+            row["t"], row["until"], row["x"], row["y"], row["spots"] = t, until, *spots[0], spots
+            self.warn(f'{row["place"]} "{row["text"]}": the tag is up only {until - t:.1f} s before the next cut, too '
+                      f'short to read a name and a role: put the cut later, or the tag on an earlier word.')
+
+    def _up(self, p: dict, t: float) -> bool:
+        return p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t) and t < p.get("exit_t", math.inf)
+
+    def _in_way(self, out: dict, t: float, cut: dict, box: tuple, bodies: bool = True, things: bool = True) -> bool:
+        """Whether a screen box meets a head (with a margin), a body (`bodies`) or a thing on stage (`things`) at t as
+        `cut` frames the stage."""
+        boxes = []
+        for p in out["people"]:
+            if not self._up(p, t):
+                continue
+            f = self.fig_at(p, t)
+            x0, y0, x1, y1 = f["headbox"]
+            m = 0.1 * (y1 - y0)
+            boxes.append((x0 - m, y0 - m, x1 + m, y1 + m))
+            if bodies:
+                boxes += [(a, r0, c, r1) for r0, r1, a, c in f["rows"]]
+        if things:
+            for it in out["items"]:
+                if it["t"] <= t + 1e-6 and (it["leave"] is None or it["leave"] > t):
+                    px, py = self.pos_at(it, t)
+                    boxes.append((px - it["w"] / 2, py - it["h"], px + it["w"] / 2, py))
+        for x0, y0, x1, y1 in boxes:
+            (a, c), (b, d) = self._screen(cut, x0, y0), self._screen(cut, x1, y1)
+            if a < box[2] and b > box[0] and c < box[3] and d > box[1]:
+                return True
+        return False
+
+    def _words_near(self, row: dict, t: float, until: float) -> list[tuple]:
+        """Screen boxes the other words of the scene may take while a tag is up: a note where it sits and where it
+        moves off a person, a stamp where it sits, and the cards' zone."""
+        safe, u = self.profile.safe, self.u
+        z0, z1 = self.stage["words"]["zone"]
+        out = []
+        for r in self.cur["words"]:
+            if r is row or "x" not in r or not (r["t"] < until and t < (r["until"] or math.inf)):
+                continue
+            hw, hh = r["w"] * 0.53, r["h"] * 0.53
+            if r["kind"] == "note":
+                out += [(r["x"] - hw, y - hh, r["x"] + hw, y + hh) for y in (r["y"], safe.y + r["h"] / 2 + 6 * u)]
+            elif r["kind"] == "stamp" and r.get("y") is not None:
+                out.append((r["x"] - hw, r["y"] - hh, r["x"] + hw, r["y"] + hh))
+            elif r["kind"] == "card":
+                out.append((safe.x, z0 * self.H, safe.x + safe.w, z1 * self.H))
+        return out
+
+    def _tag_spots(self, row: dict, f: dict, cut: dict, times: list[float],
+                   avoid: list[tuple] = ()) -> list[tuple[float, float]]:
+        """Where a name tag may sit, best first, in screen px as `cut` frames the person: right over the head, then
+        beside it; each inside the safe area above the captions band and clear of every head, body and thing on stage
+        at `times`."""
+        safe = self.profile.safe
+        pop, half = row["h"] * WORD_POP_MAX / 2, row["w"] * WORD_POP_MAX / 2
+        hx0, hy0 = self._screen(cut, f["headbox"][0], f["headbox"][1])
+        hx1, hy1 = self._screen(cut, f["headbox"][2], f["headbox"][3])
+        gap = 0.25 * row["size"] + 0.1 * (hy1 - hy0)          # past _in_way's margin round a head
+        cy = (hy0 + hy1) / 2
+        low = min(safe.y + safe.h, self.profile.captions.y)
+        out = []
+        cx = (hx0 + hx1) / 2
+        # beside the head means beside whatever the person draws at that height too (a shoulder, a raised arm)
+        reach = [self._screen(cut, x, 0)[0] for r0, r1, x0, x1 in f["rows"]
+                 if self._screen(cut, 0, r0)[1] < cy + pop and self._screen(cut, 0, r1)[1] > cy - pop for x in (x0, x1)]
+        rx1, rx0 = max([hx1, *reach]), min([hx0, *reach])
+        for x, y in ((cx, hy0 - gap - pop), (rx1 + gap + half, cy), (rx0 - gap - half, cy)):
+            x = min(max(x, safe.x + half), safe.x + safe.w - half)
+            y = max(y, safe.y + pop)
+            box = (x - half, y - pop, x + half, y + pop)
+            if y + pop > low or any(a[0] < box[2] and a[2] > box[0] and a[1] < box[3] and a[3] > box[1]
+                                    for a in avoid) or any(self._in_way(self.cur, t, cut, box) for t in times):
+                continue
+            out.append((x, y))
+        return out
 
     def _label_point(self, row: dict, people: dict) -> tuple[float, float] | None:
         of, t = row["of"], row["t"]
@@ -1482,27 +1758,144 @@ class Build:
     def _auto_tags(self) -> None:
         if not self.stage.get("name_tags"):
             return
-        seen = set()
+        seen, missed = set(), {}
         for sc, out in zip(self.story.scenes, self.scenes):
             for p in out["people"]:
                 cast = p["cast"]
                 if cast in seen:
                     continue
-                seen.add(cast)
                 person = self.story.cast[cast]
                 own = any(w["kind"] == "tag" and w["of"] and w["of"].split("#")[0] == cast for w in out["words"])
                 if not person.name or own or p["tag"] is False:
+                    seen.add(cast)
                     continue
                 t = p["on"] + 0.07
                 title_t = getattr(self, "title_t", None) if self.story.title else None
                 if title_t is not None and t < title_t < out["end"] - 1.0:
                     t = title_t                     # the title holds the words zone until then
+                if p["enter"] and p["beats"]:
+                    t = max(t, p["beats"][0]["t"] + 0.07)      # named once they stand, not while walking in
                 row = {"kind": "tag", "text": person.name, "sub": person.role, "t": t, "until": None, "of": p["key"],
                        "side": "top", "style": "plain", "font": self.stage["words"]["font"], "id": None,
                        "place": f"scene {sc.id} name tag of {cast}", "size": None, "auto": True}
+                if t >= out["end"] - 0.3:
+                    continue
+                if any(w["kind"] == "card" and person.name in w["text"] and w["t"] <= t < (w["until"] or out["end"])
+                       for w in out["words"]):
+                    seen.add(cast)
+                    continue                        # a card up then already names the person
+                self.cur = out
                 self._place_word(row, out["at"], out["end"], {x["key"]: x for x in out["people"]}, out["words"])
+                if row.get("drop"):
+                    missed.setdefault(cast, sc.id)
+                    continue
+                seen.add(cast)
                 out["words"].append(row)
             out["words"].sort(key=lambda r: r["t"])
+        for cast, sid in missed.items():
+            if cast not in seen:
+                self.warn(f"no scene of {cast} leaves room for an automatic name tag clear of heads, bodies and things "
+                          f"(first tried in scene {sid}), so {cast} is never named: give a wide shot while the person "
+                          "stands with room beside the head, another slot, a shorter role, or a card with the name.")
+
+    def _words_clear(self) -> None:
+        """Words never cover each other or a person: a source note under a person moves to the top of the safe area,
+        a name tag that meets another word moves beside the head; what still meets is an error that says the fix."""
+        safe = self.profile.safe
+        for out in self.scenes:
+            rows = [r for r in out["words"] if r.get("y") is not None and "x" in r and r["kind"] != "strike"]
+
+            def box(r: dict) -> tuple[float, float, float, float]:
+                pad = 1.06 if r["kind"] in ("card", "stamp") else WORD_POP_MAX
+                return (r["x"] - r["w"] * pad / 2, r["y"] - r["h"] * pad / 2, r["x"] + r["w"] * pad / 2,
+                        r["y"] + r["h"] * pad / 2)
+
+            def meet(a, b) -> bool:
+                return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+            def together(a: dict, b: dict) -> bool:
+                return a["t"] < (b["until"] or out["end"]) and b["t"] < (a["until"] or out["end"])
+            for note in (r for r in rows if r["kind"] == "note"):
+                if self._covers_people(out, note, box(note)):
+                    note["y"] = safe.y + note["h"] / 2 + 6 * self.u
+            low = self.profile.captions.y - 8 * self.u
+            for r in (r for r in rows if r["kind"] in ("card", "stamp")):
+                # a card or a stamp never lies on a face (a stamp neither on a thing): it slides aside, rises to the
+                # top of the safe area or drops to just over the captions band, else the story is refused with the fix
+                stamp = r["kind"] == "stamp"
+                half = r["w"] * 0.53 + 0.06 * r["size"]          # the pop and the tilt
+                xs = [r["x"], safe.x + half, safe.x + safe.w - half]
+                ys = [r["y"], safe.y + r["h"] * 0.53 + 6 * self.u, low - r["h"] * 0.53]
+                spots = list(dict.fromkeys((x, y) for y in ys for x in xs))
+                for x, y in spots:
+                    r["x"], r["y"] = x, y
+                    if not self._on_faces(out, r, box(r), things=stamp) and not any(
+                            o is not r and o["kind"] in ("card", "stamp", "note") and together(o, r)
+                            and meet(box(o), box(r)) for o in rows):
+                        break
+                else:
+                    r["x"], r["y"] = spots[0]
+                    self.err(f'the {r["kind"]} "{r["text"]}" (scene {out["id"]}, {_s(r["t"])} s) lies on a face'
+                             f'{" or a thing" if stamp else ""} wherever it goes: anchor it while the shot is wide '
+                             "and the people stand aside, give it an \"until\" before the person comes close, or make "
+                             "it a label.")
+            for tag in (r for r in rows if r["kind"] == "tag"):
+                card = next((c for c in rows if c["kind"] == "card" and together(c, tag) and tag["text"]
+                             and tag["text"] in c["text"]), None)
+                if card is not None and not tag.get("auto"):
+                    self.warn(f'{tag["place"]}: the card "{card["text"]}" is up at the same time and already says '
+                              f'"{tag["text"]}": drop one of them.')
+            for tag in [r for r in rows if r["kind"] == "tag"]:
+                others = [r for r in rows if r is not tag and r["kind"] != "label" and together(r, tag)]
+                for x, y in tag.get("spots") or [(tag["x"], tag["y"])]:
+                    tag["x"], tag["y"] = x, y
+                    if not any(meet(box(tag), box(o)) for o in others):
+                        break
+                else:
+                    o = next(o for o in others if meet(box(tag), box(o)))
+                    if tag.get("auto"):
+                        # the story never asked for this tag: it gives way to the words that were asked for
+                        out["words"].remove(tag)
+                        rows.remove(tag)
+                        self.warn(f'{tag["place"]}: the automatic tag "{tag["text"]}" would cover the {o["kind"]} '
+                                  f'"{o["text"]}", so it is left out: anchor the {o["kind"]} on a later word, or give '
+                                  f'{tag["of"]} a tag of its own at another moment.')
+                        continue
+                    self.err(f'{tag["place"]} "{tag["text"]}" and the {o["kind"]} "{o["text"]}" are up together at '
+                             f'{_s(max(tag["t"], o["t"]))} s and cover each other, over the head and beside it: '
+                             f'anchor the {o["kind"]} on a later word, or move {tag["of"]} to another slot.')
+            fixed = [r for r in rows if r["kind"] in ("card", "stamp", "note")]
+            for i, a in enumerate(fixed):
+                for b in fixed[i + 1:]:
+                    if a["kind"] == b["kind"] == "card":
+                        continue                        # the words zone gives cards their rows
+                    if together(a, b) and meet(box(a), box(b)):
+                        self.err(f'the {a["kind"]} "{a["text"]}" and the {b["kind"]} "{b["text"]}" cover each other '
+                                 f'at {_s(max(a["t"], b["t"]))} s (scene {out["id"]}): anchor one on a later word.')
+
+    def _on_faces(self, out: dict, row: dict, b: tuple, things: bool) -> bool:
+        """Whether a fixed word box lies on a head (or a thing on stage) at its start, each cut and every half
+        second while it is up."""
+        until = row["until"] or out["end"]
+        times = sorted({row["t"], *(c["t"] for c in out["shots"] if row["t"] < c["t"] < until),
+                        *(row["t"] + 0.5 * k for k in range(1, int((until - row["t"]) / 0.5)))})
+        return any(self._in_way(out, t, self._cut_at(t, out), b, bodies=False, things=things) for t in times)
+
+    def _covers_people(self, out: dict, row: dict, b: tuple) -> bool:
+        """Whether a word box (screen px) lies on a person in any framing while it is up."""
+        until = row["until"] or out["end"]
+        times = [row["t"]] + [c["t"] for c in out["shots"] if row["t"] < c["t"] < until]
+        for t in times:
+            cut = self._cut_at(t, out)
+            for p in out["people"]:
+                if not (p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t)):
+                    continue
+                f = self.fig_at(p, t)
+                for r0, r1, x0, x1 in f["rows"]:
+                    (sx0, sy0), (sx1, sy1) = self._screen(cut, x0, r0), self._screen(cut, x1, r1)
+                    if sx0 < b[2] and sx1 > b[0] and sy0 < b[3] and sy1 > b[1]:
+                        return True
+        return False
 
     def _words_room(self) -> None:
         """R16: cards take the lowest free row of the words zone."""
@@ -1924,8 +2317,18 @@ class Build:
                 if base in catalogue["set"] and f"set:{base}" not in take_sets:
                     take_sets.append(f"set:{base}")
                 elif base not in catalogue["set"]:
-                    draw_sets.append({"id": aid, "prompt": f"{sid.replace('_', ' ')}, an empty place seen straight "
-                                      "on, the lower third clear floor" + (f". {look['set']}" if look else "")})
+                    what = self.story.sets[sid].what if aid == s["plate"] else None
+                    if aid == s["plate"] and not what:
+                        self.err(f'sets.{sid} is not drawn yet and not in the catalogue: give it "what", one sentence '
+                                 "naming the place and four or more things in it (walls, furniture, buildings, "
+                                 'landscape), e.g. "a grass steppe: round felt tents, a cart, low hills, horses '
+                                 'grazing far off", so its plate comes back full instead of a few lines on empty '
+                                 'paper.')
+                        continue
+                    from .stock import PLATE_FLOOR
+                    floor = str((look or {}).get("floor") or "").strip() or PLATE_FLOOR
+                    desc = what.rstrip(".") if what else f"{sid.replace('_', ' ')}, {aid}"
+                    draw_sets.append({"id": aid, "prompt": f"{desc}. {floor}" + (f" {look['set']}" if look else "")})
         if take_sets:
             rep.todraw.append(f"take(p, {json.dumps(take_sets)})")
         if draw_sets:
@@ -2041,6 +2444,7 @@ class Build:
                 row = {"kind": w["kind"], "text": w["text"], "sub": w["sub"], "at": T(w["t"]),
                        "until_at": T(w["until"]), "x": _r(w["x"]), "y": _r(w["y"]), "w": w["w"], "h": w["h"],
                        "size": w["size"], "font": w["font"], "style": w["style"], "row": w.get("row"),
+                       **({"sub_size": w["sub_size"]} if w.get("sub_size") else {}),
                        "id": w["id"], "of": w["of"], "side": w["side"]}
                 if w["kind"] == "strike" and w.get("card"):
                     c = w["card"]
@@ -2058,6 +2462,7 @@ class Build:
                 "people": people, "items": items,
                 "shots": [{"at": T(c["t"]), "x": _r(c["x"]), "y": _r(c["y"]), "z": round(c["z"], 3)}
                           for c in out["shots"]],
+                "ground": out.get("ground"),
                 "words": words,
                 "marks": [{"mark": m["mark"], "at": T(m["t"]), "until_at": T(m["until"]) if m["until"] else None,
                            "every_s": m["every"], "x": _r(m["x"]), "y": _r(m["y"]), "r": _r(m["r"]),
