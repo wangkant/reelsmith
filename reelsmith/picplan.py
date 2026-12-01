@@ -16,6 +16,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import cues as C
 from . import document as D
 from . import story as S
 from .storyboard import drawable
@@ -40,6 +41,20 @@ THING_GAP = 0.32                # a thing beside one person stands this far righ
 THING_ROOM = 0.26               # and never nearer than this (a narrow thing a little nearer), kept inside the safe area
 BUBBLE_W = 0.44                 # a thought bubble's width, of the canvas
 TAG_LATE_S = 6.0                # a name tag moved off its name lands at most this long after it
+# the good film shows a mark, card, bubble or stamp 15 times in 57 s; the tool adds marks and number cards on cue
+# words up to that rate, one a picture at most, none in the first second and at least DEVICE_GAP_S apart
+DEVICE_RATE = 0.26
+SMALL_HOLD_S = 2.5             # people standing small may be held this long, then the shot cuts in on them
+WIDE_HOLD_S = 1.6              # how long a wide shot of a tall thing shown whole holds before it cuts in
+TWO_NEAR = 0.85                # of the gap that keeps two bodies apart at every height: two facing stand this close
+DEVICE_FROM_S = 1.0
+CARD_FROM_S = 3.0               # an added card never comes up in the opening seconds, a mark may
+PLACEHOLDER = re.compile(r"<[^<>]*>|[<>]")
+DEVICE_GAP_S = 1.2
+DEVICE_PIC_S = 0.8              # a picture shorter than this takes none
+OWN_KINDS = tuple(c.kind for c in C.TABLE if C.own(c.kind))
+INNER = {"shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
+         "resolve", "star"}
 SIZE_MIN = 0.5                  # the smallest size story.json takes
 SIZE_STEP = 1.3                 # one person in one place changes size at most this much from scene to scene
 GROUP_ASPECT = 1.0              # a group is drawn square (stock.GROUP_SIZE): undrawn, staged as wide as that
@@ -126,7 +141,8 @@ COLOURS = ("red", "orange", "yellow", "green", "blue", "purple", "violet", "pink
 PLACE_PARTS = 4                 # things a place's "what" names, so its plate is drawn full
 SET_ALIKE = 0.45                # two places sharing this much of their words are one place twice
 SFX = {"card": "sfx_ding", "thing": "sfx_pop", "shock": "sfx_thump", "exclaim": "sfx_thump", "anger": "sfx_thump",
-       "question": "sfx_pop", "idea": "sfx_ding", "sparkles": "sfx_ding", "tears": "sfx_tick", "sweat": "sfx_tick"}
+       "question": "sfx_pop", "idea": "sfx_ding", "sparkles": "sfx_ding", "tears": "sfx_tick", "sweat": "sfx_tick",
+       "resolve": "sfx_ding"}
 # the benchmark's plan, shortened to the fields a picture has: how specific a row must be
 EXAMPLE = [
     {"n": 1, "pictures": [
@@ -225,6 +241,7 @@ class Pic:
     pose: str = ""
     opose: str = ""
     figure: str = ""            # the cast id on stage for one drawing of both
+    auto: tuple | None = None   # a device the tool adds: ("mark", kind, seconds in) or ("card", text, seconds in)
 
     @property
     def place(self) -> str:
@@ -486,6 +503,16 @@ def _shown(held: float) -> str:
     return f"{math.ceil(held * 10 - 1e-6) / 10:.1f}"
 
 
+def _placeholders(d) -> None:
+    """An example's "<...>" copied as it stands would be drawn as words."""
+    for p in d.pics:
+        for key, val in (("does", p.does), ("with.does", p.odoes), ("bubble", p.bubble), ("card", p.card),
+                         ("stamp", p.stamp), ("wears", p.wears)):
+            if val and PLACEHOLDER.search(val):
+                d.err(f'{p.place} "{key}": "{val[:80]}" still holds the example\'s <...>: write there, in your own '
+                      "words, what this picture shows.")
+
+
 def check(d) -> None:
     """The plan covers every line, says what is seen, moves between places and keeps the narration off cards."""
     pics: list[Pic] = d.pics
@@ -525,6 +552,7 @@ def check(d) -> None:
                   f"number, a date or a sum (at most {CARD_MAX_HAN} characters or {CARD_MAX_WORDS} words) the line "
                   "says; show anything else in the picture: a mark, a stamp on a bubble, what the hands do. Or leave "
                   "it out.")
+    _placeholders(d)
     # a person the line names is seen in it
     for ln in d.lines:
         mine = [p for p in pics if p.n == ln.n]
@@ -941,6 +969,100 @@ class Stager:
         self.closer: set[str] = set()           # scenes of a long stretch of small people: no wide shot unless needed
         self.no_intro: set[int] = set()         # pictures that would show a thing whole only as its first picture
         self.scene_runs: dict[str, list[Pic]] = {}
+        self.no_auto: set[str] = set()          # scenes whose added marks or cards found no room: left out
+        self.unseen: set[int] = set()           # pictures whose added mark fell off screen: none there
+        self.swap: dict[int, str] = {}          # screenplay marks staged as another kind (a shock on a resolve)
+        self.cut_in: dict[str, list[float]] = {}    # scenes cut closer on their person after a long small hold
+
+    # ---------------------------------------------------------- devices on cue words
+    def _span(self, p: Pic, nxt: Pic | None) -> tuple[str, int]:
+        """The narration a picture plays under, and where it starts in its line."""
+        v = self.d.voice[p.n - 1]
+
+        def at(q: Pic) -> int:
+            if q.k == 1 or not q.on:
+                return 0
+            word, _, nth = q.on.partition("#")
+            hits = S.occurrences(v.text, word)
+            i = int(nth) - 1 if nth.isdigit() else 0
+            return hits[i] if 0 <= i < len(hits) else 0
+        a = at(p)
+        b = at(nxt) if nxt is not None and nxt.n == p.n else len(v.text)
+        return v.text[a:max(a, b)], a
+
+    def _devices(self) -> None:
+        """Marks and number cards the screenplay left out, on the cue words of the narration (a doubt, a surprise,
+        anger, strain, a success, a determined beat, a number), up to the good film's rate."""
+        d, pics = self.d, self.d.pics
+        for p in pics:
+            p.auto = None
+        if not pics or not getattr(d, "voice", None):
+            return
+        film = max(v.t1 for v in d.voice)
+        have = [p for p in pics if p.mark in INNER or p.card or p.bubble or p.stamp]
+        want = round(DEVICE_RATE * film) - len(have)
+        starts = [p.t0 for p in have]
+        found = []
+        rank = {c.kind: i for i, c in enumerate(C.TABLE)}
+        self.swap = {}
+        for i, p in enumerate(pics):
+            text, a = self._span(p, pics[i + 1] if i + 1 < len(pics) else None)
+            det, sur = C.find(text, ("determination",)), C.find(text, ("a surprise",))
+            if p.mark == "shock" and det and (sur is None or det.at <= sur.at):
+                self.swap[id(p)] = "resolve"     # a determined beat first is not a start of surprise
+            if p.mark or p.card or p.bubble or p.stamp or p.figure or self._group(p.who) or p.t0 < DEVICE_FROM_S \
+                    or p.t1 - p.t0 < DEVICE_PIC_S:
+                continue
+            c = C.find(text, OWN_KINDS)
+            if c is None:
+                continue
+            v = d.voice[p.n - 1]
+            # on its word, with time left to see it before the picture's end (its line's end for the last one)
+            end = min(p.t1, v.t1) if p.last else p.t1
+            if end - p.t0 < DEVICE_PIC_S:
+                continue
+            late = max(0.0, min(v.at_char(a + c.at) - p.t0, end - p.t0 - DEVICE_PIC_S, S.MAX_OFFSET_S))
+            dev = C.own(c.kind)
+            if dev == "card":
+                text = C.card_text(c.word)
+                # the opening screen keeps to the picture, its name tag and the captions
+                if not text or p.t0 + late < CARD_FROM_S:
+                    continue
+                found.append((rank[c.kind], p.t0, p, ("card", text, late)))
+            elif dev and id(p) not in self.unseen:
+                found.append((rank[c.kind], p.t0, p, ("mark", dev.split(":")[1], late)))
+        for _, _, p, dev in sorted(found, key=lambda x: (x[0], x[1])):
+            if want <= 0:
+                break
+            if all(abs(p.t0 + dev[2] - s) >= DEVICE_GAP_S for s in starts):
+                p.auto = dev
+                starts.append(p.t0 + dev[2])
+                want -= 1
+
+    # ---------------------------------------------------------- small people held long
+    def cuts_in(self, bld) -> bool:
+        """A shot that holds people under SMALL_SHARE of the frame longer than SMALL_HOLD_S (a tall thing shown whole,
+        a place seen first) cuts in on them after WIDE_HOLD_S, the thing cropped; a group and a thought bubble stay
+        wide. Whether a cut was added."""
+        added, start, last = False, None, None
+        for r in sorted(bld.frame_use(), key=lambda r: r["t"]):
+            run = self.scene_runs.get(r["scene"]) or []
+            small = r["person"] is not None and r["person"] < S.SMALL_SHARE and run and \
+                not any(self._group(q.who) or q.bubble for q in run)
+            if not small or r["end"] - r["t"] < 1e-6:
+                start = None if r["end"] - r["t"] >= 1e-6 else start
+                continue
+            # small rows that follow each other are one stretch, across cuts and scenes
+            start = r["t"] if start is None or r["t"] - last > 0.05 else start
+            last = r["end"]
+            if r["end"] - start <= SMALL_HOLD_S + 1e-6 or r["kind"] != "wide":
+                continue
+            t = max(r["t"] + 0.6, start + WIDE_HOLD_S)
+            if t > r["end"] - 0.8 or any(abs(t - u) < 0.5 for u in self.cut_in.get(r["scene"], [])):
+                continue
+            self.cut_in.setdefault(r["scene"], []).append(round(t, 2))
+            added = True
+        return added
 
     # ---------------------------------------------------------- drawings
     def artist(self, text: str, who: str) -> str:
@@ -1050,6 +1172,7 @@ class Stager:
         d, pics = self.d, self.d.pics
         self.sides, self.last, self.near = {}, None, {}
         self.assign()
+        self._devices()
         self._match_heads()
         self.caps = {}
         runs: list[list[Pic]] = []
@@ -1125,8 +1248,9 @@ class Stager:
             if p.bubble:
                 props[self._bubble(p)] = {"w": BUBBLE_W, "what": p.bubble, "bubble": True}
         d.drawn_for = self.drawn
-        return {"story": 1, "music": {"sound": "bed_room", "volume": 0.16}, "cast": cast, "sets": sets,
-                "props": props, "scenes": scenes}
+        # a shot held long pushes in slowly, so no picture stands frozen
+        return {"story": 1, "look": {"drift": True}, "music": {"sound": "bed_room", "volume": 0.16}, "cast": cast,
+                "sets": sets, "props": props, "scenes": scenes}
 
     def head_h(self, key: str, pose: str, size: float) -> float:
         box = _figure(self.d.b, key, pose, False, size)["headbox"]
@@ -1309,6 +1433,9 @@ class Stager:
         need = self._need(left, poses[left], right, poses[right], size)
         if any(TOUCH_WORDS.search(f"{q.does} {q.odoes}") for q in run):
             need *= 0.75                    # hands meet over a thing handed over
+        else:
+            # two facing each other stand close, a reaching hand may pass the other's body but never their face
+            need = max(need * TWO_NEAR, self._need(left, poses[left], right, poses[right], size, heads=True))
         need *= self.wider.get(sid, 1.0)
         half = min(0.34, need / self.d.W / 2)
         self.sides[frozenset((left, right))] = left
@@ -1446,17 +1573,22 @@ class Stager:
         was = self.sides.get(frozenset((p.who, p.other)))
         return (p.other, p.who) if was == p.other else (p.who, p.other)
 
-    def _need(self, a: str, la: list[str], b: str, rb: list[str], size: float) -> float:
-        """How far right of a's feet b's feet stand so no height has the two bodies meet."""
+    def _need(self, a: str, la: list[str], b: str, rb: list[str], size: float, heads: bool = False) -> float:
+        """How far right of a's feet b's feet stand so no height has the two bodies meet; with `heads`, only the
+        heights of either head (a hand there would lie across a face)."""
         bld = self.d.b
         left, right = {}, {}
+        band: set[int] = set()
         for cid, poses, flip, store, pick in ((a, la, False, right, max), (b, rb, True, left, min)):
             for pose in poses:
-                for r0, r1, x0, x1 in _figure(bld, cid, pose, flip, size)["rows"]:
+                fig = _figure(bld, cid, pose, flip, size)
+                hb = fig["headbox"]
+                band.update(range(int(hb[1] // 16), int(hb[3] // 16) + 1))
+                for r0, r1, x0, x1 in fig["rows"]:
                     for k in range(int(r0 // 16), int(r1 // 16) + 1):
                         v = x1 if pick is max else x0
                         store[k] = pick(store.get(k, v), v)
-        gaps = [right[k] - left[k] for k in right if k in left]
+        gaps = [right[k] - left[k] for k in right if k in left and (not heads or k in band)]
         return max([0.2 * bld.fig_h, *gaps]) + 0.03 * self.d.W
 
     def _size(self, run: list[Pic]) -> tuple[str, float]:
@@ -1579,15 +1711,29 @@ class Stager:
             shot_t.append(p.t0)
             snd: list[dict] = []
             if p.mark:
-                of = p.figure or (p.other if p.other and p.mark in ("shock", "exclaim", "sweat") else p.who)
+                mark = self.swap.get(id(p), p.mark)
+                # a resolve is the one who acts, a start the one acted on
+                of = p.figure or (p.other if p.other and mark in ("shock", "exclaim", "sweat") else p.who)
                 # someone walking in gets their mark once they are there
                 late = 0.7 if of in people and "enter" in people[of] and p is first else 0.0
-                scene["marks"].append({"mark": p.mark, "of": of, "on": _anchor(p, late), "until": _end(p)})
-                if p.mark in SFX:
-                    snd.append({"sound": SFX[p.mark], "on": p.anchor})
+                scene["marks"].append({"mark": mark, "of": of, "on": _anchor(p, late), "until": _end(p)})
+                if mark in SFX:
+                    snd.append({"sound": SFX[mark], "on": p.anchor})
             if p.card:
                 scene["words"].append({"kind": "card", "text": p.card, "on": p.anchor, "until": _end(p)})
                 snd.append({"sound": SFX["card"], "on": p.anchor})
+            if p.auto and sid not in self.no_auto:
+                kind, what, late = p.auto
+                on = _anchor(p, late)
+                if kind == "card":
+                    scene["words"].append({"kind": "card", "text": what, "on": on, "until": _end(p)})
+                    snd.append({"sound": SFX["card"], "on": on})
+                elif p.who in people:
+                    # a start or strain shows on the one acted on, as a screenplay mark does
+                    of = p.other if p.other in people and what in ("shock", "exclaim", "sweat") else p.who
+                    scene["marks"].append({"mark": what, "of": of, "on": on, "until": _end(p)})
+                    if what in SFX:
+                        snd.append({"sound": SFX[what], "on": on})
             things = [t for t in (p.thing, self._bubble(p) if p.bubble else None) if t]
             for tid in [t for t in shown if t not in things]:
                 scene["things"].append({"prop": tid, "do": "leave", "on": p.anchor, "by": "shrink"})
@@ -1614,6 +1760,22 @@ class Stager:
             scene["words"].append({"kind": "tag", "text": c.name, "sub": c.role, "of": cid,
                                    "on": word or _anchor(pic, 0.15)})
             self._hold(scene["shots"], shot_t, run, self.tag_time(pic, word), self.tag_need(cid))
+        tags_up = [(self.tag_time(pic, word), self.tag_need(cid)) for pic, word, cid in mine]
+        for tc in self.cut_in.get(sid, []):
+            p = next((q for q in run if q.t0 <= tc < q.t1), None)
+            if p is not None and p.by and getattr(self.d, "voice", None):
+                # the thing stays whole while the line still names it
+                i = self.d.pics.index(p)
+                text, a = self._span(p, self.d.pics[i + 1] if i + 1 < len(self.d.pics) else None)
+                v = self.d.voice[p.n - 1]
+                names = _thing_names(self.d, p.by) if p.by in self.sc.things else []
+                said = [v.at_char(a + j + len(w)) for w in names for j in S.occurrences(text, w)]
+                tc = max([tc, *(s + 0.2 for s in said)])
+            # never right before the next picture's own cut, nor while a name tag is read
+            if p is None or tc > p.t1 - 0.8 or any(a - 0.05 <= tc < a + need for a, need in tags_up):
+                continue
+            scene["shots"].append({"shot": "mid", "of": heads if len(heads) > 1 else heads[0],
+                                   "on": _anchor(p, tc - p.t0)})
         self.places.add(first.where)
         for key in ("beats", "words", "marks", "things", "sounds"):
             if not scene[key]:
@@ -1701,7 +1863,16 @@ def stage(d) -> None:
                     st.closer.add(sid)
                     st.no_intro.update(intro)
                     changed = True
+        if not rep.errors and st.cuts_in(bld):
+            changed = True
         for w in rep.warnings:
+            off = re.search(r"scene (l\d+[a-j]?): the \w+ mark of \w+ at ([\d.]+) s lies off screen", w)
+            pic = next((q for q in st.scene_runs.get(off.group(1), []) if q.auto and q.auto[0] == "mark"
+                        and id(q) not in st.unseen and q.t0 - 0.05 <= float(off.group(2)) < q.t1 + 0.05), None) \
+                if off else None
+            if pic is not None:
+                st.unseen.add(id(pic))          # a mark nobody sees gives its place in the rate to another picture
+                changed = True
             m = re.search(r"scene (l\d+[a-j]?): \w+'s head sits under the platform's UI", w)
             if m and st.shrink.get(m.group(1), 1.0) > 0.8:
                 st.shrink[m.group(1)] = st.shrink.get(m.group(1), 1.0) * 0.92      # a tall drawing: a little smaller
@@ -1713,6 +1884,11 @@ def stage(d) -> None:
                 changed = True
         for e in rep.errors:
             m = re.search(r"scene (l\d+[a-j]?)\b", e)
+            if m and m.group(1) not in st.no_auto and any(q.auto for q in st.scene_runs.get(m.group(1), [])) \
+                    and re.search(r"\b(?:card|mark|words?|cover)\b", e):
+                st.no_auto.add(m.group(1))         # a mark or card the tool added found no room: it goes
+                changed = True
+                continue
             tag = re.search(r"the tag of (\w+) has no room", e)
             at = next((sc["id"] for sc in story["scenes"] if tag and len(sc.get("people") or {}) == 1
                        and any(w.get("kind") == "tag" and w.get("of") == tag.group(1) for w in sc.get("words") or [])),
@@ -2329,6 +2505,8 @@ def seen(root: Path, answers: dict) -> tuple[str, bool]:
                 k = next((s for s, v in ids.items() if pid in v), None)
                 if k is None:
                     probs.append(f'"weakest" {pid} is not a picture on the line sheets ({", ".join(every[:30])}).')
+                elif KEEP.match(change) and _enough(KEEP.sub("", change)):
+                    got.append(pid)             # named and kept with why, as the manual allows: nothing to change
                 elif not _enough(change):
                     probs.append(f'"weakest" {pid}: say in a sentence what changes.')
                 elif not (CONCRETE.search(change) or set(F._words(change)) & set(F._words(words.get(pid, ""))) - PLAIN_WORDS):

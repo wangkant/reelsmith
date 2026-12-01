@@ -74,7 +74,11 @@ This is how specific a picture must be. A picture:
   picture. Hands that meet over a thing handed over are fine without it.
 - `where`: the place, a set of `sets`; later pictures keep it. A new place is a new picture of its own, with its
   floor clear. Give each part of the story its place: one place may hold at most 40 % of the film.
-- `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, tears, hearts, idea...
+- `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, tears, hearts, idea,
+  resolve (a glint: a determined beat, never a shock)... Where you leave a picture bare, the director adds a mark of
+  the cue's kind on the cue word of its narration itself (a doubt, a rumour, a surprise, anger, strain, a success, a
+  determined beat) and a card for a number or a span of time, up to a good film's rate (about one every four seconds,
+  one a picture, none in the first second and no card in the first three, none on a group).
 - `card` (optional): a number, a date or a sum on a card, at most 6 characters or 3 words. Never the narration's own
   words: the captions show them already.
 - `bubble` (optional): a thought bubble beside the person, what it shows ("Napoleon running off with the portrait").
@@ -176,7 +180,8 @@ holds the pose, then walks at their own pace so the cut comes as they reach the 
 small patch of the wall's own surface (bricks, stone courses, planks) right behind the heads, nothing hung there, and
 the things of the place's trade and time close around it at shoulder to head height (shelves of wares, tools, framed
 pictures, a lamp, a curtain, a coat on a hook) with one large thing at one side, several in the look's two accent
-colours, so a mid shot always shows where the person is. A plate whose wall beside the heads is bare (over 30 % of it,
+colours, so a mid shot always shows where the person is; the wall out to both edges is full too, and one thing hangs
+from above at one side (a lamp on a chain, a pulley rope). A plate whose wall beside the heads is bare (over 30 % of it,
 head to chest height, without a drawn thing or colour), whose wall is bare where people stand, or that shows a blank
 patch walled in by drawing (a blotch), is drawn again with the fix for it. Every drawing of a person is sized by their
 head, measured on their drawings without a thing beside them; a head that reads far off the rest is sized by height
@@ -185,7 +190,14 @@ A tall thing drawn with someone (a block, a statue) is shown whole where the fil
 that names it, the film's subject from the outcome on, a group with it. That picture is a scene of its own, seen wide,
 its people standing small enough to keep the thing under the platform's top (never under about 30 % of the frame);
 in every other picture the thing may run off the top of a mid shot, and only the heads and the safe area limit the
-size. A scene whose drawing still runs past the safe area (a head, a thing shown whole, or a group drawing past the
+size. A shot that would hold people under 45 % of the frame for more than 2.5 s (a tall thing shown whole, a place
+seen first) holds wide about 1.6 s, then cuts in on the person with the thing cropped; a group or a thought bubble
+stays wide; with a thing the line names, the cut waits until it is said. Two people facing each other stand close
+(a reaching hand may pass the other's body, never their face) and are framed together with both heads just inside
+the safe width, about as large as a good film's two-shot (each about half the frame's height), their feet on the
+captions band's top rather than just under it. A mark a closer shot would put past the frame's edge moves to the
+head's other side or nearer the head, else it is left out with a warning and another picture takes its place. A shot held 2.2 s or longer pushes in slowly toward the heads (up to 8 %), only while every head stays in the
+safe area, clear of a card up then, and never while a name tag is up. A scene whose drawing still runs past the safe area (a head, a thing shown whole, or a group drawing past the
 safe width) stands smaller on its own, down to 70 % of its size. A wide shot of people standing small comes closer
 (to about 46 %) with their feet kept over the captions; under the captions the plate's floor runs on, as in any good
 film, since the platform's own words cover that band. It says how many drawings the film needs and how many
@@ -214,13 +226,22 @@ picture as it is now and as it could be after (made from that line, `<...>` wher
 - **Too little inner life**: fewer than a quarter of the lines carry a `bubble` (a few words of what it shows), a
   feeling `mark`, a `card` or a `stamp` (a good film has one on about half). Lines whose narration has a thought, a
   rumour, a surprise, a doubt or a number are named with the exact field: `"bubble"`, `"mark": "shock"`,
-  `"mark": "question"`, or the number said, as `"card"`. A mark counts on the picture its word falls in, and of its
-  kind: a shock on a surprise, a question on a doubt.
+  `"mark": "question"`, `"mark": "resolve"`, or the number said, as `"card"`. A mark counts on the picture its word
+  falls in, and of its kind: a shock on a surprise, a question on a doubt, a resolve on a determined beat ("偏要",
+  "认定", "insists"). A line whose cue the director marks or puts on a card by itself (a bare picture of one person
+  where its word falls) counts as showing it and is not named. The storyboard also offers, without asking, a
+  `bubble` or a `stamp` where a line thinks, hears or refuses something, since only you can say what it shows.
+- **Empty hands**: over 55 % of the pictures of one person with nothing in anyone's hands (a good film: about 40 %),
+  in a plan of 16 pictures or more. Up to three pictures are named, each with a thing already in `things` that this
+  person holds elsewhere, the line names, the picture's `does` names or the line's other pictures show: `"holds"` it
+  and say what the hands do with it. A line is answered once the pictures named in it hold something, even while
+  the film's share still names other pictures.
 - **The ending shows the opening again**: the last line ends on the hook's people in the hook's place with nothing
   new (no other person, no other thing), or shows nothing else. Its last picture is named: the result, or someone's
   reaction to how it ended.
 
-Every named line is answered "rewrote" once it is changed as its example shows. It is measured again: still weak the
+An example's `<...>` copied as it stands into `does`, `bubble`, `card`, `stamp` or `wears` is refused: write your own
+words there. Every named line is answered "rewrote" once it is changed as its example shows. It is measured again: still weak the
 same way is refused with the fix again, and so is a picture whose hands are still on "it" after its thing was taken
 out. "keep" answers a named line only once the measures no longer name it. A plan in which the measures find nothing
 is asked only for its two weakest lines.
@@ -465,7 +486,7 @@ A scene:
   drops to just over the captions band, else it is an error. Words never shrink below what a phone reads, and two
   words that would cover each other are an error that says which to move.
 - **marks**: drawn effects by a head or over a thing: shock, anger, sweat, question, exclaim, sparkles, tears, hearts,
-  idea, dust, splash, speed, burst, star, poof, steam, flash; confetti, rain, snow, petals and bubbles fill the
+  idea, resolve, dust, splash, speed, burst, star, poof, steam, flash; confetti, rain, snow, petals and bubbles fill the
   picture.
 - **sounds**: a sound effect on a word; make one with `sound(p, id, kind, seconds)`.
 - **sets**: every scene happens in a set, so the picture is never empty paper. A set the catalogue lacks needs

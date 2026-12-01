@@ -83,6 +83,12 @@ def test_too_little_inner_life_names_lines_by_their_words_and_the_exact_field():
     lines = [line(n, {"where": "shop", "who": "ann", "does": f"does task {n}"}) for n in range(1, 9)]
     lines[0]["part"] = "hook"
     lines[-1]["pictures"][0]["with"] = {"who": "bob", "does": "nods"}
+    # a surprise and a number on a bare picture of one person: the director marks them itself, nothing is asked
+    m = B.measure({"cast": cast(), "lines": lines}, spoken(texts))
+    assert m.inner_lines == 0 and not [f for f in m.faults if f.kind == "inner"]
+    # on a group it cannot: the lines are named with the exact field
+    for n in (4, 6):
+        lines[n - 1]["pictures"][0]["who"] = "crowd"
     m = B.measure({"cast": cast(), "lines": lines}, spoken(texts))
     inner = {f.lines[0]: f.text for f in m.faults if f.kind == "inner"}
     assert set(inner) == {2, 4} and m.inner_lines == 0
@@ -91,10 +97,11 @@ def test_too_little_inner_life_names_lines_by_their_words_and_the_exact_field():
 
 
 def test_a_number_in_chinese_narration_becomes_its_card():
-    m = B.measure({"cast": cast(), "lines": [line(1, {"where": "shop", "who": "ann", "does": "waits"}),
-                                             line(2, {"who": "ann", "does": "wipes the stone"})]},
-                  spoken(["那块石头没人要。", "一搁就是二十多年。"]))
-    inner = [f for f in m.faults if f.kind == "inner"]
+    lines = [line(1, {"where": "shop", "who": "ann", "does": "waits"}), line(2, {"who": "ann", "does": "wipes the stone"})]
+    said = spoken(["那块石头没人要。", "一搁就是二十多年。"])
+    assert not [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
+    lines[1]["pictures"][0]["who"] = "crowd"                # the director puts no card on a group: asked
+    inner = [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
     assert '"card": "二十多年"' in inner[0].text
 
 
@@ -183,16 +190,20 @@ def test_a_mark_counts_where_its_cue_falls_and_a_bubble_only_when_it_says_what_i
     lines[-1]["pictures"][0]["with"] = {"who": "bob", "does": "nods"}
     said = spoken(texts)
 
-    def inner_of(mark_on: int, mark: str, bubble=None) -> tuple:
+    def inner_of(mark_on: int, mark: str, bubble=None, other=None) -> tuple:
         data = copy.deepcopy({"cast": cast(), "lines": lines})
         data["lines"][1]["pictures"][mark_on]["mark"] = mark
+        if other:
+            data["lines"][1]["pictures"][1 - mark_on]["mark"] = other
         if bubble:
             data["lines"][2]["pictures"][0]["bubble"] = bubble
         m = B.measure(data, said)
         return m.inner_lines, [f for f in m.faults if f.kind == "inner"]
 
     assert inner_of(1, "shock")[0] == 1                  # on the surprise, a shock
-    n, faults = inner_of(0, "shock")                    # on the calm picture before it: none
+    n, faults = inner_of(0, "shock")                    # on the calm picture before it: none, the director marks it
+    assert n == 0 and not faults
+    n, faults = inner_of(0, "shock", other="music")     # the surprise's picture taken: asked where its word falls
     assert n == 0 and "is not where" in faults[0].text and '"mark": "shock"' in faults[0].text
     assert inner_of(1, "music")[0] == 0                  # a mark of another kind does not show a surprise
     assert inner_of(1, "shock", bubble="x")[0] == 1      # a bubble of one letter shows nothing

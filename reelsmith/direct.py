@@ -144,7 +144,7 @@ FEELS: dict[str, tuple[tuple[str, ...], str]] = {
     "sad": (("sad", "cry"), "gloom"), "angry": (("angry", "argue"), "anger"), "scared": (("scared", "recoil"), "sweat"),
     "worried": (("worried", "clasp"), "sweat"), "think": (("think", "confused"), "question"),
     "confused": (("confused", "think"), "question"), "doubt": (("doubt", "think"), "question"),
-    "relieved": (("relieved",), ""), "determined": (("determined", "hands_hips"), ""),
+    "relieved": (("relieved",), ""), "determined": (("determined", "hands_hips"), "resolve"),
     "love": (("clasp", "big_smile"), "hearts"), "idea": (("point_up",), "idea"), "tired": (("sleepy", "sad"), "sweat"),
 }
 FILL = ("neutral", "hands_hips", "think", "explain")      # what a person does while the others act
@@ -754,6 +754,8 @@ class Director:
             if c == lead:
                 continue
             if c not in intro:
+                if getattr(cast[c], "group", None):
+                    continue            # a crowd is seen as a crowd: it needs no name to be followed
                 self.warn(f'cast.{c} ({cast[c].name or "no name"}) is never named in the narration, so viewers will '
                           f'not know who it is: put the word the lines use for it in cast.{c}.aka.')
                 continue

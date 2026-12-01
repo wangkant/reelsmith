@@ -44,7 +44,7 @@ A film directed from a screenplay (`story(project, "direct", script={...})`) als
 each ask says exactly what to answer: before any drawing, the storyboard's two weakest lines (rewrite them or keep
 them with a reason), and every line the tool's measures name (the lead alone too long, one picture over and over,
 no bubble, mark or card where the narration has a thought, surprise or number, an ending that shows the opening
-again): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
+again, too many pictures with empty hands): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
 measures weak); once everything is drawn, the comparison sheets (a row per person, per thing, the places:
 answer per row with the drawing id that differs or "same: <two things you checked>") and the weakest drawings, which
 the tool draws again and shows before and after for you to pick; after the first render, the line sheets (every
@@ -52,7 +52,10 @@ picture beside its line and plan: answer per sheet with a picture id) and the we
 next render. Answers that do not point at an id, or are the same for every row, are refused. What code can measure
 (clothes colour, see-through or doubled drawings, a thing's size against people) it mends (originals kept, `"undo"`
 puts one back), draws again, or asks about by name; a pick never undoes a measured fault. A long comparison comes in
-parts of six sheets.
+parts of six sheets. The director also does some things itself, so do not write them by hand: a mark of the
+right kind or a number card on cue words the screenplay left bare, two people framed close as a two-shot, a cut in
+on someone held small beside a tall thing, and a slow push-in on a long shot. A bubble or a stamp it can only offer:
+the storyboard lists where one would fit.
 
 ## Everything else: the editor
 

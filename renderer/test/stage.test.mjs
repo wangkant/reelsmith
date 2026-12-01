@@ -533,6 +533,16 @@ test("framingAt: hard cuts at their frames, clamped inside the scene", () => {
   assert.equal(K.framingAt([{ at: 0, x: 540, y: 960, z: 0.5 }], 5, 1080, 1920, [1080, 1920]).z, 1);   // never smaller than the frame
 });
 
+test("framingAt: a held cut with `to` pushes in eased from its framing to the target, then holds there", () => {
+  const cuts = [{ at: 0, x: 540, y: 960, z: 1, to: { x: 580, y: 900, z: 1.08 }, until_at: 60 }, { at: 90, x: 300, y: 900, z: 2 }];
+  assert.deepEqual(K.framingAt(cuts, 0, 1080, 1920), { x: 540, y: 960, z: 1 });
+  const mid = K.framingAt(cuts, 30, 1080, 1920);
+  assert.ok(Math.abs(mid.z - 1.04) < 1e-9 && Math.abs(mid.x - 560) < 1e-9);
+  assert.ok(K.framingAt(cuts, 5, 1080, 1920).z - 1 < 0.08 / 12);          // eased: slow at the start
+  assert.deepEqual(K.framingAt(cuts, 75, 1080, 1920), { x: 580, y: 900, z: 1.08 });
+  assert.deepEqual(K.framingAt(cuts, 90, 1080, 1920), { x: 300, y: 900, z: 2 });   // the next cut is hard
+});
+
 test("mouthAt: three shapes by loudness, on twos, opening through half, wide held while above `narrow`", () => {
   const L = [0, 0, 0.2, 0.2, 0.6, 0.6, 0.6, 0.6, 0.35, 0.35, 0.2, 0.2, 0.05, 0.05, 0.9, 0.9, 0.9, 0.9];
   assert.deepEqual([0, 2, 4, 6, 8, 10, 12, 14, 16].map((f) => K.mouthAt(L, f)), [0, 1, 2, 2, 2, 1, 0, 1, 2]);

@@ -793,14 +793,14 @@ def plate_heads(top: float = 0.18, bottom: float = 0.3) -> str:
     around it, so a mid shot shows where the person is."""
     return (f"Right behind where standing people's heads will be, a small patch from {top:.0%} to {bottom:.0%} of the "
             "picture's height across the middle fifth of its width has nothing hung on or set into the wall (no "
-            "hook, frame, lamp, window, door or sign); the wall's own surface (bricks, stone courses, planks, plaster "
-            "lines) runs on unbroken behind the people, only a little lighter there, never a blank or erased patch. "
-            "Close around that patch, on both sides from a quarter to two fifths and from three fifths to three "
-            "quarters of the width, at shoulder to head height, the wall holds the things of the place's trade and "
-            "time (shelves of wares, tools on pegs, framed pictures, a lamp or lantern, a curtain, a coat or hat on a "
-            "hook), and one large thing stands at one side (a tall cupboard, a shuttered window, a door, a rack); "
-            "several of them are filled with the look's two accent colours, so a close view of a person always shows "
-            "where they are.")
+            "hook, frame, lamp, window, door or sign); the wall's own surface (bricks, stone, planks, plaster) runs "
+            "on unbroken behind the people, only lighter, never a blank or erased patch. Around that patch, from a "
+            "quarter to two fifths and from three fifths to three quarters of the width, at "
+            "shoulder to head height, the wall holds the things of the place's trade and time (shelves of wares, "
+            "tools on pegs, framed pictures, a lantern, a curtain, a coat on a hook), and one large thing stands at "
+            "one side (a cupboard, a shutter, a door, a rack); several are filled with the two accent "
+            "colours. Out to both side edges the wall is full too, chest height up, and one thing hangs from above "
+            "on one side, outside the middle fifth, over head height (a lamp on a chain, a pulley rope, a pot).")
 
 
 PLATE_HEADS = plate_heads()

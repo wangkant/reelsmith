@@ -647,7 +647,8 @@ def _need_lines(data: dict) -> int:
 
 
 KIND_TITLE = {"alone": "The lead alone too long", "same": "One picture over and over",
-              "inner": "Too little inner life", "ending": "The ending shows the opening again"}
+              "inner": "Too little inner life", "ending": "The ending shows the opening again",
+              "hands": "Empty hands"}
 
 
 def measured(root: Path, data: dict):
@@ -678,16 +679,26 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
     first asked, so a rewrite in between still counts."""
     from . import storyboard as B
     k = _need_lines(data)
-    faults = measured(root, data).faults
+    got = measured(root, data)
+    faults = got.faults
+    offer = (["Only you can say what a bubble or a stamp shows (the tool adds marks and number cards by itself); "
+              "these pictures may take one, optional and not asked:", *(f"- {s}" for s in got.suggest)]
+             if got.suggest else [])
     if fresh:
         flagged = B.flagged(faults)
+        hands = {}
+        for f in faults:
+            if f.kind == "hands":
+                for n, kk in f.pics:
+                    hands.setdefault(str(n), []).append(kk)
         _save(root, {**_state(root), "screenplay": {"asked": True, "done": False, "need": k, "flagged": flagged,
+                                                    "hands": hands,
                                                     "lines": {str(ln.get("n")): _line_digest(ln) for ln in
                                                               data.get("lines") or [] if isinstance(ln, dict)}}})
     else:
         flagged = (_state(root).get("screenplay") or {}).get("flagged") or {}
     head = ["Storyboard (one row per line: part/link, the narration, each picture's who and does):",
-            *storyboard(root, data)]
+            *storyboard(root, data), *offer]
     if not flagged:
         return "\n".join([*head,
                           f"Before any drawing, name the {k} weakest line(s) of this storyboard: where a picture shows "
@@ -712,6 +723,25 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
                       "line fixed it)."
                       + (f" Name {more} more weak line(s) of your own too, rewrote or keep." if more > 0 else "")
                       + " Drawing is refused until then."])
+
+
+def _filled(line: dict, ks: list[int]) -> bool:
+    """Every picture named for empty hands now has something in someone's hands."""
+    pics = [p for p in line.get("pictures") or [] if isinstance(p, dict)]
+    for kk in ks:
+        p = pics[kk - 1] if 0 < kk <= len(pics) else {}
+        w = p.get("with") if isinstance(p.get("with"), dict) else {}
+        if not (p.get("holds") or p.get("touch") or w.get("holds")):
+            return False
+    return True
+
+
+def _still(faults: list, n: str, kinds: list[str], st: dict, line: dict) -> list:
+    """The findings still naming a line for the kinds it was named for. Empty hands is a share of the whole film:
+    a line whose named pictures were filled has done its part, even while the share counts the next pictures."""
+    ks = (st.get("hands") or {}).get(n)
+    return [f for f in faults if n in map(str, f.lines) and f.kind in kinds
+            and not (f.kind == "hands" and ks and _filled(line, ks))]
 
 
 def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
@@ -752,7 +782,7 @@ def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
                 # a measured weakness is answered by a number, not a sentence: kept only once it measures well
                 if still is None:
                     still = measured(root, data).faults
-                left = [f for f in still if n in map(str, f.lines) and f.kind in flagged[n]]
+                left = _still(still, n, flagged[n], st, lines[n])
                 if left:
                     probs.append(f'line {n} was named by the measures and still measures weak, so "keep" does not '
                                  "answer it: change it as shown, then answer \"rewrote\". " + " ".join(f.text
@@ -767,7 +797,7 @@ def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
                 # a named line is measured again: changed but weak the same way is no rewrite
                 if still is None:
                     still = measured(root, data).faults
-                left = [f for f in still if n in map(str, f.lines) and f.kind in flagged[n]]
+                left = _still(still, n, flagged[n], st, lines[n])
                 if left:
                     probs.append(f"line {n} changed but is still weak the same way: " + " ".join(f.text for f in left))
                     continue

@@ -1,6 +1,7 @@
 """The storyboard measured before any drawing: the lead alone too long, one picture shown over and over, too little
-inner life (bubbles, marks, cards, stamps), an ending that shows the opening again. Each finding names its lines,
-the measured number beside a good film's, the field to change and a before/after made from the line itself."""
+inner life (bubbles, marks, cards, stamps), an ending that shows the opening again, too many empty hands. Each
+finding names its lines, the measured number beside a good film's, the field to change and a before/after made from
+the line itself."""
 from __future__ import annotations
 
 import json
@@ -8,6 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from . import cues as C
 from . import story as S
 
 # calibrated on a good film's plan (12 lines, 57 s): the lead alone at most 16 s at a stretch, one person with one
@@ -16,26 +18,22 @@ ALONE_MAX_S = 20.0
 SAME_MAX = 4
 WORDS_ALIKE = 0.6
 INNER_SHARE = 0.25
+# pictures of one person (not a group) with nothing in anyone's hands: the good film's plan 0.41, a weak one's 0.62
+EMPTY_MAX = 0.55
+EMPTY_TO = 0.45                 # a named finding asks for enough pictures to come down to about this
+EMPTY_NAMES = 3                 # at most this many pictures named at once
+EMPTY_FROM = 16                 # pictures a plan needs before the share means much (one picture moves it 6 %)
+THING_BIG = 0.3                 # a thing this wide (of the canvas) is not handed to anyone
 INNER_MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom",
-               "dizzy", "zzz", "music", "star")
+               "dizzy", "zzz", "music", "star", "resolve")
 CHARS_S = 4.5                   # a speaking rate for lines not spoken yet
 SHOWN = ("on", "where", "who", "does", "holds", "by", "with", "touch", "thing", "mark", "bubble", "card", "stamp")
-_NUM = r"[0-9零一二两三四五六七八九十百千万亿]"
-# simple word cues in the narration, strongest first: (kind, pattern, field)
-CUES = (
-    ("a thought", r"想|觉得|以为|认定|心里|梦|打算|琢磨|(?<!偏)偏要|非要|一心|\b(?:think|thinks|thought|believes?|wonders?|"
-                  r"imagines?|dreams?|hopes?|plans?)\b", "bubble"),
-    ("a rumour", r"听说|据说|都说|传说|流传|传得|消息|有人说|别人|大家|人们|说|\b(?:said|says|rumou?rs?|told|news)\b",
-     "bubble"),
-    ("a surprise", r"竟|居然|没想到|偏偏|突然|结果|原来|谁知|反倒|反而|本来|却|！|!|\b(?:suddenly|instead|turned out|"
-                   r"but then|surprise)", "mark:shock"),
-    ("a doubt", r"吗|难道|怎么|为什么|哪儿|哪里|谁|疑|不信|没结果|摇头|？|\?|\b(?:why|how|whether|doubts?|nobody "
-                r"knew)\b", "mark:question"),
-    ("a number", _NUM + r"+多?(?:年|岁|米|吨|天|个月|万|元|斤|公里|倍|世纪|%)|\b\d[\d,.]*\b", "card"),
-)
-# a mark answers a surprise or a doubt only when it is one of these
-MARK_FITS = {"a surprise": {"shock", "exclaim", "sweat", "dizzy", "anger", "tears"},
-             "a doubt": {"question", "sweat", "dizzy", "gloom"}}
+# the storyboard asks for the kinds a reader feels most first: a thought or rumour, a turn, a doubt, then a number
+RANK = ("a thought", "a rumour", "determination", "a surprise", "a doubt", "anger", "strain", "success", "a number",
+        "a refusal")
+CUES = tuple((c.kind, c.pattern, c.device) for c in sorted(C.TABLE, key=lambda c: RANK.index(c.kind)))
+# a mark answers a cue only when it is one of these
+MARK_FITS = C.FITS
 _STOPWORDS = {"the", "and", "his", "her", "their", "with", "one", "both", "him", "them", "its", "into", "onto", "from",
               "each", "other", "then", "as", "at", "on", "a", "an", "of", "to", "in", "up", "out", "over"}
 
@@ -101,12 +99,15 @@ class Measured:
     inner_lines: int = 0
     lines: int = 0
     ending_repeats: bool = False
+    empty_hands: float = 0.0    # share of one-person pictures with empty hands
     faults: list[Fault] = field(default_factory=list)
+    suggest: list[str] = field(default_factory=list)   # bubbles and stamps only the screenplay can fill, not asked
 
     def numbers(self) -> dict:
         return {"lead_alone_s": round(self.alone_s, 1), "alone_lines": list(self.alone_from), "film_s": round(self.film,
                 1), "pictures": self.pictures, "shared": round(self.shared, 2), "same_most": self.same_most,
                 "inner_lines": f"{self.inner_lines}/{self.lines}", "ending_repeats": self.ending_repeats,
+                "empty_hands": round(self.empty_hands, 2),
                 "faults": {k: sorted({n for f in self.faults if f.kind == k for n in f.lines})
                            for k in dict.fromkeys(f.kind for f in self.faults)}}
 
@@ -397,16 +398,35 @@ def _shows_inner(n: int, mine: list[Pic], said: dict) -> bool:
     return any(p is at and p.get("mark") in MARK_FITS[c[0]] for p in marked)
 
 
+OWN_KINDS = tuple(c.kind for c in C.TABLE if C.own(c.kind))
+OPEN_CARD_S = 3.0               # the director adds no card before this (picplan.CARD_FROM_S)
+
+
+def _tool_adds(n: int, mine: list[Pic], said: dict, groups) -> bool:
+    """The director adds a mark or a number card here itself: a cue it can show and a picture of one person bare."""
+    c = C.find(said[n].text, OWN_KINDS) if n in said else None
+    if c is None or (C.own(c.kind) == "card" and not C.card_text(c.word)):
+        return False
+    p = _pic_of(mine, n, c.at)
+    if p is not None and C.own(c.kind) == "card" and p.t0 < OPEN_CARD_S:
+        return False                    # no card is added on the opening screen
+    return p is not None and not any(p.get(k) for k in ("mark", "card", "bubble", "stamp")) \
+        and p.who not in groups and not (p.other and p.get("touch"))
+
+
 def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
     lines = sorted({p.n for p in pics})
     have = {n for n in lines if _shows_inner(n, [p for p in pics if p.n == n], said)}
+    # a line whose cue the director marks or carries on a card by itself shows it without being asked
+    auto = {n for n in lines if n not in have and _tool_adds(n, [p for p in pics if p.n == n], said, groups)}
     need = math.ceil(len(lines) * INNER_SHARE)
-    if len(have) >= need:
+    short = need - len(have) - len(auto)
+    if short <= 0:
         return [], len(have), len(lines)
     rank = {kind: i for i, (kind, _, _) in enumerate(CUES)}
     found = []
     for n in lines:
-        if n in have or n not in said:
+        if n in have or n in auto or n not in said:
             continue
         c = _cue(said[n].text)
         if c:
@@ -415,14 +435,15 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
     chosen: list[tuple] = []
     for _, n, c in found:
         # spread over the film: no two named lines side by side while others are left
-        if any(abs(n - m) <= 1 for m, _ in chosen) and len(found) - len(chosen) > need - len(have):
+        if any(abs(n - m) <= 1 for m, _ in chosen) and len(found) - len(chosen) > short:
             continue
         chosen.append((n, c))
-        if len(chosen) >= need - len(have):
+        if len(chosen) >= short:
             break
     out = []
-    head = (f"{len(have)} of {len(lines)} lines show what someone thinks or feels with a bubble, mark, card or stamp; "
-            f"a good film has one on about half its lines (at least {need} here)")
+    head = (f"{len(have) + len(auto)} of {len(lines)} lines show what someone thinks or feels with a bubble, mark, "
+            f"card or stamp ({len(auto)} of them marked by the director itself); a good film has one on about half "
+            f"its lines (at least {need} here)")
     for n, (kind, fld, word, at) in sorted(chosen):
         p = _pic_of(pics, n, at)
         if p is None:
@@ -434,6 +455,8 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
                 p = room[0]
             else:
                 fld = "mark:idea" if kind == "a thought" else "mark:question"
+        if fld == "stamp" and not (p.get("bubble") or p.get("by") or p.get("holds") or p.get("thing")):
+            fld = "mark:gloom"              # a stamp lies across a bubble or a thing; a refusal without one is felt
         after = dict(p.raw)
         elsewhere = [q for q in pics if q.n == n and q is not p and q.get("mark") in INNER_MARKS]
         if fld.startswith("mark") and elsewhere:
@@ -444,6 +467,9 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
         elif fld == "card":
             after["card"] = word
             add = f'"card": "{word}"'
+        elif fld == "stamp":
+            after["stamp"] = "<a word or two: the verdict>"
+            add = '"stamp": "<the verdict, a word or two>"'
         else:
             after["mark"] = fld.split(":")[1]
             add = f'"mark": "{after["mark"]}"'
@@ -509,6 +535,103 @@ def _ending(data, pics, lead) -> tuple[list[Fault], bool, list[Pic]]:
     return [Fault("ending", [last_n], text, pics=[(last_n, p.k)])], True, again
 
 
+# ------------------------------------------------------------------ empty hands
+def _empty(p: Pic) -> bool:
+    w = p.get("with") if isinstance(p.get("with"), dict) else {}
+    return not (p.get("holds") or p.get("touch") or w.get("holds"))
+
+
+def _handable(data: dict, tid: str) -> bool:
+    t = (data.get("things") or {}).get(tid)
+    return isinstance(t, dict) and float(t.get("w") or 0.16) < THING_BIG and t.get("at") not in ("floor", "wall")
+
+
+def _thing_for(data: dict, pics: list[Pic], p: Pic, said: dict) -> str | None:
+    """A thing already declared for these hands: one this person holds elsewhere (the nearest first), else one the
+    line names."""
+    held = sorted((q for q in pics if q.who == p.who and q.get("holds") and q.get("holds") != p.get("by")
+                   and _handable(data, q.get("holds"))), key=lambda q: abs(q.t0 - p.t0))
+    if held:
+        return held[0].get("holds")
+    text = said[p.n].text if p.n in said else ""
+    things = [(tid, t) for tid, t in (data.get("things") or {}).items()
+              if isinstance(t, dict) and tid != p.get("by") and _handable(data, tid)]
+    for tid, t in things:
+        if any(S.occurrences(text, w) for w in [tid.replace("_", " "), *(t.get("aka") or [])] if w):
+            return tid
+    # the picture's own words, then a thing its line's other pictures show (the narration may not name it by its id)
+    does = str(p.get("does") or "").lower()
+    for tid, _ in things:
+        # "the glass", not "a magnifying glass": the thing itself, not a word inside another
+        if re.search(rf"\b(?:the|his|her|their|its) {re.escape(tid.replace('_', ' ').lower())}\b", does):
+            return tid
+    for q in pics:
+        if q.n == p.n and q is not p:
+            for key in ("holds", "by", "thing"):
+                tid = q.get(key)
+                if isinstance(tid, str) and tid != p.get("by") and _handable(data, tid):
+                    return tid
+    return None
+
+
+def _hands(data, pics, said, groups, taken: set) -> tuple[list[Fault], float]:
+    solo = [p for p in pics if p.who not in groups]
+    empty = [p for p in solo if _empty(p)]
+    share = len(empty) / len(solo) if solo else 0.0
+    if share <= EMPTY_MAX + 1e-9 or len(solo) < EMPTY_FROM:
+        return [], share
+    k = min(EMPTY_NAMES, max(1, math.ceil(len(empty) - EMPTY_TO * len(solo))))
+    picks: list[tuple[Pic, str]] = []
+    for p in sorted(empty, key=lambda q: (bool(q.get("bubble")), (q.n, q.k) in taken, q.n, q.k)):
+        thing = _thing_for(data, pics, p, said)
+        if thing and (p.n, p.k) not in taken and all(abs(p.n - q.n) > 1 for q, _ in picks):
+            picks.append((p, thing))
+        if len(picks) >= k:
+            break
+    head = (f"{len(empty)} of {len(solo)} pictures of one person have empty hands ({share:.0%}); a good film keeps "
+            f"it under {EMPTY_MAX:.0%}: things change hands, are shown, used and held")
+    out = []
+    for p, thing in sorted(picks, key=lambda x: (x[0].n, x[0].k)):
+        after = {k: v for k, v in p.raw.items() if k != "bubble"}
+        after["holds"] = thing
+        after["does"] = f"<what {p.who} does with the {thing}: shows it, grips it, turns it over, holds it out>"
+        out.append(Fault("hands", [p.n], (f"line {p.n} picture {p.k}: {p.who}'s hands are empty. Put the {thing} "
+                                          f"(already in things) in them. Now: {_row(p.raw)} -> after: {_row(after)}"),
+                         head, [(p.n, p.k)]))
+    return out, share
+
+
+# ------------------------------------------------------------------ what only the screenplay can fill
+SUGGEST_KINDS = ("a thought", "a rumour", "a refusal")
+
+
+def _suggest(data, pics, said, groups, named: set[int]) -> list[str]:
+    """A bubble or a stamp where a line thinks, hears or refuses and shows none: what is in it only the screenplay
+    can say, so it is offered, not asked; the tool draws marks and number cards itself."""
+    out = []
+    for n in sorted({p.n for p in pics}):
+        mine = [p for p in pics if p.n == n]
+        if n in named or n not in said or any(p.get("bubble") or p.get("stamp") for p in mine):
+            continue
+        c = C.find(said[n].text, SUGGEST_KINDS)
+        if c is None:
+            continue
+        p = _pic_of(pics, n, c.at)
+        if p is None:
+            continue
+        thing = p.get("by") or p.get("holds") or p.get("thing")
+        if c.device == "stamp" and thing:
+            add = '"stamp": "<the verdict, a word or two>"'
+        else:
+            room = [q for q in mine if not (q.other or q.who in groups or q.get("by"))]
+            p = p if p in room else (room[0] if room else None)
+            if p is None:
+                continue
+            add = f'"bubble": "<what {p.who} pictures here, drawn small: a person or a thing>"'
+        out.append(f'line {n} picture {p.k} ("{c.word}", {c.kind}): may take {add}')
+    return out
+
+
 def measure(data: dict, lines=None) -> Measured:
     pics, said = pictures(data, lines)
     lead = _lead(data, pics)
@@ -528,7 +651,10 @@ def measure(data: dict, lines=None) -> Measured:
               if isinstance(t, dict)}
     same, m.same_most = _same(pics, pics[-1].n, hook_n, lead, {id(p) for p in again}, groups, said, things)
     inner, m.inner_lines, m.lines = _inner(data, pics, said, groups)
-    m.faults = alone + same + inner + ending
+    taken = {pk for f in alone + same + inner + ending for pk in f.pics}
+    hands, m.empty_hands = _hands(data, pics, said, groups, taken)
+    m.faults = alone + same + inner + ending + hands
+    m.suggest = _suggest(data, pics, said, groups, {n for f in inner for n in f.lines})
     _one_change(m.faults)
     return m
 

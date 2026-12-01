@@ -317,14 +317,23 @@ export function PoseSheet({ poses, ids, h, y, show = "src" }: PoseSheetProps) {
   );
 }
 
-/** A hard cut: from frame `at` the scene is shown `z` times larger with its point (`x`, `y`) at the frame centre. */
-export type FramingCut = { at: number; x: number; y: number; z: number };
+/** A hard cut: from frame `at` the scene is shown `z` times larger with its point (`x`, `y`) at the frame centre;
+ *  with `to` and `until_at` it then pushes in slowly, eased, to that framing at frame `until_at`. */
+export type FramingCut = { at: number; x: number; y: number; z: number; to?: { x: number; y: number; z: number }; until_at?: number };
 
 /** The framing in force at frame `f`: before the first cut the whole frame (z 1, centred). With `scene` [w, h] (the
  *  drawn scene's size in its own px, from 0, 0) it is clamped so no edge of the scene shows. */
 export const framingAt = (cuts: FramingCut[], f: number, w: number, h: number, scene?: [number, number]): { x: number; y: number; z: number } => {
   let c = { x: w / 2, y: h / 2, z: 1 };
-  for (const k of byAt(cuts)) if (f >= k.at) c = { x: k.x, y: k.y, z: k.z };
+  for (const k of byAt(cuts)) {
+    if (f < k.at) continue;
+    c = { x: k.x, y: k.y, z: k.z };
+    // only a resolved frame number moves it: an unresolved time would compare false and hold still unseen
+    if (k.to && typeof k.until_at === "number" && k.until_at > k.at) {
+      const t = Math.min(1, (f - k.at) / (k.until_at - k.at)), e = t * t * (3 - 2 * t);
+      c = { x: k.x + (k.to.x - k.x) * e, y: k.y + (k.to.y - k.y) * e, z: k.z + (k.to.z - k.z) * e };
+    }
+  }
   if (!scene) return c;
   const z = Math.max(c.z, w / scene[0], h / scene[1]);
   const fit = (v: number, half: number, side: number) => Math.min(Math.max(v, half), side - half);
@@ -333,7 +342,8 @@ export const framingAt = (cuts: FramingCut[], f: number, w: number, h: number, s
 
 export type FramingProps = { cuts: FramingCut[]; scene?: [number, number]; f?: number; children?: React.ReactNode };
 
-/** Hard cuts between framings of one drawn scene (wide, mid, a close shot of the detail): no easing, no move. */
+/** Hard cuts between framings of one drawn scene (wide, mid, a close shot of the detail), each holding still or
+ *  pushing in slowly as its `to` says. */
 export function Framing({ cuts, scene, f: fIn, children }: FramingProps) {
   const now = useCurrentFrame();
   const { w, h } = useClip();

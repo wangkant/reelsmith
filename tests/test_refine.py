@@ -290,6 +290,28 @@ def test_line_sheets_ask_for_picture_ids_and_the_weakest_moments(stage, monkeypa
     assert '"weakest"' not in P.after_render(stage)
 
 
+def test_a_weakest_moment_named_and_kept_with_why_needs_no_change(stage, monkeypatch):
+    drawn_film(stage)
+    (stage / "build" / "refine.json").write_text(json.dumps({"compare": {"status": "done"}}), encoding="utf-8")
+    review = stage / "build" / "review"
+    review.mkdir(parents=True, exist_ok=True)
+    for k in (1, 2):
+        Image.new("RGB", (8, 8)).save(review / f"sheet_0{k}.png")
+    for t in range(23):
+        Image.new("RGB", (270, 480), (30 * (t % 8), 90, 120)).save(review / f"watch_{t:04d}.png")
+    monkeypatch.setattr(P, "_spans", lambda root, n: [(0.0, 11.0), (12.0, 22.0)])
+    P.after_render(stage)
+    last = json.loads((stage / P.LOOK_STATE).read_text(encoding="utf-8"))
+    one, two = last["ids"]["1"], last["ids"]["2"]
+    good = {"1": f"nothing: {last['say']['1']} Ann holds up the key in the street",
+            "2": f"{two[0]}: Bob does not hold the key out"}
+    text, ok = P.seen(stage, good | {"weakest": {one[0]: f"keep: {one[0]} the key is already as high as her arm goes",
+                                                 one[-1]: "the kitchen gets its stove in view"}})
+    assert ok, text
+    wait = P.render_gate(stage) or ""
+    assert f"weakest {one[0]}" not in wait and f"weakest {one[-1]}" in wait
+
+
 # ------------------------------------------------------------------ what a lazy or honest answer gets
 def test_ids_or_copied_words_are_no_proof_of_a_look(stage):
     story = drawn_film(stage)

@@ -308,6 +308,8 @@ function Mark({ m, sc, c, at }: { m: StoryMark; sc: StoryScene; c: Ctx; at: numb
     case "question": return <PopMark {...k} kind="?" size={r * 1.1} />;
     case "exclaim": return <PopMark {...k} kind="!" size={r * 1.1} />;
     case "sparkles": return <Sparkles {...k} r={r} size={r * 0.3} />;
+    // a determined beat: one bold glint by the eye, not a start of surprise
+    case "resolve": return <Sparkles {...k} n={1} r={r * 0.25} size={r * 0.55} seed={`resolve${at}`} />;
     case "tears": return <Tears {...k} size={r * 0.26} />;
     case "hearts": return <Hearts {...k} size={r * 0.37} />;
     case "idea": return <IdeaBulb {...k} size={r} />;

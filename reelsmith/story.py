@@ -81,6 +81,12 @@ WIDE_MAX_Z, WIDE_MIN_Z = 1.6, 1.04
 # mid shots show people at 0.55-0.65 of the height, its close-ups at about 0.8)
 SHOT_FILL = {"mid": 0.6, "close": 0.8}
 SHOT_MAX_Z = 2.6
+HOLD_MOVE_S = 2.2              # a shot held this long pushes in slowly (with "drift" in the look)
+PUSH = (1.08, 1.05, 1.03)      # how far it pushes in over the hold, the most that keeps heads in the safe area
+TWO_SHOT_AIR = 0.08           # of a head's height, beside two heads framed together (a good film's: none to spare)
+FEET_UNDER = 0.03              # of the height: feet this near under the captions band still read as cut by it
+MARK_EDGE = 0.05              # of the width: a mark's centre nearer the frame's edge than this is cut in half
+MARK_HALF = 0.35              # of a mark's radius: about half the width of a drawn "?" or drop
 SMALL_SHARE, SMALL_RUN_S = 0.45, 5.0   # people under this share of the frame this long read as a film of wide shots
 K_BESIDE = 2.2                 # the same, for a drawing that also holds a tall thing
 K_RANGE = (0.5, 1.6)        # a pose scaled further than this to match heads has its head misread
@@ -89,7 +95,8 @@ DESIGN = re.compile(r"(?:one original character: |reference model sheet \(|refer
                     r"always seen together: )(.+)", re.S)
 LYING_RATIO = 1.4              # a pose wider than this many times its height is lying, sized by its length
 MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
-         "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
+         "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus",
+         "resolve")
 AREA_MARKS = ("confetti", "rain", "snow", "petals", "bubbles")
 MOVE_S = {"toss": 0.5, "drop": 0.35, "hand": 0.45, "tip": 0.3, "leave": 0.3, "enter": 0.35}
 STAGE: dict = {
@@ -103,7 +110,7 @@ STAGE: dict = {
     "words": {"zone": [0.13, 0.25], "font": "display", "size": 84, "min": 64, "frame": 5, "tilt": 3},
     "tag": {"size": 76, "sub": 48, "fill": "accent"}, "stamp": {"size": 120, "color": "accent"},
     "note": {"size": 40}, "title": {"size": 110},
-    "name_tags": True, "tag_for": 2.0, "nods": True, "mouths": "shut",
+    "name_tags": True, "tag_for": 2.0, "nods": True, "mouths": "shut", "drift": False,
 }
 _NO_SPACE = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
                        r"\uf900-\ufaff\uff66-\uff9f]")
@@ -944,6 +951,11 @@ class Build:
         self._auto_tags()
         self._words_room()
         self._words_clear()
+        if st.get("drift"):
+            for out in self.scenes:
+                self._moves(out)
+        for out in self.scenes:
+            self._marks_seen(out)
         self._rules()
         self._to_draw()
         self._drawn_things()
@@ -1955,6 +1967,87 @@ class Build:
                 c["x"], c["y"], c["z"] = self._wide(people, c["t"], nxt)
         self.cur["shots"] = cuts
 
+    def _moves(self, out: dict) -> None:
+        """A shot held HOLD_MOVE_S or longer with no word up pushes in slowly toward the heads it shows: every head
+        stays inside the safe area and every thing on stage on the canvas, or it does not move."""
+        safe, cap, W, H = self.profile.safe, self.profile.captions, self.W, self.H
+        cuts = sorted(out["shots"], key=lambda c: c["t"])
+        for i, c in enumerate(cuts):
+            u = next((d["t"] for d in cuts[i + 1:] if d["t"] > c["t"] + 1e-6), out["end"])
+            if u - c["t"] < HOLD_MOVE_S - 1e-6 or c.get("move"):
+                continue
+            # words sit on the screen, not on the picture: a tag or label up would slide off its head or thing, and a
+            # card or stamp up must stay clear of every head as the picture moves under it
+            up = [w for w in out["words"] if w["t"] < u and (w.get("until") or out["end"]) > c["t"]
+                  and not w.get("drop")]
+            if any(w["kind"] not in ("card", "stamp", "note") or w.get("x") is None or w.get("y") is None
+                   or not w.get("w") for w in up):
+                continue
+            times = [c["t"] + k * (u - c["t"]) / 4 for k in range(5)]
+            heads = [self.fig_at(p, t)["headbox"] for p in out["people"] for t in times
+                     if p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t) and t < p.get("exit_t", math.inf)
+                     and not any(w["t0"] - 1e-6 <= t < w["t1"] for w in p["walks"])]
+            if not heads or len(heads) < len(times) * len({p["key"] for p in out["people"]
+                                                            if p["on"] <= c["t"] + 1e-6}):
+                continue                # someone comes or goes while it holds: their walk is the change
+            items = []
+            for it in out["items"]:
+                for t in times:
+                    if it["t"] <= t and (it["leave"] is None or it["leave"] > t):
+                        px, py = self.pos_at(it, t)
+                        items.append((px - it["w"] / 2, py - it["h"], px + it["w"] / 2, py))
+            hx = (min(h[0] for h in heads) + max(h[2] for h in heads)) / 2
+            hy = (min(h[1] for h in heads) + max(h[3] for h in heads)) / 2
+            for k in PUSH:
+                z1 = min(SHOT_MAX_Z, c["z"] * k)
+                x1, y1 = self._fit(c["x"] + (hx - c["x"]) * 0.25, c["y"] + (hy - c["y"]) * 0.25, z1)
+                end = {"x": x1, "y": y1, "z": z1}
+                ok = all(safe.x <= self._screen(end, h[0], h[1])[0] and self._screen(end, h[2], h[3])[0]
+                         <= safe.x + safe.w and safe.y <= self._screen(end, h[0], h[1])[1]
+                         and self._screen(end, h[2], h[3])[1] <= cap.y for h in heads)
+                ok = ok and not any(self._screen(end, h[0], h[1])[0] < w["x"] + w["w"] / 2
+                                    and w["x"] - w["w"] / 2 < self._screen(end, h[2], h[3])[0]
+                                    and self._screen(end, h[0], h[1])[1] < w["y"] + w["h"] / 2
+                                    and w["y"] - w["h"] / 2 < self._screen(end, h[2], h[3])[1]
+                                    for w in up for h in heads)
+                # a thing shown at the start stays whole on screen
+                ok = ok and all(0 <= self._screen(end, b[0], b[1])[0] and self._screen(end, b[2], b[3])[0] <= W
+                                and 0 <= self._screen(end, b[0], b[1])[1] for b in items
+                                if 0 <= self._screen(c, b[0], b[1])[0] and self._screen(c, b[2], b[3])[0] <= W)
+                if ok and (z1 > c["z"] + 1e-3 or abs(x1 - c["x"]) + abs(y1 - c["y"]) > 0.01 * W):
+                    c["move"] = {"t1": u, "x": round(x1, 1), "y": round(y1, 1), "z": round(z1, 3)}
+                    break
+
+    def _marks_seen(self, out: dict) -> None:
+        """A mark by a head that a closer shot would put past the frame's edge goes to the head's other side; when
+        neither side is on screen it is left out with a warning, so it never counts as seen."""
+        cuts = sorted(out["shots"], key=lambda c: c["t"])
+        edge = MARK_EDGE * self.W
+        keep = []
+        for m in out["marks"]:
+            if m["area"] or m.get("fx") is None:
+                keep.append(m)
+                continue
+            t1 = m["until"] if m["until"] is not None else m["t"] + 1.0
+            # every framing on screen while it is up: the cut in force, later cuts, and where a push ends
+            seen = [self._cut_at(m["t"], out)] + [c for c in cuts if m["t"] < c["t"] < t1]
+            seen += [c["move"] for c in seen if c.get("move")]
+
+            def on(x: float) -> bool:
+                # the mark's own half width as the shot scales it, not only its centre
+                return all(max(edge, MARK_HALF * m["r"] * c["z"]) <= self._screen(c, x, m["y"])[0]
+                           <= self.W - max(edge, MARK_HALF * m["r"] * c["z"]) for c in seen)
+            # its own side, the other side, then a little nearer the head on either (a close shot)
+            d = m["x"] - m["fx"]
+            x = next((m["fx"] + k * d for k in (1, -1, 0.85, -0.85, 0.7, -0.7) if on(m["fx"] + k * d)), None)
+            if x is not None:
+                m["x"] = x
+                keep.append(m)
+            else:
+                self.warn(f'scene {out["id"]}: the {m["mark"]} mark of {m["of"]} at {_s(m["t"])} s lies off screen in '
+                          "the shot then, on either side of the head, so it is left out.")
+        out["marks"] = keep
+
     def _wide(self, people: dict, a: float, b: float) -> tuple[float, float, float]:
         """A wide frame for the span a..b of a scene: the whole canvas, or closer when its people stand small (a place
         sized for a tall thing): feet stay on the floor line over the captions, every top under the safe top, heads
@@ -2039,13 +2132,27 @@ class Build:
         x1, y1 = max(h[2] for h in heads), max(h[3] for h in heads)
         hh = max(h[3] - h[1] for h in heads)
         m = 0.35 * hh
+        # two heads side by side fill the safe width, as a good film's two-shot does; one head keeps air round it
+        mx = TWO_SHOT_AIR * hh if len(heads) > 1 else m
         third = 1 / 3 if shot == "close" else 0.25
+        safe = self.profile.safe
         # the heads fit inside the safe area's width, not only the canvas
-        fit_w = self.profile.safe.w / (x1 - x0 + 2 * m)
+        fit_w = safe.w / (x1 - x0 + 2 * mx)
         fit_h = self.H * third / ((y1 - y0) / 2 + m)
         z = max(1.0, min(z, fit_w, fit_h))
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        return cx, cy + self.H / z * (0.5 - third), z
+        cy += self.H / z * (0.5 - third)
+        if len(heads) > 1:
+            # centred on the safe area, which need not sit in the middle of the canvas
+            cx += (self.W / 2 - (safe.x + safe.w / 2)) / z
+            # feet just under or behind the captions read as cut off by them: they stand on the band's top instead,
+            # while the heads keep inside the safe top
+            cap, H = self.profile.captions, self.H
+            feet, top = H / 2 + (self.floor - cy) * z, H / 2 + (y0 - cy) * z
+            lift = feet - (cap.y - 0.01 * H)
+            if 0 < lift and feet < cap.y + cap.h + FEET_UNDER * H and top - lift >= safe.y:
+                cy += lift / z
+        return cx, cy, z
 
     def _thing_at(self, of: str, t: float) -> dict | None:
         items = [it for it in self.cur["items"] if it["prop"] == of and it["t"] <= t + 0.6
@@ -2655,7 +2762,15 @@ class Build:
                         f = self.fig_at(people[mk.of], t)
                         b = self._state(people[mk.of], t)
                         facing = (self.story.cast[people[mk.of]["cast"]].facing == "right") != b["flip"]
-                        x, y = f["x"] + (0.12 if facing else -0.12) * f["h"], f["head"] + 0.04 * f["h"]
+                        hb = f["headbox"]
+                        # by the head, not the drawing's middle (a leaning pose, a thing held out)
+                        mid = (hb[0] + hb[2]) / 2 if hb[2] - hb[0] < 0.3 * f["h"] else f["x"]
+                        x, y = mid + (0.12 if facing else -0.12) * f["h"], f["head"] + 0.04 * f["h"]
+                        if mk.mark == "resolve":
+                            # a glint by the eye, out past the head box so it never reads as part of a hat
+                            half = min((hb[2] - hb[0]) / 2, 0.15 * f["h"])
+                            x = mid + (1 if facing else -1) * (half + 0.1 * f["h"])
+                            y = hb[1] + 0.55 * (hb[3] - hb[1])
                         if mk.mark in ("question", "exclaim"):
                             # beside the head and clear of a hat brim, never on it
                             hb = f["headbox"]
@@ -2688,7 +2803,11 @@ class Build:
                     self.err(f'{place}: "{mk.mark}" needs "of" (a person or prop) or "at" (a slot, with "level").')
                     continue
             out.append({"mark": mk.mark, "t": t, "until": until, "every": every, "x": x, "y": y, "area": area,
-                        "r": 0.18 * self.fig_h})
+                        "r": 0.18 * self.fig_h, "of": None if area or mk.of not in people else mk.of,
+                        # the head's middle, the axis a mark is mirrored about
+                        "fx": None if area or mk.of not in people else
+                        (f["headbox"][0] + f["headbox"][2]) / 2 if f["headbox"][2] - f["headbox"][0] < 0.3 * f["h"]
+                        else f["x"]})
 
     # ---------------------------------------------------------- the rules over the whole film
     def _rules(self) -> None:
@@ -3474,7 +3593,9 @@ class Build:
                     "furniture": [{k: f[k] for k in ("kind", "x0", "x1", "y", "rows", "rows_y")}
                                   for f in sset["furniture"]]},
                 "people": people, "items": items,
-                "shots": [{"at": T(c["t"]), "x": _r(c["x"]), "y": _r(c["y"]), "z": round(c["z"], 3)}
+                "shots": [{"at": T(c["t"]), "x": _r(c["x"]), "y": _r(c["y"]), "z": round(c["z"], 3),
+                           **({"to": {"x": _r(c["move"]["x"]), "y": _r(c["move"]["y"]), "z": c["move"]["z"]},
+                               "until_at": T(c["move"]["t1"])} if c.get("move") else {})}
                           for c in out["shots"]],
                 "ground": out.get("ground"),
                 "words": words,

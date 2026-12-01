@@ -45,8 +45,8 @@ export type StoryScene = {
   set: StorySet | null;
   people: StoryPerson[];
   items: StoryItem[];
-  /** hard cuts; the first is the scene's own wide start (z 1, centre) */
-  shots: { at: number; x: number; y: number; z: number }[];
+  /** hard cuts; the first is the scene's own wide start (z 1, centre); a held one may push in `to` by `until_at` */
+  shots: { at: number; x: number; y: number; z: number; to?: { x: number; y: number; z: number }; until_at?: number }[];
   /** the stage's own ground: a tint from y to the bottom edge (a blank plate floor, a plate that stops short, a bare
    *  scene), with a drawn edge line when `edge`; `wash` tints the backdrop above it (a blank upper half) */
   ground?: { y: number; wash: boolean; edge: boolean } | null;
