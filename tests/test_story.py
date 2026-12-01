@@ -517,7 +517,8 @@ def test_write_compiles_into_story_tracks_that_resolve_to_frames(ws):
     beats = props["story"]["scenes"][0]["people"][0]["beats"]
     assert [b["at"] for b in beats] == [0, round(0.793 * 30)]
     shots = props["story"]["scenes"][0]["shots"]
-    assert shots[0]["z"] == 1.0 and isinstance(shots[1]["at"], int) and shots[1]["z"] == 1.8
+    # the opening wide comes a little closer on a person drawn under WIDE_FILL of the frame
+    assert 1.0 <= shots[0]["z"] < 1.1 and isinstance(shots[1]["at"], int) and shots[1]["z"] == 1.8
     assert all(isinstance(s["at"], int) for s in props["story"]["scenes"])
     sfx = next(t for t in doc["tracks"] if t["id"] == "story_sfx")["clips"][0]
     assert sfx["asset"] == "sfx_pop" and sfx["dur"] == 0.4

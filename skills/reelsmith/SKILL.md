@@ -40,6 +40,20 @@ them in order:
 7. Patch the remaining scenes, then `preview`, `check`, `render(draft=true)` and `render`. Look at the render's
    sheets, fix, render again, and `note` what you learned.
 
+A film directed from a screenplay (`story(project, "direct", script={...})`) also asks you to look harder, and
+each ask says exactly what to answer: before any drawing, the storyboard's two weakest lines (rewrite them or keep
+them with a reason), and every line the tool's measures name (the lead alone too long, one picture over and over,
+no bubble, mark or card where the narration has a thought, surprise or number, an ending that shows the opening
+again): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
+measures weak); once everything is drawn, the comparison sheets (a row per person, per thing, the places:
+answer per row with the drawing id that differs or "same: <two things you checked>") and the weakest drawings, which
+the tool draws again and shows before and after for you to pick; after the first render, the line sheets (every
+picture beside its line and plan: answer per sheet with a picture id) and the weakest moments, changed before the
+next render. Answers that do not point at an id, or are the same for every row, are refused. What code can measure
+(clothes colour, see-through or doubled drawings, a thing's size against people) it mends (originals kept, `"undo"`
+puts one back), draws again, or asks about by name; a pick never undoes a measured fault. A long comparison comes in
+parts of six sheets.
+
 ## Everything else: the editor
 
 For the user's footage, a film from a script, components, or anything a story cannot say, call `manual(project)`

@@ -703,7 +703,11 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
     if rep.get("ok"):
         watched = _watched(root, text)
         ask = _mod("picplan").after_render(root)
-        return ToolResult(f"{watched}\n{ask}", watched.ok) if ask else watched
+        if not ask:
+            return watched
+        # the line sheets the ask names come before the review sheets, so they are the pictures sent first
+        head = str(text)
+        return ToolResult(f"{head}\n{ask}{str(watched)[len(head):]}", watched.ok)
     if rep.get("rejected_film"):
         return _watched(root, ToolResult(f"{text}\nThe sheets below are of the rejected cut, not of out/film.mp4.",
                                          False), rep["rejected_film"])
@@ -1319,10 +1323,10 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
           script: dict | str | None = None, answers: dict | str | None = None) -> str:
     """Make the film. "direct": script = the screenplay (per line: part, link, pictures: one every 1.5-2 s, who is
     seen doing exactly what, holding what, where); the director checks the plan, writes story.json and compiles it
-    (no script: the saved one). Fix what it names. "plan": the drawing calls, in two steps. "looked": answers =
-    {drawing id: "ok: <what it shows>", what is wrong, or "skip: <why>"} for step 1. "seen": {sheet: "nothing:
-    ...", a problem, "keep: <why>"} after a render. Adjust story.json: "read"; "write" (story = the whole file); "patch" (scene = one scene by
-    "id"; cast, sets, props merge, null removes); "schema", "script_schema".
+    (no script: the saved one); answers: its storyboard's weakest lines. "plan": the drawing calls. "looked":
+    answers for step 1, the comparison sheets ("weakest" too), the before/after picks. "seen": per line sheet, by
+    picture id, and "weakest". Each result says what to answer. Adjust story.json: "read"; "write"
+    (story = the whole file); "patch" (scene = one scene by "id"; cast, sets, props merge, null removes); "schema".
     Anchors: "4" line 4 starts, "4:never" when "never" is said, "4.end", each +/- seconds.
     Example: story(p, "direct", script={"cast": {...}, "sets": {...}, "things": {...}, "lines": [{"n": 1, "part":
     "hook", "pictures": [{"where": "inn", "who": "ann", "does": "slams the key on the table, glaring", "holds":
@@ -1335,15 +1339,24 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
     if action == "script_schema":
         return json.dumps(_mod("direct").schema(), ensure_ascii=False, indent=1)
     if action == "direct":
-        return _story_direct(root, script)
+        return _story_direct(root, script, _story_obj(answers, "answers") if answers is not None else None)
     if action in ("looked", "seen"):
         given = _story_obj(answers, "answers") if answers is not None else None
         if not given:
             raise ToolInputError('answers={...} is needed: "looked" takes {"<drawing id>": "ok" or what is wrong}, '
                                  '"seen" takes {"1": "nothing" or what is wrong, ...} per review sheet')
-        PP = _mod("picplan")
+        PP, F = _mod("picplan"), _mod("refine")
         if action == "seen":
             text, ok = PP.seen(root, given)
+            return ToolResult(text, ok)
+        # once step 1 is done, "looked" answers the comparison (a redrawn step 1 picture does not reopen step 1)
+        if PP._read(root, PP.DRAW_STATE).get("done") and \
+                ((F._state(root).get("compare") or {}).get("status") or F.compare_due(root)):
+            def redirect():
+                res = _story_direct(root, None)
+                return _lines(str(res).splitlines(), 40), res.ok
+
+            text, ok = F.compare_answer(root, given, lambda items: draw_many(project, items), redirect)
             return ToolResult(text, ok)
         text, ok = PP.looked(root, given, _plan_prompts(root))
         return ToolResult(text, ok)
@@ -1385,14 +1398,46 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
             rows.append(rep.r7())
         elif not rep.todraw:
             rows.append("Everything is drawn.")
-        return ToolResult(_lines(rows, 120), not rep.errors)
+        F = _mod("refine")
+        wait = F.screenplay_wait(root)
+        if wait:
+            rows.append(wait)
+        elif not rep.errors and F.compare_due(root, rep):
+            rows.append(F.compare_ask(root))
+        return ToolResult(_lines(rows, 160), not rep.errors)
     raise ToolInputError(f'action {action!r}: one of "direct", "read", "write", "patch", "plan", "looked", "seen", '
                          '"schema", "script_schema"')
 
 
-def _story_direct(root: Path, script) -> ToolResult:
+def _story_direct(root: Path, script, answers: dict | None = None) -> ToolResult:
     """Check the screenplay, stage it as story.json and compile it; a refused screenplay leaves story.json as it
-    was."""
+    was. Before the first drawing it asks for the storyboard's weakest lines; once all is drawn, for the
+    comparison."""
+    res = _story_direct_only(root, script)
+    if res.ok:
+        _mod("refine").redirect_done(root)
+    if not res.ok or not _mod("picplan").picture_mode(root):
+        return res
+    F = _mod("refine")
+    data, _ = _mod("direct").read(root)
+    rows, ok = [str(res)], res.ok
+    if answers and F.screenplay_wait(root):
+        why = F.screenplay_answer(root, data or {}, answers)
+        if why:
+            rows += [f"The storyboard answer is not taken: {why}", F.screenplay_ask(root, data or {}, fresh=False)]
+            ok = False
+        else:
+            rows.append("The storyboard's weakest lines are answered: draw step 1.")
+    elif F.screenplay_due(root):
+        rows.append(F.screenplay_ask(root, data or {}))
+    elif F.screenplay_wait(root):
+        rows.append(F.screenplay_ask(root, data or {}, fresh=False))
+    elif F.compare_due(root):
+        rows.append(F.compare_ask(root))
+    return ToolResult(_lines(rows, 200), ok)
+
+
+def _story_direct_only(root: Path, script) -> ToolResult:
     S, R = _mod("story"), _mod("direct")
     if script is None:
         data, why = R.read(root)

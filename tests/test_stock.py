@@ -27,6 +27,10 @@ def plate(blank=False, size=(1024, 1536)) -> Image.Image:
         for k in range(4):
             d.rectangle([40 + k * w // 4, int(0.12 * h), 40 + k * w // 4 + w // 8, int(0.34 * h)], fill=(200, 80, 60),
                         outline=(20, 20, 20), width=6)
+        # things close beside where the heads stand, clear of the middle where the bodies stand
+        for x0, x1 in ((0.12, 0.29), (0.71, 0.88)):
+            d.rectangle([int(x0 * w), int(0.08 * h), int(x1 * w), int(0.47 * h)], fill=(214, 160, 60),
+                        outline=(20, 20, 20), width=6)
         d.rectangle([0, int(0.5 * h) + 3, w, h], fill=(222, 196, 158))
     return im
 

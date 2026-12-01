@@ -98,8 +98,9 @@ def test_a_picture_plan_is_staged_picture_by_picture(stage):
     assert row["hold_asset"] == "key" and row["style_ref_asset"] == "ann_sheet"
     # a picture with someone faces right and is drawn turned that way
     assert story["cast"]["bob"]["views"][scenes["l3"]["people"]["bob"]["pose"]] == "three-quarter"
-    # every picture is a mid shot of its people; the name tag comes on the word that names the person
-    assert scenes["l2"]["shots"][0]["shot"] == "mid"
+    # a place seen for the first time opens wide, then every picture is a mid shot of its people; the name tag
+    # comes on the word that names the person
+    assert [s["shot"] for s in scenes["l2"]["shots"]] == ["wide", "mid"]
     assert all(p.get("tag") is False for sc in scenes.values() for p in sc["people"].values())
     tags = [w for sc in scenes.values() for w in sc.get("words", []) if w["kind"] == "tag"]
     assert {w["of"] for w in tags} == {"ann", "bob"}
@@ -209,6 +210,21 @@ def test_a_picture_word_not_in_the_line_and_a_late_picture_without_on(stage):
     script = plan()
     ln(script, 2)["pictures"].append({"on": "unicorn", "who": "ann", "does": "wipes flour off her nose"})
     assert "is not in line 2" in errors(stage, script, "unicorn")
+
+
+def test_a_picture_cut_off_too_soon_and_a_bubble_that_shows_nothing_are_refused(stage):
+    script = plan()
+    ln(script, 2)["pictures"][1]["on"] = "ago"
+    err = errors(stage, script, "leaves picture 1 on screen")
+    # the fix names a word late enough
+    assert "under 0.8 s: start picture 2 on" in err and '"ago"' in err
+    script = plan()
+    ln(script, 5)["pictures"][0]["bubble"] = "x"
+    assert "too short to draw" in errors(stage, script, '"bubble": "x"')
+    script = plan()
+    script["cast"]["crowd"] = json.loads("{" + P.GROUP_EXAMPLE + "}")["crowd"]
+    ln(script, 5)["pictures"][0].update({"who": "crowd", "does": "gawk at the shop door", "bubble": "a loaf of bread"})
+    assert "no bubble fits beside it" in errors(stage, script, "crowd is a group")
 
 
 # ------------------------------------------------------------------ drawing in two steps
@@ -645,6 +661,19 @@ def test_words_of_how_the_hands_move_are_not_things_and_the_fix_names_the_noun()
     # a possessive names a thing as an article does; the noun names it, never a word after it
     assert P.objects("checks his silver watch", allowed) == ["silver watch"]
     assert P.objects("waves the torn flags of", allowed) == ["torn flags"]
+    # a preposition ends the phrase: "statue before" is never a thing called "before"
+    assert P.objects("stands beside the finished statue before the doorway", {"statue", "doorway"}) == []
+
+
+def test_a_drawing_added_after_step_one_is_listed_and_never_waits_on_it(stage):
+    d = direct(stage, plan())
+    state = json.loads((stage / P.DRAW_STATE).read_text(encoding="utf-8"))
+    state["done"] = True
+    (stage / P.DRAW_STATE).write_text(json.dumps(state), encoding="utf-8")
+    rep = S.build(stage, d.story)
+    steps = "\n".join(P.plan_steps(stage, rep) or [])
+    # step 1 files drawn again later (a comparison's redraw) leave the answers older than the files
+    assert "After step 1" not in steps and "Step 2 of 2" in steps and 'draw_many(p, [{"id": "' in steps
 
 
 def test_an_object_not_in_things_offers_rewriting_does_first(stage):
@@ -804,7 +833,7 @@ def test_with_a_look_a_group_is_drawn_wide_as_its_different_people():
     assert one[0]["size"] == "2:3" and "group" not in one[0]["prompt"]
 
 
-def test_a_place_is_drawn_with_a_narrow_plain_band_where_the_heads_stand_and_a_full_wall_round_it(stage):
+def test_a_place_is_drawn_with_a_small_plain_patch_behind_the_heads_and_its_things_close_round_it(stage):
     from reelsmith.providers.draw import plate_heads
     d = direct(stage, plan())
     assert d.errors == [], d.errors
@@ -813,11 +842,13 @@ def test_a_place_is_drawn_with_a_narrow_plain_band_where_the_heads_stand_and_a_f
     top, bottom = b.head_band()
     assert 0.1 < top < bottom < 0.4
     prompt = rep.prompts["street_plate"]["prompt"]
-    assert plate_heads(top, bottom) in prompt and "nothing hangs on or is set into the wall" in prompt
-    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both ends of that stretch" in prompt
-    assert "across the middle half" in prompt and "ends above it" in prompt
+    assert plate_heads(top, bottom) in prompt and "nothing hung on or set into the wall" in prompt
+    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "across the middle fifth" in prompt
     # the wall runs on behind the heads: never a blank patch
-    assert "unbroken across the whole wall" in prompt and "never a blank" in prompt and "is plain" not in prompt
+    assert "runs on unbroken behind the people" in prompt and "never a blank" in prompt
+    # the trade's things close beside the heads, in the accent colours, and one large thing at one side
+    assert "at shoulder to head height" in prompt and "trade and time" in prompt and "accent colours" in prompt
+    assert "one large thing stands at one side" in prompt and len(prompt) <= 3200
 
 
 def test_one_person_whose_who_mentions_others_is_never_made_a_group(stage):

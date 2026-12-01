@@ -13,10 +13,14 @@ PICTURES_LINE = "(look at these pictures, sent with this result, before the next
 # tools that make or show pictures; listings (assets, describe, check, stock without a name) only name them
 PICTURE_TOOLS = {"preview", "render", "review", "draw", "draw_many", "animate", "tween", "parallax", "capture",
                  "import_asset", "take", "frames", "scenes", "stock", "run_script"}
+STORY_PICTURES = {"direct", "plan", "looked", "seen"}
 
 
 def shows_pictures(name: str, args: dict | None) -> bool:
     """Whether a call of tool `name` with `args` sends the pictures its result names."""
+    if name == "story":
+        # the comparison, pick and line sheets a story result names are its pictures
+        return str((args or {}).get("action") or "").strip().lower() in STORY_PICTURES
     return name in PICTURE_TOOLS and (name != "stock" or bool(str((args or {}).get("name") or "").strip()))
 
 

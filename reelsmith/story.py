@@ -75,8 +75,13 @@ LOOK_KEEP = (0.4, 3.0)         # a thing drawn with someone keeps this share of 
 THING_STEP = 1.6               # a thing's size against the head, off its other drawings by more than this
 SCALE_STEP = 1.6               # a person's drawn size between pictures in one place
 SCREEN_STEP = 3.0              # and on screen, a wide-to-close cut included
-WIDE_FILL = 0.42               # of the frame height: a wide shot of people standing smaller comes this close
+WIDE_FILL = 0.46              # of the frame height: a wide shot of people standing smaller comes this close
 WIDE_MAX_Z, WIDE_MIN_Z = 1.6, 1.04
+# head to feet as a share of the frame: a mid or close shot of people standing small comes this close (a good film's
+# mid shots show people at 0.55-0.65 of the height, its close-ups at about 0.8)
+SHOT_FILL = {"mid": 0.6, "close": 0.8}
+SHOT_MAX_Z = 2.6
+SMALL_SHARE, SMALL_RUN_S = 0.45, 5.0   # people under this share of the frame this long read as a film of wide shots
 K_BESIDE = 2.2                 # the same, for a drawing that also holds a tall thing
 K_RANGE = (0.5, 1.6)        # a pose scaled further than this to match heads has its head misread
 # the words a drawing of a person was made from, as its note keeps them (stock CAST_SHEET, CAST_WHO, GROUP_*)
@@ -202,6 +207,7 @@ class OnStage(_M):
     enter: Optional[Enter] = None
     exit: Optional[Exit] = None
     tag: Optional[bool] = None
+    crop: bool = False          # the thing drawn with them may run past the top: only the head limits the frame
 
 
 class Beat(_M):
@@ -1028,6 +1034,14 @@ class Build:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the furniture only near the "
                       "left and right edges, the middle clear up to head height and the wall behind it only its own surface, "
                       "light (no door, window or ornament there).")
+        elif problem and "beside the heads is bare" in problem and "blank" not in problem \
+                and "nearly empty" not in problem and "around where people stand" not in problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the things of the place's "
+                      "trade and time close around the heads (from a quarter to two fifths and from three fifths to "
+                      "three quarters of the width, shoulder to head height), several in the accent colours, and one "
+                      "large thing at one side; only a small patch right behind the heads plain: "
+                      f'draw_many(p, [{{"id": "{plate}", "fix": "things close beside the heads, in the accent '
+                      'colours"}]).')
         elif problem and "is bare" in problem and "blank" not in problem and "nearly empty" not in problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the place's things on the "
                       "wall around the people (shelves, wares, pictures at both sides from chest height up and above "
@@ -1459,7 +1473,7 @@ class Build:
         a, b = self.spans[n]
         p = {"key": key, "cast": cast, "x": x, "size": on.size, "mirror": on.mirror, "idle": on.idle,
              "beats": [], "nods": [], "walks": [], "on": a, "off": None, "enter": None, "exit": None,
-             "tag": on.tag, "slot": on.at, "enter_on": on.enter.on if on.enter else None,
+             "tag": on.tag, "crop": on.crop, "slot": on.at, "enter_on": on.enter.on if on.enter else None,
              "exit_on": on.exit.on if on.exit else None}
         flip = on.mirror
         if on.enter:
@@ -1865,6 +1879,10 @@ class Build:
                         continue
                     if not all(self.on_stage(people[k], t, f"{place} of {k}") for k in whom):
                         continue
+                    if not sh.zoom and sh.shot in SHOT_FILL:
+                        # people standing small (a place sized for a tall thing) are framed as close as anyone else
+                        tall = max(self.floor - self.fig_at(people[k], t)["head"] for k in whom)
+                        z = max(z, min(SHOT_MAX_Z, SHOT_FILL[sh.shot] * self.H / max(1.0, tall)))
                     # two or more: each head wherever its poses take it while the shot lasts
                     boxes = [self.head_over(people[k], t) if len(whom) > 1 else self.fig_at(people[k], t)["headbox"]
                              for k in whom]
@@ -1955,8 +1973,14 @@ class Build:
                     continue
                 f = self.fig_at(p, t)
                 tall = max(tall, self.floor - f["head"])         # as seen: head top to feet
-                top, x0, x1 = min(top, f["top"], f["head"]), min(x0, f["left"]), max(x1, f["right"])
-                hx0, hx1 = min(hx0, f["headbox"][0]), max(hx1, f["headbox"][2])
+                hb = f["headbox"]
+                if p.get("crop"):
+                    # the thing drawn with them may run off: the frame holds the head and the body under it
+                    reach = hb[2] - hb[0]
+                    top, x0, x1 = min(top, f["head"]), min(x0, hb[0] - reach), max(x1, hb[2] + reach)
+                else:
+                    top, x0, x1 = min(top, f["top"], f["head"]), min(x0, f["left"]), max(x1, f["right"])
+                hx0, hx1 = min(hx0, hb[0]), max(hx1, hb[2])
             for it in self.cur["items"]:
                 if it["t"] <= t + 1e-6 and (it["leave"] is None or it["leave"] > t):
                     px, py = self.pos_at(it, t)
@@ -2268,6 +2292,8 @@ class Build:
                 if spots:
                     break
             if not spots:
+                spots = self._tag_room(row, p, t, until, avoid, dims)
+            if not spots:
                 continue
             if until - t >= min(tag_for, TAG_MIN_S) - 1e-6:
                 row["t"], row["until"], row["x"], row["y"], row["spots"] = t, until, *spots[0], spots
@@ -2287,6 +2313,40 @@ class Build:
             row["t"], row["until"], row["x"], row["y"], row["spots"] = t, until, *spots[0], spots
             self.warn(f'{row["place"]} "{row["text"]}": the tag is up only {until - t:.1f} s before the next cut, too '
                       f'short to read a name and a role: put the cut later, or the tag on an earlier word.')
+
+    def _tag_room(self, row: dict, p: dict, t: float, until: float, avoid: list, dims: list) -> list:
+        """A closer shot with no room for a name tag makes it: the frame moves (never past the canvas) so the head
+        sits lower or to one side, every head on stage kept whole in the safe area; the tag takes that room."""
+        cut = self._cut_at(t)
+        if cut["z"] < 1.05 or not any(c is cut for c in self.cur["shots"]):
+            return []
+        safe, cap, z = self.profile.safe, self.profile.captions, cut["z"]
+        low = min(safe.y + safe.h, cap.y)
+        times = [t, max(t, until - 0.05)]
+        heads = [self.fig_at(q, u)["headbox"] for q in self.cur["people"] for u in times if self._up(q, u)]
+        f = self.fig_at(p, t)
+        _, _, w0, h0 = dims[0]
+        # the head moves down by up to two tags' height, or aside by up to one tag's width, the smallest move first
+        moves = sorted({(sx * kx * w0, ky * h0) for kx in (0, 0.5, 1.0) for ky in (0, 0.5, 1.0, 1.5, 2.0)
+                        for sx in (1, -1)} - {(0, 0)}, key=lambda m: math.hypot(*m))
+        for mx, my in moves:
+            nx, ny = self._fit(cut["x"] - mx / z, cut["y"] - my / z, z)
+            trial = {**cut, "x": nx, "y": ny}
+            ok = True
+            for hb in heads:
+                (a, b), (c, d) = self._screen(trial, hb[0], hb[1]), self._screen(trial, hb[2], hb[3])
+                if a < safe.x or c > safe.x + safe.w or b < safe.y or d > low:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            for size, sub, w, h in dims:
+                row["size"], row["sub_size"], row["w"], row["h"] = size, sub, w, h
+                spots = self._tag_spots(row, f, trial, times, avoid)
+                if spots:
+                    cut["x"], cut["y"] = nx, ny
+                    return spots
+        return []
 
     def _up(self, p: dict, t: float) -> bool:
         return p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t) and t < p.get("exit_t", math.inf)
@@ -2788,6 +2848,11 @@ class Build:
                         said.add((p["key"], "head"))
                         self.warn(f"scene {out['id']}: {p['key']}'s head sits under the platform's UI above the safe "
                                   f"area ({safe.y - f['head']:.0f} px): give it a smaller \"size\".")
+                    k = self.subject_fit(p, f, t)
+                    if k < 1 and self.profile.ui and (p["key"], "subject") not in said:
+                        said.add((p["key"], "subject"))
+                        self.warn(f"scene {out['id']}: {p['key']}'s drawing runs past the safe area (a head or the "
+                                  f"thing drawn with them under the platform's UI): needs size x{k:.2f}.")
                 floor_items = []
                 for it in out["items"]:
                     if it["level"] in ("floor", "waist") and it["t"] <= t and (it["leave"] is None or it["leave"] > t) \
@@ -2814,6 +2879,76 @@ class Build:
                                      f"({self._where(pb['slot'] if pb else None, sb)}, {sb[0] / self.W:.2f}-"
                                      f"{sb[1] / self.W:.2f}) overlap by {share * 100:.0f} %: move {mk} to a free slot: "
                                      f"{', '.join(free) or 'none (use a smaller size or fewer people)'}.")
+
+    def frame_use(self) -> list[dict]:
+        """Per cut of the built film: how much of the height between the safe top and the captions its people and
+        things fill on screen ("used"), and the share of the frame left under the lowest of them ("under")."""
+        safe, cap, H = self.profile.safe, self.profile.captions, self.H
+        rows = []
+        for out in getattr(self, "scenes", []):
+            shots = sorted(out.get("shots") or [], key=lambda c: c["t"])
+            for i, c in enumerate(shots):
+                t = c["t"] + 0.3
+                tops, bots, tall = [], [], []
+                for p in out["people"]:
+                    if p["on"] <= t and (p["off"] is None or p["off"] > t):
+                        f = self.fig_at(p, t)
+                        tops.append(self._screen(c, f["left"], f["top"])[1])
+                        bots.append(self._screen(c, f["left"], self.floor)[1])
+                        tall.append((self.floor - f["head"]) * c["z"] / H)
+                for it in out["items"]:
+                    if it["t"] <= t and (it["leave"] is None or it["leave"] > t):
+                        px, py = self.pos_at(it, t)
+                        tops.append(self._screen(c, px, py - it["h"])[1])
+                        bots.append(self._screen(c, px, py)[1])
+                if not tops:
+                    continue
+                lo, hi = max(min(tops), safe.y), min(max(bots), cap.y)
+                end = shots[i + 1]["t"] if i + 1 < len(shots) else out.get("end", c["t"])
+                rows.append({"t": round(c["t"], 2), "end": round(end, 2), "scene": out["id"], "kind": c["kind"],
+                             "z": c["z"], "used": round(max(0.0, hi - lo) / (cap.y - safe.y), 3),
+                             "under": round((H - max(bots)) / H, 3),
+                             # the tallest person on screen, head to feet, as a share of the frame
+                             "person": round(max(tall), 3) if tall else None})
+        return rows
+
+    def small_people(self) -> list[dict]:
+        """Stretches of the film, SMALL_RUN_S or longer, in which every person on screen stands under SMALL_SHARE of
+        the frame: {"t0", "t1", "scenes"}."""
+        out, run = [], None
+        for r in sorted(self.frame_use(), key=lambda r: r["t"]):
+            if r["end"] - r["t"] < 1e-6:
+                continue
+            small = r["person"] is not None and r["person"] < SMALL_SHARE
+            if small and run is not None and r["t"] - run["t1"] < 0.05:
+                run["t1"] = r["end"]
+                run["scenes"] += [r["scene"]] if r["scene"] not in run["scenes"] else []
+            elif small:
+                run = {"t0": r["t"], "t1": r["end"], "scenes": [r["scene"]]}
+                out.append(run)
+            elif r["person"] is not None:
+                run = None
+        return [s for s in out if s["t1"] - s["t0"] >= SMALL_RUN_S - 1e-6]
+
+    def subject_fit(self, p: dict, f: dict, t: float) -> float:
+        """How much smaller a person must stand (about their feet) so what matters in their drawing stays in the safe
+        area: every head, and the whole drawing when a thing is drawn with them or it is several people; 1 when it
+        fits."""
+        safe, m = self.profile.safe, 0.01 * self.H
+        person = self.story.cast.get(p["cast"])
+        pose = self._state(p, t).get("pose")
+        whole = person is not None and (person.group or person.pair or (pose in person.beside and not p.get("crop")))
+        top = f["top"] if whole else f["headbox"][1]
+        x0, x1 = (f["left"], f["right"]) if whole else (f["headbox"][0], f["headbox"][2])
+        x = f["x"]
+        ks = [1.0]
+        if top < safe.y - 1 and self.floor - top > 0:
+            ks.append((self.floor - safe.y - m) / (self.floor - top))
+        if x0 < safe.x - 1 and safe.x < x and x - x0 > 0:
+            ks.append((x - safe.x) / (x - x0))
+        if x1 > safe.x + safe.w + 1 and x < safe.x + safe.w and x1 - x > 0:
+            ks.append((safe.x + safe.w - x) / (x1 - x))
+        return min(ks)
 
     def _things_edges(self) -> None:
         """Every thing stays on the canvas: where it appears and where each move lands."""
@@ -3142,7 +3277,6 @@ class Build:
         """A thing keeps one look: drawn with a person, it carries its own picture's colour and its size against the
         head as in the other drawings of it; a thing in the hand is joined to the person, not floating beside them."""
         from .providers.draw import loose_part, thing_in
-        sizes: dict[str, list[tuple[str, float]]] = {}
         for cid, person in self.story.cast.items():
             if person.group:
                 continue
@@ -3163,9 +3297,6 @@ class Build:
                         self.warn(f"{aid}: the {pid} in it does not look like its own picture ({got:.0%} of it in the "
                                   f"accent colours, its picture {want:.0%}): a blank or other stand-in. Draw {aid} "
                                   f'again (draw_many(p, [{{"id": "{aid}", "fix": "the {pid} exactly as its picture"}}])).')
-                    head = (self.picture(aid) or {}).get("headbox")
-                    if head and head[3] > head[1] and not person.pair:
-                        sizes.setdefault(pid, []).append((aid, (box[3] - box[1]) / (head[3] - head[1])))
                 elif person.holds.get(pose) and not person.pair:
                     loose = loose_part(path)
                     if loose is not None:
@@ -3173,15 +3304,40 @@ class Build:
                         self.warn(f"{aid}: the {tid} floats apart from the person (a piece at x {loose[0]:.2f}-"
                                   f"{loose[2]:.2f} not joined to the hands): draw {aid} again with the hand closed "
                                   f'round it (draw_many(p, [{{"id": "{aid}", "fix": "the {tid} in the hand"}}])).')
+        for aid, pid, k in self.odd_sizes():
+            self.warn(f"{aid}: the {pid} is drawn {k:.1f}x the size it has against the head in its other "
+                      f"drawings, so it jumps in size between pictures: draw {aid} again "
+                      f'(draw_many(p, [{{"id": "{aid}", "fix": "the {pid} as big as in its other pictures"}}])).')
+
+    def odd_sizes(self) -> list[tuple[str, str, float]]:
+        """(drawing, thing, how many times its usual size) for each drawing where a thing beside people stands at
+        another size against the head than in its other drawings; a drawing of two or several people is held to the
+        drawings of one (its head is the topmost one there)."""
+        from .providers.draw import head_of, thing_in
+        sizes: dict[str, list[tuple[str, float, bool]]] = {}
+        for cid, person in self.story.cast.items():
+            for pose in person.poses:
+                aid, pid = f"{cid}_{pose}", person.beside.get(pose)
+                entry = self.assets.get(aid)
+                if not pid or pid not in self.story.props or not self.has(aid) or not isinstance(entry, dict):
+                    continue
+                path = self.root / str(entry.get("path") or "")
+                box = thing_in(path) if path.is_file() else None
+                if box is None:
+                    continue
+                many = bool(person.group or person.pair)
+                head = head_of(path) if many else (self.picture(aid) or {}).get("headbox")
+                if head and head[3] > head[1]:
+                    sizes.setdefault(pid, []).append((aid, (box[3] - box[1]) / (head[3] - head[1]), many))
+        out = []
         for pid, rows in sizes.items():
-            if len(rows) < 3:
+            ones = sorted(r for _, r, many in rows if not many)
+            ref = ones if len(ones) >= 2 else sorted(r for _, r, _ in rows)
+            if len(rows) < 3 or not ref:
                 continue
-            mid = sorted(r for _, r in rows)[len(rows) // 2]
-            for aid, r in rows:
-                if not 1 / THING_STEP <= r / mid <= THING_STEP:
-                    self.warn(f"{aid}: the {pid} is drawn {r / mid:.1f}x the size it has against the head in its other "
-                              f"drawings, so it jumps in size between pictures: draw {aid} again "
-                              f'(draw_many(p, [{{"id": "{aid}", "fix": "the {pid} as big as in its other pictures"}}])).')
+            mid = ref[len(ref) // 2]
+            out += [(aid, pid, r / mid) for aid, r, _ in rows if not 1 / THING_STEP <= r / mid <= THING_STEP]
+        return out
 
     def _prop_path(self, pid: str) -> Path | None:
         prop = self.story.props.get(pid)

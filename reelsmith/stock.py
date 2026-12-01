@@ -496,8 +496,9 @@ def take(root: Path, refs, cast=None, provider=None) -> tuple[str, bool]:
             continue
         if pics[0]["id"] in blank:
             why = blank[pics[0]["id"]]
-            from .providers.draw import PLATE_CALM, PLATE_CLEAR, PLATE_WALL, plate_fix
+            from .providers.draw import PLATE_BESIDE, PLATE_CALM, PLATE_CLEAR, PLATE_WALL, plate_fix
             fixes = {PLATE_CALM: "keeps the paper showing, a pale sand floor and the accent colours on small things only",
+                     PLATE_BESIDE: "draws the place's things close beside the heads, in the accent colours",
                      PLATE_CLEAR: "keeps the middle of the floor and the wall behind it clear, furniture at the sides",
                      PLATE_WALL: "fills the wall around the people with the place's things, a small plain patch behind "
                                  "the heads"}

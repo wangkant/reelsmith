@@ -90,7 +90,9 @@ This is how specific a picture must be. A picture:
   `wall` or `table`.
 
 - **cast**: `name` is shown in a name tag on the picture where the narration first says it (else a word of `aka`), and
-  never earlier; keep `name` and `role` a word or two each, `"name": ""` for someone never named. `who` is one sentence
+  never earlier. A tag stays up at least 1.5 s (the lead's 2 s): the next cut waits for it, the shot moves to make
+  room beside or over the head, and a name said too near the end of the person's last scene gets no tag and a note
+  with the fix (say it earlier). Keep `name` and `role` a word or two each, `"name": ""` for someone never named. `who` is one sentence
   (age, time, place, clothes) every drawing of the person follows; the person wears the same clothes in every picture
   unless the picture says `wears`. Colours in `who` keep to the look's colours, and a thing the person holds is not also
   in their `who`. In a drawn look a person is hair or a hat, a beard and one garment, so the lead and anyone with a
@@ -137,7 +139,8 @@ This is how specific a picture must be. A picture:
 
 The screenplay is refused, with the exact fix, when the picture plan or the plot does not hold. The picture plan:
 a line without pictures; a picture on screen over 3 seconds ("add a picture with "on": "<a word>"..."); a picture under
-0.8 seconds (the message names as many `on` words as the picture needs); the same picture twice in a row; more than one
+0.8 seconds (the message names as many `on` words as the picture needs, or a later word for the next picture); a
+`bubble` of a word or two that shows nothing, or one on a group; the same picture twice in a row; more than one
 picture in ten that says nothing visible ("say what the hands and body do..."); an object named only in words; a hold
 on someone drawn alone; one place for over 40 % of the film (the message names the lines that move, the new place to
 add and the pictures to write it on); a thin or repeated place; a card that repeats the narration; a thing in two
@@ -151,8 +154,16 @@ how many lines and seconds its films have (`"lines": [16, 20]`, `"length_s": [55
 
 Once it passes, the director writes `story.json` and compiles it: a scene for each run of pictures in one place with
 the same people, one person in the middle or two facing each other, a drawing for every picture landing on its word
-with the thing drawn in the hands, mid shots on the people, a wide shot on a person beside a bubble or a thing and on
-one drawing of two, a nod halfway through a longer picture, name tags on the word that names the person. The people
+with the thing drawn in the hands, a nod halfway through a longer picture, name tags on the word that names the person.
+Shots follow a good film's rhythm by themselves: a place the film has not shown yet opens wide; most pictures are mid
+shots, the person about 0.6 of the frame's height however small they stand on the canvas; a reaction (a `mark`, or the
+first picture of a line that turns, `but` or `turn`) with empty hands is a close-up (about 0.8); a wide shot only where
+the picture needs it: a group, one drawing of two, a bubble or a thing beside the person, or a tall thing shown whole. A
+stretch of five seconds or more in which everyone stands under 45 % of the frame is staged closer once more; what stays
+small is named in a note with the fix (a picture of one person alone doing the line's act). One person in one place
+keeps about one size from scene to scene (at most 1.3 times bigger or smaller than where they were last seen there):
+a closer look comes from the camera, which zooms the place with them. A name tag with no room at the name moves to a
+picture of that person at most 6 s later; past that it is left out with the fix (say the name earlier). The people
 of a scene, alone, beside a thing or facing each other, stand where the wall round and behind every head and hat
 they show in the scene is quiet (no line, lamp, frame or coloured shape touching it or under it): moved together a
 little aside, or standing a little smaller, in one place for the whole scene; a person beside a thing or a bubble
@@ -161,20 +172,58 @@ only where the wall's lines meet its outline, in the one plain colour right by t
 lines stop short of the hat and nothing else is washed; an exclamation or question mark goes to the quiet side of
 the head. Two people keep their sides from cut to cut; someone who walks in or off walks in or off, and a picture
 never shows an empty room: someone who walks in alone is already partly in frame on its first frame, and someone who walks off alone
-holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with
-nothing hung on or set into the wall where people stand (no door, window or frame behind a head or a body), the
-wall's own surface (bricks, stone courses, planks) running on behind them only a little lighter, and the wall full of
-the place's things round it; a plate whose wall is bare where people stand, or that shows a blank patch walled in
-by drawing (a blotch), is drawn again. Every drawing of a person is sized by their head, measured on their drawings
-without a thing beside them; a head that reads far off the rest is sized by height instead and named, and a person
-who changes size between pictures in one place is named with the drawing to look at. A place where a tall thing is
-drawn with someone (a block, a statue) stands everyone in it that much smaller, in every picture there, so the thing
-stays whole under the platform's top and nobody jumps in size; never under about 30 % of the frame, a very tall thing
-running up past the top instead, and a wide shot of people standing small comes closer (to about 40 %) with their
-feet kept over the captions. It says how many drawings the film needs and how many
+holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with a
+small patch of the wall's own surface (bricks, stone courses, planks) right behind the heads, nothing hung there, and
+the things of the place's trade and time close around it at shoulder to head height (shelves of wares, tools, framed
+pictures, a lamp, a curtain, a coat on a hook) with one large thing at one side, several in the look's two accent
+colours, so a mid shot always shows where the person is. A plate whose wall beside the heads is bare (over 30 % of it,
+head to chest height, without a drawn thing or colour), whose wall is bare where people stand, or that shows a blank
+patch walled in by drawing (a blotch), is drawn again with the fix for it. Every drawing of a person is sized by their
+head, measured on their drawings without a thing beside them; a head that reads far off the rest is sized by height
+instead and named, and a person who changes size between pictures in one place is named with the drawing to look at.
+A tall thing drawn with someone (a block, a statue) is shown whole where the film needs it: its first picture, a line
+that names it, the film's subject from the outcome on, a group with it. That picture is a scene of its own, seen wide,
+its people standing small enough to keep the thing under the platform's top (never under about 30 % of the frame);
+in every other picture the thing may run off the top of a mid shot, and only the heads and the safe area limit the
+size. A scene whose drawing still runs past the safe area (a head, a thing shown whole, or a group drawing past the
+safe width) stands smaller on its own, down to 70 % of its size. A wide shot of people standing small comes closer
+(to about 46 %) with their feet kept over the captions; under the captions the plate's floor runs on, as in any good
+film, since the platform's own words cover that band. It says how many drawings the film needs and how many
 drawing tries are left. A plan that needs more than the tries left, less a quarter of them (at most 15) kept for
 drawing again what comes out wrong, is refused: repeat a picture's exact `does` (the same person with the same words,
 `holds` and `wears` is one drawing), or use fewer people, places or things.
+
+The first time a screenplay passes, before anything of it is drawn, the result also shows a storyboard: one row per
+line with its part and link, the narration and each picture's who and does. Find the two weakest lines (where a
+picture shows least of what its line says, or the plot jumps) and direct again with them rewritten and the answer:
+`story(p, "direct", script={...}, answers={"4": "rewrote: he now carves the block with his mallet", "9": "keep: the
+handover is already on the word that says it"})`. "rewrote" is taken only when that line's pictures changed (who,
+does, holds, by, with, where, mark, bubble, card, stamp); "keep" needs a reason about what its pictures show (cast,
+thing and place ids alone say nothing), and each line is named once. Drawing is refused until then.
+
+Before that, the tool measures the storyboard against a good film and names weak lines itself, each with its
+picture as it is now and as it could be after (made from that line, `<...>` where your own words go):
+
+- **The lead alone too long**: a stretch with only the lead in the pictures longer than 20 s (a good film keeps it
+  to about 16 s: someone hands over, stops, watches or answers). The line in the middle of the stretch gets a
+  `"with"` of someone already seen, or a picture of a group added.
+- **One picture over and over**: one person with the same thing (`by` or `holds`) in the same place more than 4
+  times, the same `does` again in the same place, or the same `with` (the second person doing the same) pasted into
+  several lines. Each picture past the fourth is named, each with its own way out: a close look with a `mark`,
+  another thing in the hands, another person with them, or another place.
+- **Too little inner life**: fewer than a quarter of the lines carry a `bubble` (a few words of what it shows), a
+  feeling `mark`, a `card` or a `stamp` (a good film has one on about half). Lines whose narration has a thought, a
+  rumour, a surprise, a doubt or a number are named with the exact field: `"bubble"`, `"mark": "shock"`,
+  `"mark": "question"`, or the number said, as `"card"`. A mark counts on the picture its word falls in, and of its
+  kind: a shock on a surprise, a question on a doubt.
+- **The ending shows the opening again**: the last line ends on the hook's people in the hook's place with nothing
+  new (no other person, no other thing), or shows nothing else. Its last picture is named: the result, or someone's
+  reaction to how it ended.
+
+Every named line is answered "rewrote" once it is changed as its example shows. It is measured again: still weak the
+same way is refused with the fix again, and so is a picture whose hands are still on "it" after its thing was taken
+out. "keep" answers a named line only once the measures no longer name it. A plan in which the measures find nothing
+is asked only for its two weakest lines.
 
 ## 5. Draw in two steps
 
@@ -199,6 +248,58 @@ item to say what was wrong with its last drawing.
 
 Then direct again (`story(p, "direct")`): the director stages the film with the drawings.
 
+## 5b. Compare the drawings and draw the weakest again
+
+Once every drawing is there, `direct`, `plan` and `render` show the comparison sheets the tool makes (no drawing is
+spent on them): a row per person (the model sheet first, then every drawing of them at one scale), a row per thing
+(its own picture, then every drawing it is in, cut to it, on every sheet of the row), and the places. Render is
+refused until they are answered, one entry per row key the result lists. A comparison of more sheets than one result
+shows (six) is asked in parts: each part names its sheets and only its rows; `weakest` comes with the last part.
+
+```json
+{"perugia": "perugia_bends_lowers_painting: his cap is red, the sheet's is dark",
+ "poggi": "same: white beard, round spectacles",
+ "painting": "same: gold frame, smiling woman",
+ "attic": "same: sloping roof beam, small window",
+ "weakest": [{"id": "perugia_sits_shut_trunk", "wrong": "the trunk is drawn half his size",
+              "fix": "a trunk as high as his knees, him sitting on its lid"}, ...]}
+```
+
+- A person or a thing: the id of the drawing that differs and what differs (it is drawn again with that), or
+  `"same: "` and two things you checked, in the row's own words (drawing ids do not count); a difference in one
+  drawing goes after "but": `"same: brown coat, but bob_slams_door has a green hat"`. A sentence that says nothing
+  differs starts with "same:". A drawing the tool measured (a colour its model sheet does not have) is named with
+  that colour: `"perugia_grins: the orange is the gilt frame he holds"`.
+- A place: `"same: "` and two things you see on its plate, at least one its words do not name; or what is wrong (the
+  plate is drawn again).
+
+Before the sheets are made, code measures what eyes pass over: each person's clothes colour against their words
+(`who`) or, without a colour there, their model sheet, in every pose, pair and group drawing; clothes or a face left
+see-through; a drawing half see-through in patches (a doubled or faded cap, ghost hair); and a thing drawn with two
+or more people at another size against their heads than in its other drawings. The tool mends in the file only what
+it is sure of: clothes left paper white or grey on a person holding nothing, and see-through clothes on a person
+holding nothing (a held pane of glass or frame is clear by design). Each original is kept in `build/refine/mended`,
+shown beside its mend on `mended_sheet.png`, and put back with `"undo": {"<id>": "<what the mend broke>"}`. A
+saturated colour that may be a thing nobody named (a gilt frame, a trunk) is asked, not repainted; a held thing's own
+colours are never counted as clothes. A mend that changes how big the head reads (people are sized by it) is put
+back and the drawing is drawn again instead. When a model sheet and most of its drawings agree on a colour and the
+words say another, the result says so once and nothing is repainted: the film is consistent, and changing the words
+or drawing again both draw that person's sheet and every drawing again. Doubled drawings
+and a thing at the wrong size are drawn again with the tool's fix whatever the answers say, and come back on the pick
+sheet like the weakest.
+- `weakest`: the weakest drawings of the film (three from twelve drawings, fewer in a small film), each with what is
+  wrong and how it should be drawn.
+
+The tool draws them all again and shows a pick sheet, each BEFORE and AFTER side by side. Pick per pair:
+`{"perugia_sits_shut_trunk": "after: the trunk is knee high and he sits on it"}` or `"before: <what the new one
+broke>"`. Both drawings are measured again: a drawing measured wrong cannot be picked back over a new one that
+measures clean, and a new one with a fault the old one had not cannot be picked. A pair kept old gets one more round:
+a new `fix` in `weakest`, or `"keep: <why>"`. Then the film is directed again by itself; if that direct is refused,
+render waits until a direct goes through. When the drawing tries left cannot cover the redraws, the measured ones are
+drawn first, then the rest as named, up to the tries left; with none left `weakest` is a ranking (`{"id", "wrong"}`).
+A redraw that does not come out (a busy drawing service) waits: `{"retry": "now"}` draws it again, `{"skip":
+"<why>"}` goes on with the old drawings.
+
 ## 6. Read the plan
 
 The plan's table has a row per line: every line has a pose change, no hold over three seconds, a cut at least every
@@ -212,10 +313,16 @@ picture plan and direct again.
 
 ## 8. Check, render, and answer for every sheet
 
-Call `check(p)`, fix what it reports, then `render(p)`. Render watches the film and shows its review sheets. Look at
-every sheet at full size and answer for each in one sentence: `story(p, "seen", answers={"1": "nothing: the
-policeman searches the floor, then shrugs under the notice", "2": "the policeman stands with his back to Peruggia"})`.
-"nothing: " says what the sheet shows. Fix what you named from the picture itself: draw a drawing again
+Call `check(p)`, fix what it reports, then `render(p)`. Render watches the film and shows its line sheets first: per
+review sheet, every picture of the plan, named `line.picture` (`3.2`), as the frame from its middle beside its
+narration line and the plan's words for it. Per sheet, which picture does not show what its line and plan say?
+Answer for each sheet, naming a picture id on it: `story(p, "seen", answers={"1": "nothing: 3.2 the policeman
+searches the floor, then shrugs under the notice", "2": "5.1: the policeman stands with his back to Peruggia"})`. A
+"nothing" answer describes the picture the result names for that sheet. After the first render, also name the
+weakest moments of the film (two, three in a film of twenty pictures), not all from one line, and what changes in the
+picture (the person, the thing, the place, a size or a position): `"weakest": {"4.2": "he lifts the trunk lid, not
+stands beside it", "9.1": "..."}`; each is changed before the next render like a problem, or kept by its id:
+`"keep: 4.2 <why it stays>"`. Fix what you named from the picture itself: draw a drawing again
 (`draw_many(p, [{"id": "<its id>", "fix": "<what was wrong>"}])`), give a place its own plate, or change the picture
 row and direct again. The next render is refused until every sheet was answered, and refused again while a sheet you
 named has no drawing, place or picture row of its own changed. A sheet that cannot be fixed is answered again on its
@@ -341,7 +448,9 @@ A scene:
   describes it for its drawing.
 - **shots**: `wide`, `mid` or `close` on a person or a thing. Cut on a word, at least every two lines. A shot of a
   person frames the face: the whole head inside, the eyes about a third down (a held staff or sign never takes the
-  middle). `"of": ["ann", "bob"]` frames both heads, and a shot `"at"` a slot frames the heads standing there; the
+  middle); without a `zoom` it comes as close as the person needs to fill about 0.6 of the height (mid) or 0.8
+  (close), however small they stand. A person with `"crop": true` may have the thing drawn with them run off the top:
+  only the head keeps them inside the safe area. `"of": ["ann", "bob"]` frames both heads, and a shot `"at"` a slot frames the heads standing there; the
   zoom pulls back until every head fits, so stand two people on neighbouring slots for a close two-shot. A shot of a
   thing stands it just over the captions band with a strip of floor under it (a thing high on a wall sits at the top
   of the frame and the zoom drops); a mid or close shot that lays the captions across a thing is a warning.

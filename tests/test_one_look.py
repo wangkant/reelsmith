@@ -433,7 +433,7 @@ def test_a_drawing_of_two_is_drawn_again_once_either_one_s_sheet_is_newer(tmp_pa
     assert b.stale("pair1_tug")
 
 
-def test_a_place_with_a_tall_thing_stands_everyone_there_small_enough_to_keep_it_whole():
+def test_a_scene_that_shows_a_tall_thing_whole_stands_small_enough_to_keep_it_whole():
     from reelsmith import picplan as P
     tops = {"by": 100.0, "plain": 700.0}                 # floor 1200, platform top 200: room 1000
     bld = SimpleNamespace(floor=1200.0, profile=SimpleNamespace(safe=SimpleNamespace(y=200.0)),
@@ -441,13 +441,16 @@ def test_a_place_with_a_tall_thing_stands_everyone_there_small_enough_to_keep_it
     pic = lambda where, pose, by=None: SimpleNamespace(where=where, pose=pose, by=by, who="ann",  # noqa: E731
                                                        figure=None)
     st = P.Stager.__new__(P.Stager)
-    st.d = SimpleNamespace(b=bld, pics=[pic("yard", "by", "block"), pic("yard", "plain"), pic("street", "plain")])
-    st.caps, st._group = {}, lambda who: False
-    assert abs(st._cap("yard") - 1000 / 1100) < 1e-6      # the thing's top lands on the platform's top
-    assert st._cap("street") > 2                          # no tall thing: no cap
+    whole = pic("yard", "by", "block")
+    st.d = SimpleNamespace(b=bld)
+    st.caps, st._group, st._whole = {}, lambda who: False, lambda q: q is whole
+    assert abs(st._cap([whole]) - 1000 / 1100) < 1e-6     # the thing's top lands on the platform's top
+    assert st._cap([pic("street", "plain")]) > 2          # no tall thing: no cap
+    # the same thing in a picture that may crop it: no cap, the thing runs off the top of a closer shot
+    assert st._cap([pic("yard", "by", "block")]) > 2
     tops["by"] = -2000.0
     st.caps = {}
-    assert st._cap("yard") == P.CAP_MIN
+    assert st._cap([whole]) == P.CAP_MIN
     # never under ~30 % of the frame: a very tall thing runs up past the safe top instead
     assert P.CAP_MIN * S.STAGE["figure"] >= 0.3
 
@@ -458,10 +461,10 @@ def test_one_drawing_of_a_thing_drawn_too_tall_does_not_shrink_the_place():
     bld = SimpleNamespace(floor=1200.0, profile=SimpleNamespace(safe=SimpleNamespace(y=200.0)),
                           figure=lambda cid, pose, x, flip, size: {"top": 1200.0 - (1200.0 - tops[pose]) * size})
     st = P.Stager.__new__(P.Stager)
-    st.d = SimpleNamespace(b=bld, pics=[SimpleNamespace(where="yard", pose=p, by="block", who="ann", figure=None)
-                                        for p in ("a", "b", "huge")])
-    st.caps, st._group = {}, lambda who: False
-    assert abs(st._cap("yard") - 1000 / 1100) < 1e-6      # the drawing in the middle, not the tallest
+    st.d = SimpleNamespace(b=bld)
+    run = [SimpleNamespace(where="yard", pose=p, by="block", who="ann", figure=None) for p in ("a", "b", "huge")]
+    st.caps, st._group, st._whole = {}, lambda who: False, lambda q: True
+    assert abs(st._cap(run) - 1000 / 1100) < 1e-6         # the drawing in the middle, not the tallest
 
 
 def wide_build(tall: float, top: float, x0: float = 340.0, x1: float = 740.0) -> S.Build:
@@ -490,7 +493,10 @@ def test_a_wide_shot_of_people_standing_small_comes_closer_with_feet_over_the_ca
         assert tall * z / b.H >= 0.4 - 1e-6 or b.floor - (b.floor - top) * z < b.profile.safe.y + 0.02 * b.H
         assert (b.H - feet) / b.H < 0.45                                          # little empty floor
     # people standing full size, or a thing already up to the safe top: the whole canvas
-    assert wide_build(0.44 * 1920, 600.0)._wide(people, 0.0, 2.0) == (540, 960, 1.0)
+    assert wide_build(0.5 * 1920, 600.0)._wide(people, 0.0, 2.0) == (540, 960, 1.0)
+    # a person drawn with a thing that may run off the top: only the head limits the frame
+    crop = {"ann": {**people["ann"], "crop": True}}
+    assert wide_build(0.3 * 1920, 250.0)._wide(crop, 0.0, 2.0)[2] > 1.04
     assert wide_build(0.3 * 1920, 250.0)._wide(people, 0.0, 2.0)[2] == 1.0
     # heads that would leave the safe width keep the frame wide
     assert wide_build(0.28 * 1920, 700.0, 0.0, 1080.0)._wide(people, 0.0, 2.0)[2] == 1.0
