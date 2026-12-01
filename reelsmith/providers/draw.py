@@ -83,12 +83,23 @@ CUT_PAD = 0.02                  # trim pad, as a share of the longer side
 FEET_BAND = 0.04                # the bottom share of a figure's height that its feet span
 BATCH_MAX = 8                   # pictures in one draw_many
 BATCH_THREADS = 3               # draws running at once in a draw_many
-BATCH_KEYS = {"id", "prompt", "size", "cutout", "style_ref_asset", "match_asset", "twin_of", "hold_asset"}
+BATCH_KEYS = {"id", "prompt", "size", "cutout", "style_ref_asset", "match_asset", "twin_of", "hold_asset",
+              "near_asset"}
 HOLD_NOTE = ("The attached image has two parts. On the left is the character's model sheet: draw that same character "
              "(face, build, outfit, proportions) in that style; take the pose from the description above. On the "
              "right is the one thing the character holds: draw exactly that object (its shape, colours and the "
              "picture or marks on it) in the character's hands, at a size that fits the hands, and nothing else in "
-             "the hands.")
+             "the hands. The hand closes round it: the hand's circle sits on the handle or edge, which passes through "
+             "it, and the arm line reaches it; the thing never floats beside an open hand.")
+NEAR_NOTE = ("The attached image has {n} parts. On the left is the character's model sheet: draw that same character "
+             "(face, build, outfit, proportions) in that style; take the pose from the description above.{held} On the "
+             "far right is the big thing the character is with: draw exactly that thing (the same outline, colours, "
+             "marks and proportions, solid and never see-through) standing next to the character, as tall against "
+             "the character as the description says, never a blank or other-shaped stand-in.")
+NEAR_HELD = (" In the middle is the one thing the character holds: draw exactly that object in the hand, the hand's "
+             "circle closed round its handle; nothing else in the hands.")
+PAIR_NEAR = (" On the far right is the thing they are with: draw exactly that thing (outline, colours, marks, "
+             "proportions) beside them, solid, never a blank stand-in.")
 PAIR_NOTE = ("The attached image has two parts: on the left the first character's model sheet, on the right the "
              "second character's. Draw both characters together in one picture, each with exactly the face, build, "
              "outfit and proportions of their own sheet, in that style; take the poses from the description above.")
@@ -348,11 +359,118 @@ def alpha_verdict(img) -> str:
     return "" if sum(hist[128:]) / n >= 0.005 else "empty"
 
 
+HOLE_BIG = 0.04                 # an enclosed clear patch this share of the subject's box is a see-through body
+HOLE_BODY = 0.15                # one this big with nothing inside is still a body, never an arm loop
+HOLE_HEAD = 0.003               # a round one this big in the top 60 % is a hollow head
+HOLE_SIDE = 400                 # the mask side holes are found at
+
+
+def _holes(alpha) -> list[tuple[list[int], int, int]]:
+    """Clear regions of an alpha mask not reached from its border, at HOLE_SIDE: (cells, mask width, height)."""
+    from PIL import Image, ImageDraw
+    s = min(1.0, HOLE_SIDE / max(alpha.size))
+    w, h = max(1, round(alpha.width * s)), max(1, round(alpha.height * s))
+    # a 1 px clear frame joins every border-touching gap into one region
+    from PIL import ImageFilter
+    m = Image.new("L", (w + 2, h + 2), 0)
+    # small breaks in an outline are closed first, so a body drawn with a gappy line still reads as enclosed
+    solid = alpha.resize((w, h)).point(lambda v: 255 if v >= 128 else 0)
+    m.paste(solid.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5)), (1, 1))
+    ImageDraw.floodfill(m, (0, 0), 128)
+    data, W = m.tobytes(), w + 2
+    seen, out = set(), []
+    for i, v in enumerate(data):
+        if v or i in seen:
+            continue
+        cells, todo = [], [i]
+        seen.add(i)
+        while todo:
+            j = todo.pop()
+            cells.append(j)
+            for k in (j - 1, j + 1, j - W, j + W):
+                if 0 <= k < len(data) and k not in seen and not data[k]:
+                    seen.add(k)
+                    todo.append(k)
+        out.append((cells, W, h + 2))
+    return out
+
+
+def _has_face(cells: list[int], W: int) -> bool:
+    """Whether a clear patch holds drawn marks wholly inside it (eyes, a mouth): a hollow face, not the loop an
+    arm makes with the body."""
+    from PIL import Image, ImageDraw
+    xs, ys = [c % W for c in cells], [c // W for c in cells]
+    x0, y0 = min(xs) - 1, min(ys) - 1
+    m = Image.new("L", (max(xs) - x0 + 2, max(ys) - y0 + 2), 0)
+    put = m.load()
+    for x, y in zip(xs, ys):
+        put[x - x0, y - y0] = 255
+    ImageDraw.floodfill(m, (0, 0), 128)
+    return m.histogram()[0] >= 3
+
+
+def fill_holes(img, body: bool = True):
+    """The RGBA cut-out of a person with its see-through insides made solid: a round clear patch with marks inside
+    near the top (a head drawn as an empty circle) and, with `body`, a big enclosed one (a block beside them drawn
+    with a paper-white face) gets the drawing's paper colour; a small gap between an arm and the body stays clear.
+    Never for a thing alone: a ring, a frame or a wheel is see-through. Returns (image, how many patches were
+    filled)."""
+    from PIL import Image, ImageFilter
+    alpha = img.getchannel("A")
+    box = alpha.point(lambda v: 255 if v >= 128 else 0).getbbox()
+    if box is None:
+        return img, 0
+    holes = _holes(alpha)
+    if not holes:
+        return img, 0
+    W, H = holes[0][1], holes[0][2]
+    sx, sy = img.width / (W - 2), img.height / (H - 2)
+    area = (box[2] - box[0]) * (box[3] - box[1]) / (sx * sy)
+    top = (box[1] + 0.6 * (box[3] - box[1])) / sy + 1
+    mask = Image.new("L", (W, H), 0)
+    put = mask.load()
+    filled = 0
+    # a see-through body is split into many pieces by its own hatching: together they count as one
+    pieces = [c[0] for c in holes if len(c[0]) >= HOLE_HEAD * area]
+    facets = False
+    if len(pieces) >= 3 and sum(map(len, pieces)) >= HOLE_BIG * area:
+        # packed together, as a body's facets are, not spread out like the gaps between a crowd's legs
+        ys = [c // W for cells in pieces for c in cells]
+        xs = [c % W for cells in pieces for c in cells]
+        facets = len(ys) >= 0.35 * (max(xs) - min(xs) + 1) * (max(ys) - min(ys) + 1)
+    for cells, _, _ in holes:
+        ys = [c // W for c in cells]
+        xs = [c % W for c in cells]
+        bw, bh = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        round_ = 0.6 <= bw / bh <= 1.6 and len(cells) >= 0.65 * bw * bh
+        face = len(cells) >= HOLE_HEAD * area and _has_face(cells, W)
+        # a big clear patch with marks inside, or most of the figure, is a see-through body; an arm loop is neither
+        big = len(cells) >= HOLE_BIG * area and (face or len(cells) >= HOLE_BODY * area)
+        if (body and (big or (facets and len(cells) >= HOLE_HEAD * area))) or (face and round_ and max(ys) <= top):
+            filled += 1
+            for x, y in zip(xs, ys):
+                put[x, y] = 255
+    if not filled:
+        return img, 0
+    # grown by a pixel so the patch meets the outline with no clear seam
+    mask = mask.filter(ImageFilter.MaxFilter(3)).crop((1, 1, W - 1, H - 1)).resize(img.size, Image.NEAREST)
+    small = img.copy()
+    small.thumbnail((200, 200))
+    raw = small.tobytes()
+    light = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 4) if raw[i + 3] > 200 and sum(raw[i:i + 3]) > 600]
+    paper = max(set(light), key=light.count) if light else (250, 248, 242)
+    base = Image.new("RGBA", img.size, (*paper, 255))
+    base.alpha_composite(img)
+    out = img.copy()
+    out.paste(base, (0, 0), mask)
+    return out, filled
+
+
 def _solid_box(img) -> tuple[int, int, int, int]:
     return img.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox() or (0, 0, img.width, img.height)
 
 
-def cut_out(src: Path, dst: Path, size: tuple[int, int]) -> dict:
+def cut_out(src: Path, dst: Path, size: tuple[int, int], fill: str = "") -> dict:
     """Scale down to fit inside `size` (never cropped or enlarged), trim the clear margin to the subject plus a pad,
     save as PNG with alpha. {"kind": "ok", "width", "height", "clear", "edges"} or {"kind": <why not>}."""
     from PIL import Image
@@ -361,6 +479,8 @@ def cut_out(src: Path, dst: Path, size: tuple[int, int]) -> dict:
     why = alpha_verdict(img)
     if why:
         return {"kind": why}
+    if fill:
+        img, _ = fill_holes(img, body=fill == "body")
     box = _solid_box(img)
     edges = [side for side, hit in (("top", box[1] == 0), ("left", box[0] == 0), ("right", box[2] == img.width),
                                     ("bottom", box[3] == img.height)) if hit]
@@ -403,13 +523,14 @@ _CROWNS: dict = {}
 HEAD_TOP, HEAD_CROWN = 0.12, 0.06   # of the figure's height: the bands that set how wide the head is
 
 
-def head_disc(path: Path) -> tuple[float, float, float] | None:
+def head_disc(path: Path, avoid: tuple | None = None) -> tuple[float, float, float] | None:
     """The head as a disc for a halo: (x, y) of its middle as shares of the picture's width and height and its radius
     as a share of the height. Centred under the crown, so a hand or a thing touching the head never pulls it aside."""
-    box = head_of(path)
+    box = head_of(path, avoid)
     if box is None:
         return None
-    mid = _CROWNS.get(_head_key(path))
+    key = _head_key(path)
+    mid = _CROWNS.get((*key, avoid)) if key else None
     mid = (box[0] + box[2]) / 2 if mid is None else min(max(mid, box[0]), box[2])
     return round(mid, 4), round((box[1] + box[3]) / 2, 4), round((box[3] - box[1]) / 2, 4)
 
@@ -422,44 +543,26 @@ def _head_key(path: Path) -> tuple | None:
     return str(path), st.st_size, st.st_mtime_ns
 
 
-def head_of(path: Path) -> tuple[float, float, float, float] | None:
-    """A cut-out figure's head as (left, top, right, bottom) shares of its picture: the topmost solid blob left when
-    every line thinner than a head is worn away (so a staff, a raised arm or a hat brim is not taken for it); None
-    for a picture without alpha or without such a blob."""
-    key = _head_key(path)
-    if key is None:
-        return None
-    if key in _HEADS:
-        return _HEADS[key]
-    _HEADS[key] = None
-    from PIL import Image, ImageFilter
-    try:
-        with Image.open(path) as im:
-            if not ("A" in im.getbands() or "transparency" in im.info):
-                return None
-            alpha = im.convert("RGBA").getchannel("A")
-    except (OSError, ValueError):
-        return None
-    box = alpha.getbbox()
-    if box is None:
-        return None
-    scale = min(1.0, 320 / alpha.height)
-    small = alpha.resize((max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale))))
-    solid = small.point(lambda v: 255 if v >= 128 else 0)
-    tall, top = (box[3] - box[1]) * scale, box[1] * scale
-    # a head is a solid disc about a fifth of the figure across; lines, a staff, a beard or a neck are much thinner
-    size = max(3, (round(tall * 0.07) // 2) * 2 + 1)
-    core = solid.filter(ImageFilter.MinFilter(size)).tobytes()
-    w, h = solid.size
-    seed = next((y * w + x for y in range(h) for x in range(w) if core[y * w + x]), None)
-    if seed is None or seed // w > top + 0.28 * tall:
-        # a face left see-through by the cut-out: what is drawn in the top fifth
-        pic = solid.crop((0, round(top), w, round(top + 0.2 * tall))).getbbox()
-        if pic is None:
-            return None
-        out = (pic[0] / w, top / h, pic[2] / w, (top + 0.2 * tall) / h)
-        _HEADS[key] = tuple(round(v, 4) for v in out)
-        return _HEADS[key]
+def _cutter(cut, prompt: str, style_ref_asset, twin_of, near_asset):
+    """The cut-out for one drawing: a person's (drawn from a model sheet, or a twin of such a drawing) has a hollow
+    head filled, and with a big thing beside them (a block, a tub) a see-through body filled too; a thing alone keeps
+    its holes."""
+    if cut is not cut_out:
+        return cut
+    sheet = str(style_ref_asset or "")
+    person = (sheet.endswith("_sheet") and sheet != SHEET_REF) or bool(twin_of)
+    if not person:
+        return cut
+    fill = "body" if near_asset or BESIDE_MARK in prompt else "head"
+    return lambda src, dst, size: cut_out(src, dst, size, fill=fill)
+
+
+SHEET_REF = "look_sheet"                    # the look's own sheet: a thing drawn in the look, not a person
+BESIDE_MARK = "placed as the pose needs it"  # the pose prompt's words for a thing drawn with the person
+
+
+def _blob(core, seed: int, w: int, h: int) -> list[int]:
+    """The cells of the solid blob holding `seed` in a w x h mask."""
     seen, todo, cells = {seed}, [seed], []
     while todo:
         i = todo.pop()
@@ -469,6 +572,164 @@ def head_of(path: Path) -> tuple[float, float, float, float] | None:
             if 0 <= j < w * h and j not in seen and core[j]:
                 seen.add(j)
                 todo.append(j)
+    return cells
+
+
+def _head_like(blob: list[int], w: int, size: int) -> bool:
+    """A blob that could be a head: about as tall as wide, or narrowing to a neck within two of its widths."""
+    rows: dict[int, list[int]] = {}
+    for c in blob:
+        rows.setdefault(c // w, []).append(c % w)
+    ys = sorted(rows)
+    widths = [max(rows[y]) - min(rows[y]) + 1 for y in ys]
+    if len(ys) <= 1.4 * max(widths) + size:
+        return True
+    widest = 0
+    for k, wd in enumerate(widths):
+        widest = max(widest, wd)
+        if k > 2 * widest + size:
+            break
+        if k > size and wd < 0.6 * widest:
+            return True
+    return False
+
+
+def _solid_parts(path: Path, wear: float) -> tuple[list[list[int]], int, int, int] | None:
+    """The blobs of a cut-out's alpha (holes filled) at 320 px tall, after lines thinner than `wear` of its height
+    are worn away (0: none): (blobs, mask width, height, the opaque count, the wear in mask pixels)."""
+    from PIL import Image, ImageFilter
+    try:
+        with Image.open(path) as im:
+            if not ("A" in im.getbands() or "transparency" in im.info):
+                return None
+            alpha = fill_holes(im.convert("RGBA"))[0].getchannel("A")
+    except (OSError, ValueError):
+        return None
+    box = alpha.getbbox()
+    if box is None:
+        return None
+    s = min(1.0, 320 / alpha.height)
+    solid = alpha.resize((max(1, round(alpha.width * s)), max(1, round(alpha.height * s)))).point(
+        lambda v: 255 if v >= 128 else 0)
+    total, size = sum(1 for v in solid.tobytes() if v), 0
+    if wear:
+        size = max(3, (round((box[3] - box[1]) * s * wear) // 2) * 2 + 1)
+        solid = solid.filter(ImageFilter.MinFilter(size))
+    core = bytearray(solid.tobytes())
+    w, h = solid.size
+    blobs = []
+    for i in range(len(core)):
+        if core[i]:
+            blob = _blob(core, i, w, h)
+            for c in blob:
+                core[c] = 0
+            blobs.append(blob)
+    return blobs, w, h, total, size
+
+
+def loose_part(path: Path, share: float = 0.02) -> tuple[float, float, float, float] | None:
+    """A piece of a cut-out drawn apart from the rest, as (left, top, right, bottom) shares, when one holds `share`
+    of its ink or more: a thing meant to be in the hand that floats beside it. None when all of it hangs together."""
+    got = _solid_parts(path, 0.0)
+    if not got:
+        return None
+    blobs, w, h, total, _ = got
+    blobs.sort(key=len, reverse=True)
+    for blob in blobs[1:]:
+        if len(blob) >= share * total:
+            xs, ys = [c % w for c in blob], [c // w for c in blob]
+            return round(min(xs) / w, 3), round(min(ys) / h, 3), round((max(xs) + 1) / w, 3), round((max(ys) + 1) / h, 3)
+    return None
+
+
+def thing_in(path: Path) -> tuple[float, float, float, float] | None:
+    """The biggest solid mass of a figure drawn with a thing (a block, a chest, a bathtub): what is left when the
+    person's lines are worn away, as (left, top, right, bottom) shares; None when nothing that solid is in it."""
+    got = _solid_parts(path, 0.07)
+    if not got or not got[0]:
+        return None
+    blobs, w, h, _, size = got
+    blobs.sort(key=len, reverse=True)
+    boxes = [(min(c % w for c in b), min(c // w for c in b), max(c % w for c in b), max(c // w for c in b))
+             for b in blobs]
+
+    def headed(i: int) -> bool:
+        # a body (a robe, a coat) has its head just above it, inside its width and nearly as wide; a head by a
+        # block's top is a small thing beside a wide one
+        x0, y0, x1, _ = boxes[i]
+        return any(len(blobs[j]) < len(blobs[i]) and boxes[j][2] - boxes[j][0] >= 0.4 * (x1 - x0)
+                   and x0 + 0.2 * (x1 - x0) <= (boxes[j][0] + boxes[j][2]) / 2
+                   <= x1 - 0.2 * (x1 - x0) and 0 <= y0 - boxes[j][3] <= 0.08 * h for j in range(len(blobs)) if j != i)
+    big = [i for i in range(len(blobs)) if len(blobs[i]) >= 0.4 * len(blobs[0])]
+    blob = blobs[next((i for i in big if not headed(i)), 0)]
+    xs, ys = [c % w for c in blob], [c // w for c in blob]
+    g = size / 2 + 1                             # what the wearing took off its edge, given back
+    return (round(max(0.0, (min(xs) - g) / w), 3), round(max(0.0, (min(ys) - g) / h), 3),
+            round(min(1.0, (max(xs) + 1 + g) / w), 3), round(min(1.0, (max(ys) + 1 + g) / h), 3))
+
+
+def head_of(path: Path, avoid: tuple | None = None) -> tuple[float, float, float, float] | None:
+    """A cut-out figure's head as (left, top, right, bottom) shares of its picture: the topmost solid blob left when
+    every line thinner than a head is worn away (so a staff, a raised arm or a hat brim is not taken for it), never
+    one centred inside `avoid` (the box of a thing drawn with the person, a statue's own head); None for a picture
+    without alpha or without such a blob."""
+    key = _head_key(path)
+    if key is None:
+        return None
+    key = (*key, avoid)
+    if key in _HEADS:
+        return _HEADS[key]
+    _HEADS[key] = None
+    from PIL import Image, ImageFilter
+    try:
+        with Image.open(path) as im:
+            if not ("A" in im.getbands() or "transparency" in im.info):
+                return None
+            # a head drawn as an empty circle is measured as the disc it is
+            alpha = fill_holes(im.convert("RGBA"), body=False)[0].getchannel("A")
+    except (OSError, ValueError):
+        return None
+    box = alpha.getbbox()
+    if box is None:
+        return None
+    if avoid:
+        # the person's own height, not the thing's, sets how big a head must be
+        person = alpha.copy()
+        person.paste(0, (round(avoid[0] * alpha.width), 0, round(avoid[2] * alpha.width), alpha.height))
+        box = person.getbbox() or box
+    scale = min(1.0, 320 / alpha.height)
+    small = alpha.resize((max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale))))
+    solid = small.point(lambda v: 255 if v >= 128 else 0)
+    tall, top = (box[3] - box[1]) * scale, box[1] * scale
+    # a head is a solid disc about a fifth of the figure across; lines, a staff, a beard or a neck are much thinner
+    size = max(3, (round(tall * 0.07) // 2) * 2 + 1)
+    core = bytearray(solid.filter(ImageFilter.MinFilter(size)).tobytes())
+    w, h = solid.size
+    seed, reach, beside = None, 0.28, False
+    while True:
+        seed = next((i for i in range(len(core)) if core[i]), None)
+        if seed is None or seed // w > top + reach * tall:
+            break
+        blob = _blob(core, seed, w, h)
+        mid = (min(c % w for c in blob) + max(c % w for c in blob)) / 2 / w
+        # a thing stood beside the person (a block, a post) runs on down with no neck; a head narrows at the neck
+        if _head_like(blob, w, size) and not (avoid and avoid[0] <= mid <= avoid[2]):
+            break
+        for c in blob:
+            core[c] = 0
+        # a person by a tall thing may bend lower than its top
+        reach, beside = 0.6, True
+    if beside and (seed is None or seed // w > top + reach * tall):
+        return None
+    if seed is None or seed // w > top + reach * tall:
+        # a face left see-through by the cut-out: what is drawn in the top fifth
+        pic = solid.crop((0, round(top), w, round(top + 0.2 * tall))).getbbox()
+        if pic is None:
+            return None
+        out = (pic[0] / w, top / h, pic[2] / w, (top + 0.2 * tall) / h)
+        _HEADS[key] = tuple(round(v, 4) for v in out)
+        return _HEADS[key]
+    cells = _blob(core, seed, w, h)
     y0 = min(c // w for c in cells)
     # merged sideways into a hand at the ear or a thing held up beside the face: no wider than the crown and a brim
     crown = [c % w for c in cells if c // w <= y0 + HEAD_CROWN * tall]
@@ -491,7 +752,9 @@ def head_of(path: Path) -> tuple[float, float, float, float] | None:
 # tint, the upper half real things, and the paper must still show. Calibrated on an approved film's plates (floor
 # pixels 10+ luminance under the paper: 0.99-1.0, painted share 0.00-0.15), kept stock (1.0, 0.02-0.07), a faint floor
 # (0.08), blank plates (0.03) and over-painted ones (painted 0.63-0.69)
-PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15, "wall": 0.08}
+PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15, "wall": 0.08, "hole": 0.05}
+# hole: the biggest lineless patch walled in by drawing (a blotch): approved plates 0.00-0.037, blotched walls behind
+# the heads 0.062-0.112
 # wall: share of things on the wall a mid shot shows around the people; a shop drawn bare in the middle 0.04, a blank
 # steppe 0.03, a museum hall 0.15, rooms and streets 0.28-0.83
 WALL = (0.25, 0.12, 0.75)            # x0, y0, x1 shares: the wall around the people, down to just above the floor line
@@ -501,26 +764,28 @@ PLATE_STRONG = 90                    # a pixel is painted when its channels spre
 PLATE_INK = 100                      # a darker pixel is a drawn line
 MIDDLE = (0.3, 0.36, 0.7, 0.52)      # x0, y0, x1, y1 shares: behind the bodies of the people of a scene
 PLATE_CLEAR = ("Keep the middle half of the picture's width clear from the floor up to head height: no furniture, "
-               "table, bed, statue or display stands there and nothing hangs low on the wall behind it; furniture "
-               "and large things stand only near the left and right edges or high on the back wall.")
+               "table, bed, statue or display stands there, and the wall behind it has no door, window, arch, "
+               "ornament, frame or shelf, only its own surface (bricks, stone courses, planks, plaster lines) drawn "
+               "light and sparse, never blank; furniture and large things stand only near the left and right edges, "
+               "a facade's doors and windows go to the sides or high above.")
 
 
 def plate_heads(top: float = 0.18, bottom: float = 0.3) -> str:
-    """The plate prompt's words for where heads stand (`top` to `bottom`, shares of the height): a narrow plain band
-    there, as wide as two people stand apart, so a hat never merges with what hangs behind it, and a full wall around
-    it, so a mid shot still shows the place."""
-    return (f"Only a narrow band of the back wall is plain: where standing people's heads will be, from {top:.0%} to "
-            f"{bottom:.0%} of the picture's height from the top, across the middle half of its width; never a hook, a "
-            "frame, a lamp or a window in that band, never right behind a head, and a lamp or a chain hanging above "
-            "it ends above it. Everywhere else the wall is full of the place's things: shelves, wares, pictures and "
-            "lamps right up to both ends of that band from chest height up, and above it, so a close view of a person "
-            "still shows where they are.")
+    """The plate prompt's words for where heads stand (`top` to `bottom`, shares of the height): the wall's own surface
+    runs on behind them, only calmer, so a hat never merges with what hangs there and no blank patch shows."""
+    return (f"Where standing people's heads will be, from {top:.0%} to {bottom:.0%} of the picture's height from the "
+            "top across the middle half of its width, and below that down to the floor, nothing hangs on or is set "
+            "into the wall: no hook, frame, lamp, window, door, arch, rose window or sign, and a lamp or chain above "
+            "ends above it. The wall's own surface (bricks, stone courses, planks, panels, plaster lines) still runs "
+            "unbroken across the whole wall, behind the people too, drawn there a little lighter and sparser: never a "
+            "blank, white or erased patch or band. Everywhere else the wall is full of the place's things right up to "
+            "both ends of that stretch and above it, so a close view of a person still shows where they are.")
 
 
 PLATE_HEADS = plate_heads()
 PLATE_WALL = ("The wall around where people stand is never bare: shelves, wares, pictures, lamps and signs fill it on "
-              "both sides of the middle from chest height up and above head height; only a small patch right behind "
-              "the heads stays plain.")
+              "both sides of the middle from chest height up and above head height; right behind the heads nothing "
+              "hangs, but the wall's own surface runs on there, only lighter.")
 PLATE_EMPTY_FLOOR = ("Nothing stands on the floor: every piece of furniture and every object hangs on the wall or is "
                      "built into it.")
 PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The place fills the upper half with real "
@@ -532,6 +797,9 @@ PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The
 PLATE_CALM = ("The picture is painted over: keep most of it the off-white paper colour. Walls, sky and the floor stay "
               "paper or one pale sand tint; dull red and warm ochre fill only small things (a door, a cloth, a roof, "
               "a lantern), never whole walls, the whole sky or the whole ground; no green, blue or any other colour.")
+PLATE_PATCH = ("The wall behind where people stand has a blank patch: draw the wall's own surface (bricks, stone "
+               "courses, planks or plaster lines) unbroken across the whole wall, behind the heads too, only a little "
+               "lighter and sparser there; never a white, blank or erased area.")
 _PLATES: dict = {}
 
 
@@ -590,9 +858,46 @@ def plate_fill(path: Path, floor_from: float = PLATE_RULE["from"]) -> dict | Non
     full = sum(1 for c in wall if max(abs(c[0] - paper[0]), abs(c[1] - paper[1]), abs(c[2] - paper[2])) > PLATE_THING)
     out = {"floor": round(seen, 3), "back": round(share(0.03, 0.45, PLATE_THING), 3), "paint": round(paint, 3),
            "horizon": horizon, "paper": "#%02x%02x%02x" % paper, "middle": round(middle, 3),
-           "wall": round(full / max(1, len(wall)), 3)}
+           "wall": round(full / max(1, len(wall)), 3), "hole": _blank_patch(path, floor_from)}
     _PLATES[key] = out
     return out
+
+
+def _blank_patch(path: Path, floor_from: float) -> float:
+    """The biggest patch of the wall, as a share of the picture, with no drawn line in it while lines surround it
+    (a texture erased to leave room for heads): what the eye reads as a blotch. An open sky or a bare wall that runs
+    to the picture's top or sides is not one."""
+    from PIL import Image, ImageFilter
+    with Image.open(path) as im:
+        grey = im.convert("L").resize((270, 480))
+    W, H = grey.size
+    r = 6
+    lines = grey.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v > 24 else 0)
+    dense = lines.filter(ImageFilter.BoxBlur(r)).tobytes()
+    y0, y1 = int(WALL[1] * H), int((floor_from - 0.02) * H)
+    blank = bytearray(W * H)
+    for y in range(y0, y1):
+        for x in range(W):
+            blank[y * W + x] = dense[y * W + x] < 10
+    best = 0
+    for i in range(y0 * W, y1 * W):
+        if not blank[i]:
+            continue
+        blank[i] = 0
+        todo, n, open_ = [i], 0, False
+        while todo:
+            j = todo.pop()
+            n += 1
+            y, x = divmod(j, W)
+            if x <= r + 1 or x >= W - 2 - r or y == y0:
+                open_ = True
+            for k in (j - 1, j + 1, j - W, j + W):
+                if 0 <= k < W * H and blank[k]:
+                    blank[k] = 0
+                    todo.append(k)
+        if not open_:
+            best = max(best, n)
+    return round(best / (W * H), 3)
 
 
 def plate_rule(project: Path) -> dict | None:
@@ -634,6 +939,9 @@ def plate_problem(fill: dict | None, rule: dict) -> str:
     if fill.get("wall", 1) < rule.get("wall", 0):
         bad.append(f"the wall around where people stand is bare ({fill['wall']:.0%} of it holds things, "
                    f"{rule['wall']:.0%} needed): a mid shot would show nothing of the place")
+    if fill.get("hole", 0) > rule.get("hole", 1):
+        bad.append(f"the wall behind the heads has a blank patch ({fill['hole']:.0%} of the picture left without a line "
+                   f"inside a drawn wall, at most {rule['hole']:.0%}): it reads as a blotch")
     if fill.get("middle", 0) > rule.get("middle", 1):
         bad.append(f"things stand in the middle where people stand ({fill['middle']:.0%} drawn there, at most "
                    f"{rule['middle']:.0%}: people would look as if they stood on or held them)")
@@ -644,6 +952,8 @@ def plate_fix(problem: str) -> str:
     """The instruction a redraw adds for a plate's problem."""
     if "painted over" in problem:
         return PLATE_CALM
+    if "blank patch" in problem:
+        return PLATE_PATCH
     if "is bare" in problem and "blank" not in problem and "nearly empty" not in problem:
         return PLATE_WALL
     return PLATE_CLEAR if "middle" in problem and "blank" not in problem and "empty" not in problem else PLATE_REDRAW
@@ -678,26 +988,33 @@ def _ref_jpeg(ref: Path, workdir: Path) -> Path:
     return jpg if rc == 0 and jpg.is_file() else ref
 
 
-def _beside(left: Path, right: Path, workdir: Path) -> Path:
-    """One reference picture: the model sheet on the left, the held thing on the right, both on a light ground."""
+def _beside(left: Path, right: Path | None, workdir: Path, near: Path | None = None) -> Path:
+    """One reference picture: the model sheet on the left, the held thing next (smaller, so it does not read as a
+    second character), and a thing the person stands with on the far right, all on a light ground."""
     from PIL import Image
     workdir.mkdir(parents=True, exist_ok=True)
     tiles = []
-    for p in (left, right):
+    for p in (left, right, near):
+        if p is None:
+            tiles.append(None)
+            continue
         with Image.open(p) as im:
             img = im.convert("RGBA")
         flat = Image.new("RGBA", img.size, (238, 238, 238, 255))
         flat.alpha_composite(img)
         tiles.append(flat.convert("RGB"))
     h = 768
-    tiles = [t.resize((max(1, round(t.width * h / t.height)), h)) for t in tiles]
-    # the thing is shown smaller than the sheet so it does not read as a second character
-    thing = tiles[1]
-    thing.thumbnail((h // 2, h // 2))
+    tiles = [t.resize((max(1, round(t.width * h / t.height)), h)) if t is not None else None for t in tiles]
+    if tiles[1] is not None:
+        tiles[1].thumbnail((h // 2, h // 2))
     gap = 48
-    out = Image.new("RGB", (tiles[0].width + gap + thing.width + gap, h), (238, 238, 238))
-    out.paste(tiles[0], (0, 0))
-    out.paste(thing, (tiles[0].width + gap, (h - thing.height) // 2))
+    width = sum(t.width + gap for t in tiles if t is not None)
+    out = Image.new("RGB", (width, h), (238, 238, 238))
+    x = 0
+    for t in tiles:
+        if t is not None:
+            out.paste(t, (x, (h - t.height) // 2))
+            x += t.width + gap
     path = workdir / "ref-hold.png"
     out.save(path, "PNG")
     return path
@@ -785,28 +1102,31 @@ def _blocked(name: str) -> str:
 
 @safe_tool
 def draw(project, id, prompt, style_ref_asset=None, size=None, cutout=False, match_asset=None, twin_of=None,
-         hold_asset=None, *, provider: ImageProvider | None = None, fit=fit_image, measure=image_size, cut=cut_out):
+         hold_asset=None, near_asset=None, *, provider: ImageProvider | None = None, fit=fit_image,
+         measure=image_size, cut=cut_out):
     """(text, is_error): an original picture into assets/<id>.png, registered as an image asset; with cutout, an
     isolated subject with a real alpha channel, trimmed to itself; with match_asset, made to sit in that plate; with
     twin_of, the same cut-out drawing with one change, registered onto that asset's canvas; with hold_asset (and a
-    model sheet as style_ref_asset), a person drawn holding exactly that thing."""
+    model sheet as style_ref_asset), a person drawn holding exactly that thing; with near_asset, a thing drawn
+    standing with them exactly as its own picture shows it."""
     ctx = context(project)
     text, is_error, _ = _draw(ctx, provider or make_provider(ctx), id, prompt, style_ref_asset, size, cutout,
-                              match_asset, fit, measure, cut, twin_of, hold_asset)
+                              match_asset, fit, measure, cut, twin_of, hold_asset, near_asset)
     return text, is_error
 
 
 def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset, fit, measure, cut, twin_of=None,
-          hold_asset=None):
+          hold_asset=None, near_asset=None):
     """(text, is_error, made): made is {path, width, height, cut, seconds, edges, reg} for a picture that landed."""
     asset_id = check_id(id)
     prompt = str(prompt or "").strip()
     if not prompt or len(prompt) > MAX_PROMPT_CHARS:
         return f"prompt must describe the picture in 1-{MAX_PROMPT_CHARS} characters", True, None
-    if hold_asset not in (None, "") and (style_ref_asset in (None, "") or twin_of not in (None, "")
-                                         or match_asset not in (None, "")):
-        return ("hold_asset goes with style_ref_asset (the person's model sheet) alone: the thing is shown beside "
-                "the sheet"), True, None
+    for key, val in (("hold_asset", hold_asset), ("near_asset", near_asset)):
+        if val not in (None, "") and (style_ref_asset in (None, "") or twin_of not in (None, "")
+                                      or match_asset not in (None, "")):
+            return (f"{key} goes with style_ref_asset (the person's model sheet) alone: the thing is shown beside "
+                    "the sheet"), True, None
     twin_base = None
     if twin_of not in (None, ""):
         if style_ref_asset not in (None, "") or match_asset not in (None, ""):
@@ -832,11 +1152,18 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
     gen, out_size = parse_size(size, nearest_aspect(profile.width, profile.height))
     ref = _style_ref(ctx, style_ref_asset)
     note = STYLE_REF_NOTE
-    if hold_asset not in (None, ""):
-        held = _style_ref(ctx, hold_asset, "hold_asset", ("image",))
-        ref = _beside(ref, held, ctx.cache_dir / "hold" / asset_id)
+    if hold_asset not in (None, "") or near_asset not in (None, ""):
+        held = _style_ref(ctx, hold_asset, "hold_asset", ("image",)) if hold_asset not in (None, "") else None
+        near = _style_ref(ctx, near_asset, "near_asset", ("image",)) if near_asset not in (None, "") else None
+        ref = _beside(ref, held, ctx.cache_dir / "hold" / asset_id, near)
+        pair = str(hold_asset or "").endswith("_sheet")
         # a second model sheet: one drawing of two people
-        note = PAIR_NOTE if str(hold_asset).endswith("_sheet") else HOLD_NOTE
+        if pair:
+            note = PAIR_NOTE + (PAIR_NEAR if near else "")
+        elif near is not None:
+            note = NEAR_NOTE.format(n="three" if held else "two", held=NEAR_HELD if held else "")
+        else:
+            note = HOLD_NOTE
     if match_asset not in (None, ""):
         # a web capture has no camera or light to match
         ref = _style_ref(ctx, match_asset, "match_asset", ("image",))
@@ -863,7 +1190,7 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
                     'same "does" as one already drawn of that person, then story(p, "direct")) or build it in the '
                     f"editor.{first}"), True, None
         last = _one_try(ctx, provider, call, asset_id, asked, gen, out_size, ref, timeout, fit, measure,
-                        cut if cutout else None, note)
+                        _cutter(cut, prompt, style_ref_asset, twin_of, near_asset) if cutout else None, note)
         if last.kind == "ok":
             _reachable(provider.name)
             if rule is not None:
@@ -902,9 +1229,11 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
             if blank:
                 fix = ("keeps the paper showing, a pale sand floor and the accent colours on small things only"
                        if plate_fix(blank) == PLATE_CALM else
-                       "fills the wall around the people with the place's things, a small plain patch behind the heads"
+                       "draws the wall's own surface unbroken behind the heads, only lighter there"
+                       if plate_fix(blank) == PLATE_PATCH else
+                       "fills the wall around the people with the place's things, its surface unbroken behind the heads"
                        if plate_fix(blank) == PLATE_WALL else
-                       "keeps the middle of the floor and the wall behind it clear, furniture only at the sides"
+                       "keeps the middle clear up to head height, furniture at the sides, the wall behind only its own light surface"
                        if plate_fix(blank) == PLATE_CLEAR else
                        "names more things in the place and a tinted, textured floor down to the bottom edge")
                 return (f"Drew {asset_id!r}: assets/{asset_id}.png, {w}x{h}, but even drawn twice {blank}. Redraw it "
@@ -954,7 +1283,8 @@ def draw_many(project, pictures, *, provider: ImageProvider | None = None, fit=f
         try:
             text, err, made = _draw(ctx, provider, item.get("id"), item.get("prompt"), item.get("style_ref_asset"),
                                     item.get("size"), bool(item.get("cutout", False)), item.get("match_asset"),
-                                    fit, measure, cut, item.get("twin_of"), item.get("hold_asset"))
+                                    fit, measure, cut, item.get("twin_of"), item.get("hold_asset"),
+                                    item.get("near_asset"))
         except ProviderError as exc:
             text, err, made = str(exc), True, None
         except Exception as exc:  # noqa: BLE001 - one picture's failure must not lose the others
@@ -1002,7 +1332,7 @@ def _in_waves(pictures: list[dict], seen: dict[str, int], one) -> list:
     deps = []
     for i, item in enumerate(pictures):
         refs = {seen[r.lower()] - 1 for r in (item.get("match_asset"), item.get("style_ref_asset"), item.get("twin_of"),
-                                              item.get("hold_asset"))
+                                              item.get("hold_asset"), item.get("near_asset"))
                 if isinstance(r, str) and r.lower() in seen}
         deps.append(refs - {i})
     results: list = [None] * len(pictures)

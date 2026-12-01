@@ -428,7 +428,8 @@ def test_an_object_named_only_in_words_is_refused_and_by_draws_a_thing_with_the_
                d.story["cast"]["ann"]["draw"][p])
     row = rep.prompts[f"ann_{pid}"]
     assert "a green park bench" in row["prompt"] and "alone, nothing else in the picture" not in row["prompt"]
-    assert row["hold_asset"] == "bench" and "bench" in rep.missing
+    # the thing beside the person is shown as its own picture, never as a thing in the hands
+    assert row["near_asset"] == "bench" and "hold_asset" not in row and "bench" in rep.missing
 
 
 def test_arms_over_the_head_drop_the_hands_below_the_head_clause():
@@ -812,9 +813,11 @@ def test_a_place_is_drawn_with_a_narrow_plain_band_where_the_heads_stand_and_a_f
     top, bottom = b.head_band()
     assert 0.1 < top < bottom < 0.4
     prompt = rep.prompts["street_plate"]["prompt"]
-    assert plate_heads(top, bottom) in prompt and "never right behind a head" in prompt
-    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both ends of that band" in prompt
+    assert plate_heads(top, bottom) in prompt and "nothing hangs on or is set into the wall" in prompt
+    assert f"from {top:.0%} to {bottom:.0%}" in prompt and "both ends of that stretch" in prompt
     assert "across the middle half" in prompt and "ends above it" in prompt
+    # the wall runs on behind the heads: never a blank patch
+    assert "unbroken across the whole wall" in prompt and "never a blank" in prompt and "is plain" not in prompt
 
 
 def test_one_person_whose_who_mentions_others_is_never_made_a_group(stage):

@@ -82,7 +82,9 @@ This is how specific a picture must be. A picture:
 - `stamp` (optional): a short red stamp across the picture's bubble or thing ("假", "FAKE"): the line says "that is not
   so".
 - `by` (optional): a thing of `things` drawn with the person, not held: the trunk he sits on, the tub she stands in.
-  A thing drawn into several pictures gets its own picture first, so it looks the same in each.
+  A thing drawn into several pictures gets its own picture first, and every drawing of it is shown that picture (also
+  when the person holds something else, and in a drawing of two), so it keeps one look and one size against the
+  person; a drawing whose thing comes out blank, see-through or another size is named for drawing again.
 - `wears` (optional): clothes other than the model sheet's, for this picture only ("wrapped in a white towel").
 - `thing` (optional): a thing of `things` seen in the place, not held; its `at` in `things` says where it sits: `floor`,
   `wall` or `table`.
@@ -91,7 +93,12 @@ This is how specific a picture must be. A picture:
   never earlier; keep `name` and `role` a word or two each, `"name": ""` for someone never named. `who` is one sentence
   (age, time, place, clothes) every drawing of the person follows; the person wears the same clothes in every picture
   unless the picture says `wears`. Colours in `who` keep to the look's colours, and a thing the person holds is not also
-  in their `who`.
+  in their `who`. In a drawn look a person is hair or a hat, a beard and one garment, so the lead and anyone with a
+  `role` name the one that says their trade and time at a glance (a sculptor of 1500: "a dusty cloth cap and a
+  leather apron over a short belted tunic"); a `who` of only hair and a plain tunic is refused (a suit, a dress,
+  overalls or a t-shirt say their time themselves). A tunic, shirt or coat is drawn short, to the hip; only a robe,
+  gown, dress, skirt or cloak reaches the knee. A person whose `who` changes after they were drawn is drawn again,
+  sheet and every pose, so they never change look between pictures; the old drawings play until then.
   One person is the `lead`. A group seen together (a crowd, soldiers, a family) is one entry with `"group"`: how many
   people (2-6), and a `who` that says how each one differs (height, hat, clothes): `"crowd": {"name": "", "who": "a
   gawking crowd: a tall thin man in a top hat, a short plump woman in a bonnet, a boy in a flat cap, an old man with
@@ -101,7 +108,18 @@ This is how specific a picture must be. A picture:
   crowd (`a gawking crowd`, `four guards`) without `group`, a group described as alike or with fewer people described
   than it has (up to four), or one group split into numbered entries with the same `who` (`fan1`, `fan2`) is refused
   with this fix; one person whose `who` only mentions others ("who leads a group of detectives") is not.
-- **things**: `what` is the one description every drawing of the thing uses, the same words each time.
+- **things**: `what` is the one description every drawing of the thing uses, the same words each time; `aka` lists
+  the words the narration names it by (a work's title).
+- **the subject**: the person or thing the hook names (and any 《title》 in it) is what the film is about, and it is
+  seen: a thing it names is in a picture (`by` or `thing`) from the `outcome` line on, where it is finished, found or
+  unveiled, and in line 1 itself when line 1 is the later moment (`"ahead": true`). A 《title》 in line 1 that is in
+  neither `cast` nor `things` is refused with the entry to add, unless line 1 says it is something nobody sees
+  (《...》这首歌, a law, a show). Never leave it out to be safe: a statue, a painting, a building or a book is a thing,
+  drawn in the film's look as a plain outline (a statue is one smooth stone-white figure as simple as the people, with
+  no body detail; a nude one is not dressed but drawn plain with a playful sticker over the spot, a small cartoon
+  bird or a mosaic patch), so it is always fine to show. People in the hook or the close who look up, point up or
+  crane at something look at a thing in the picture: give that picture `"by"`, or they are refused as looking at
+  nothing; a stare at someone or into space is fine.
 - **sets**: `what` names the place and four or more things in it, by the walls; two places must not describe the same
   things.
 - **a line**: `part`, `link`, `pictures`, and `elsewhere` (people the line only talks about, who are not there:
@@ -143,9 +161,17 @@ only where the wall's lines meet its outline, in the one plain colour right by t
 lines stop short of the hat and nothing else is washed; an exclamation or question mark goes to the quiet side of
 the head. Two people keep their sides from cut to cut; someone who walks in or off walks in or off, and a picture
 never shows an empty room: someone who walks in alone is already partly in frame on its first frame, and someone who walks off alone
-holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with a
-small plain patch where heads stand and the wall full of the place's things round it; a plate whose wall is bare
-where people stand is drawn again. It says how many drawings the film needs and how many
+holds the pose, then walks at their own pace so the cut comes as they reach the frame's edge. Places are drawn with
+nothing hung on or set into the wall where people stand (no door, window or frame behind a head or a body), the
+wall's own surface (bricks, stone courses, planks) running on behind them only a little lighter, and the wall full of
+the place's things round it; a plate whose wall is bare where people stand, or that shows a blank patch walled in
+by drawing (a blotch), is drawn again. Every drawing of a person is sized by their head, measured on their drawings
+without a thing beside them; a head that reads far off the rest is sized by height instead and named, and a person
+who changes size between pictures in one place is named with the drawing to look at. A place where a tall thing is
+drawn with someone (a block, a statue) stands everyone in it that much smaller, in every picture there, so the thing
+stays whole under the platform's top and nobody jumps in size; never under about 30 % of the frame, a very tall thing
+running up past the top instead, and a wide shot of people standing small comes closer (to about 40 %) with their
+feet kept over the captions. It says how many drawings the film needs and how many
 drawing tries are left. A plan that needs more than the tries left, less a quarter of them (at most 15) kept for
 drawing again what comes out wrong, is refused: repeat a picture's exact `does` (the same person with the same words,
 `holds` and `wears` is one drawing), or use fewer people, places or things.

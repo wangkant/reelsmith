@@ -70,7 +70,16 @@ GROUP_FRAME = ("In a {view} view, the whole group from heads to feet, the {n} pe
 GROUP_SIZE = "1:1"      # bunched in depth, a group stands nearly as tall as the people of the mid shots
 HANDS_EMPTY = "The hands hold nothing the pose does not name: no staff, stick, cane or tool."
 HANDS_NAMED = "The hands hold nothing the pose does not name."
-HANDS_HOLD = "The person holds only {thing}, exactly as described, and nothing else."
+HANDS_HOLD = ("The person holds only {thing}, exactly as described, and nothing else: one hand's circle sits on its "
+              "handle or edge with the handle passing through it and the arm line reaching it, never beside an open "
+              "hand.")
+# a look's own empty-hands sentence would contradict a pose that holds a thing
+EMPTY_HANDS = re.compile(r"(?:Both|The) hands are empty[^.]*\.\s*|[^.]*\bholds? and carr(?:y|ies) nothing[^.]*\.\s*",
+                         re.I)
+# a garment that may reach the knee; any other is drawn short, so a tunic never reads as a dress
+LONG_WEAR = re.compile(r"\b(?:robe|gown|dress|skirt|cassock|habit|toga|kimono|cloak|cape|frock|kilt)s?\b", re.I)
+SHORT_WEAR = ("Any tunic, shirt, jerkin or coat ends at the hip (belted at the waist), so it never reads as a dress; "
+              "the trade shows in what is named (a cap, an apron, a hat).")
 BESIDE = "with {thing} (exactly as described, placed as the pose needs it) and nothing else in the picture"
 PROMPT_MAX = 3200               # what the draw tool takes
 
@@ -184,8 +193,9 @@ def sheet_picture(cast: dict, look: dict, sheet: bool) -> dict:
     """The draw that fixes a cast member's design, in the look."""
     head = GROUP_SHEET.format(n=cast["group"], who=cast["who"]) if cast.get("group") else \
         CAST_SHEET.format(who=cast["who"])
+    short = "" if LONG_WEAR.search(cast["who"]) else f" {SHORT_WEAR}"
     return {"id": cast_sheet(cast), "size": "3:2", **({"style_ref_asset": SHEET_ASSET} if sheet else {}),
-            "prompt": f"{head} {look['character']}"}
+            "prompt": f"{head}{short} {look['character']}"}
 
 
 def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | None = None) -> list[dict]:
@@ -211,7 +221,9 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
             frame = frame.replace(HANDS_LOW, ".")
         if entry.get("beside"):
             # a pose done in, on or at a thing: that thing is in the picture with the person
-            frame = frame.replace("alone, nothing else in the picture", BESIDE.format(thing=entry["beside"]))
+            # (a group's frame has no "alone": its people stand with the thing all the same)
+            frame = re.sub(r"(?:alone, )?nothing else in the picture",
+                           lambda _: BESIDE.format(thing=entry["beside"]), frame, count=1)
         hands = ""
         if cast:
             # a pose drawn for a thing holds that thing; every other pose has empty hands
@@ -219,14 +231,18 @@ def pictures_for(kind: str, entry: dict, look: dict, sheet: bool, cast: dict | N
             named = re.search(r"\b(?:staff|stick|cane|tool)s?\b", entry["pose"], re.I)
             hands = " " + (HANDS_HOLD.format(thing=held) if held else "" if "holding a" in entry["pose"]
                            else HANDS_NAMED if named else HANDS_EMPTY)
-        prompt = f"{who}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
+        style = look["character"]
+        if cast and entry.get("hold"):
+            style = re.sub(r"\s{2,}", " ", EMPTY_HANDS.sub(" ", style)).strip()
+        prompt = f"{who}, {entry['pose']}. {frame} {style}{hands.rstrip()}"
         if cast and len(prompt) > PROMPT_MAX:
             # the model sheet shows the person: the words of who go first when the prompt is too long
             short = (GROUP_WHO if group else CAST_WHO).split(" (")[0].format(n=group)
-            prompt = f"{short}, {entry['pose']}. {frame} {look['character']}{hands.rstrip()}"
+            prompt = f"{short}, {entry['pose']}. {frame} {style}{hands.rstrip()}"
         base = {"id": eid, "cutout": True, "size": GROUP_SIZE if group else "2:3", **ref, "prompt": prompt}
-        if cast and entry.get("hold_asset"):
-            base["hold_asset"] = entry["hold_asset"]
+        for key in ("hold_asset", "near_asset"):
+            if cast and entry.get(key):
+                base[key] = entry[key]
         out = [base] if shut else [base, {"id": f"{eid}_shut", "prompt": SHUT_PROMPT, "twin_of": eid}]
         if entry.get("blink", True) and look.get("blink", True) is not False:
             out.append({"id": f"{eid}_blink", "prompt": BLINK_PROMPT, "twin_of": eid if shut else f"{eid}_shut"})

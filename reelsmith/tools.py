@@ -967,7 +967,7 @@ def capture(project: str, url: str, id: str, match: str = "", viewport: str = ""
 
 @tool
 def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: str = "", cutout: bool = False,
-         match_asset: str = "", twin_of: str = "", hold_asset: str = "") -> str:
+         match_asset: str = "", twin_of: str = "", hold_asset: str = "", near_asset: str = "") -> str:
     """Generate an original image asset `id` from `prompt` (optionally in the style of an image asset). size: an
     aspect "9:16", "2:3", "3:4", "4:5", "1:1", "4:3", "3:2", "16:9" (default: nearest the canvas) or "WxH" (sides
     256-4096). Paid or rate-limited by provider; slow (minutes). cutout=true: one subject on a real transparent
@@ -976,7 +976,7 @@ def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: st
     its real size; without, the same place). twin_of: a cut-out this is the same drawing of, with the one change the
     prompt names (mouth closed, eyes shut); it comes back on that drawing's canvas so the two swap without a jump,
     with the fit reported. Only one of style_ref_asset, match_asset, twin_of. hold_asset: with style_ref_asset a
-    person's model sheet, the picture of the thing the person is drawn holding. Several: draw_many."""
+    person's model sheet, the thing drawn in their hands; near_asset: a thing drawn beside them. Several: draw_many."""
     if not (prompt or "").strip():
         raise ToolInputError("prompt is empty: describe the picture")
     if not isinstance(cutout, bool):
@@ -986,7 +986,8 @@ def draw(project: str, id: str, prompt: str, style_ref_asset: str = "", size: st
         return _fail(wait)
     return _provider("draw", _project(project), id=_id_arg(id), prompt=prompt,
                      style_ref_asset=style_ref_asset or None, size=size or None, cutout=cutout,
-                     match_asset=match_asset or None, twin_of=twin_of or None, hold_asset=hold_asset or None)
+                     match_asset=match_asset or None, twin_of=twin_of or None, hold_asset=hold_asset or None,
+                     near_asset=near_asset or None)
 
 
 def _plan_prompts(root: Path) -> dict[str, dict]:
@@ -999,9 +1000,9 @@ def _plan_prompts(root: Path) -> dict[str, dict]:
 @tool
 def draw_many(project: str, pictures: list[dict]) -> str:
     """Draw 1-8 pictures at once (3 at a time): each item {"id", "prompt", "size"?, "cutout"?, "style_ref_asset"?,
-    "match_asset"?, "twin_of"?, "hold_asset"?} with draw's meanings (hold_asset: a thing's picture, shown beside the
-    model sheet in style_ref_asset, that the person is drawn holding), each counted, checked and registered as draw
-    does. A drawing story.json plans may be given by its id alone ({"id"}, plus "fix": what was wrong with its last
+    "match_asset"?, "twin_of"?, "hold_asset"?, "near_asset"?} with draw's meanings (hold_asset: a thing's picture, shown
+    beside the model sheet in style_ref_asset, that the person is drawn holding; near_asset: a thing drawn with them),
+    each counted, checked and registered as draw does. A drawing story.json plans may be given by its id alone ({"id"}, plus "fix": what was wrong with its last
     drawing): the plan supplies its prompt. Returns one line per picture in the order given (ok with its path, or
     why not; one failure never loses the others) and a labelled contact sheet under build/draws/: look at the
     sheet, open a single picture only for fine detail. An item whose match_asset, style_ref_asset or twin_of names
@@ -1278,7 +1279,8 @@ def _story_result(rep, what: str, head: str) -> ToolResult:
     if ok:
         long = [r for r in rep.plan[1:] if "(2." in r or "HOLD" in r]
         if rep.todraw:
-            rows.append(f'to draw: {len(rep.missing)} picture(s) or sound(s); story(p, "plan") lists the calls')
+            again = f", {len(rep.stale)} to draw again from a changed design" if rep.stale else ""
+            rows.append(f'to draw: {len(rep.missing)} picture(s) or sound(s){again}; story(p, "plan") lists the calls')
         if long:
             rows.append(f"holds over 2 s: {len(long)} line(s); the plan marks them")
     return ToolResult(_lines(rows, 80), ok)

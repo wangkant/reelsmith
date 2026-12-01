@@ -178,6 +178,9 @@ class ThingIn(_M):
     what: Optional[str] = Field(None, max_length=200)
     w: Optional[float] = Field(None, gt=0.02, le=1)
     at: Optional[Literal["floor", "wall", "table"]] = Field(None, description="where it is seen when nobody holds it")
+    aka: list[str] = Field(default_factory=list, max_length=8,
+                           description="the words the narration names it by, such as the title of a work the film "
+                                       "is about")
 
 
 class DoIn(_M):
@@ -992,6 +995,10 @@ class Director:
             self.out.notes.append(self._for_model(e))
         self._turners(story)
 
+    def _drawn(self, aid: str) -> bool:
+        """Drawn, and for a person drawn from their "who" as it is now."""
+        return self.b.has(aid) and not self.b.stale(aid)
+
     def _count(self, story: dict) -> None:
         """How many drawings the film needs before any is drawn, and whether the project's tries cover them."""
         from .providers.draw import tries_left
@@ -999,13 +1006,13 @@ class Director:
         for cid, c in story["cast"].items():
             need += [f"{cid}_{p}" for p in c["poses"]]
             # a drawing of two is made from the two people's own sheets
-            if not c.get("pair") and any(not self.b.has(f"{cid}_{p}") for p in c["poses"]):
+            if not c.get("pair") and any(not self._drawn(f"{cid}_{p}") for p in c["poses"]):
                 need.append(f"{cid}_sheet")
         need += [s.get("plate") or f"{sid}_plate" for sid, s in story["sets"].items()]
         drawn = P.drawn_props(story)
         need += [p.get("asset") or tid for tid, p in story["props"].items() if tid in drawn]
         need = list(dict.fromkeys(need))
-        todo = [a for a in need if not self.b.has(a)]
+        todo = [a for a in need if not self._drawn(a)]
         mine = {f"{c}_{p}" for c, ps in self.drawn_for.items() for p in ps}
         acts = [a for a in todo if a in mine]
         faces = [a for a in todo if a not in mine and not a.endswith(("_sheet", "_plate")) and a.split("_", 1)[0]
@@ -1079,8 +1086,8 @@ class Director:
     def _measure(self) -> None:
         """A Build over the cast: picture sizes, the stage, anchors."""
         # figure() reads a pose's picture by its asset id, so one listed pose is enough to measure all of them
-        cast = {cid: {"name": c.name, "role": c.role, "who": c.who, "poses": ["neutral"]}
-                for cid, c in self.script.cast.items()}
+        cast = {cid: {"name": c.name, "role": c.role, "who": c.who, "poses": ["neutral"],
+                      **({"group": c.group} if c.group else {})} for cid, c in self.script.cast.items()}
         b = S.Build(self.root, {"story": 1, "cast": cast, "scenes": [{"start": "1", "bare": True}]})
         b.run()
         self.b = b

@@ -58,6 +58,30 @@ BUBBLE_FRAME = ("Drawn large, the people filling most of a wobbly hand-drawn tho
 PAIR_FRAME = ("Seen from three-quarter view, both whole figures from head to feet, the two close together, "
               "nothing else in the picture, no ground. The mouths are closed; the hands stay below the tops of "
               "the heads.")
+STATUE_WORDS = re.compile(r"\b(?:statue|sculpture|bust|idol|monument|carving|effigy|figurine)s?\b", re.I)
+STATUE = ("The statue is one solid stone figure drawn as simply as the film's people, in the same line style: a "
+          "round plain head, smooth plain limbs and body as one outline filled stone-white so it reads as carved "
+          "stone, with no body detail at all (no muscle, rib or navel lines), on its plinth, as big against the "
+          "people as its description says (a giant statue towers over them); never realistic, never anatomical. "
+          "A nude figure is not dressed: it is drawn plain, and a small playful sticker covers the spot, a plump "
+          "little cartoon bird in the accent colours (or a small mosaic patch), clearly a joke and family-safe. A "
+          "rule of the look against a face, arms or legs on a thing does not apply to the statue: it is a figure.")
+NUDE_WORDS = re.compile(r"\b(?:nude|naked|unclothed)\b[^,;.]*", re.I)
+STATUE_STICKER = "a small cartoon bird sticker over its hips"
+STATUE_NEAR = (", drawn just as its own picture shows it (a simple stone-white figure, any playful sticker kept on "
+               "it), standing close beside the people")
+ACCENT_MIN = 0.03              # a thing with less of its picture in accent colours has no colour to keep
+LOOK_KEEP = (0.4, 3.0)         # a thing drawn with someone keeps this share of its own accent colour
+THING_STEP = 1.6               # a thing's size against the head, off its other drawings by more than this
+SCALE_STEP = 1.6               # a person's drawn size between pictures in one place
+SCREEN_STEP = 3.0              # and on screen, a wide-to-close cut included
+WIDE_FILL = 0.42               # of the frame height: a wide shot of people standing smaller comes this close
+WIDE_MAX_Z, WIDE_MIN_Z = 1.6, 1.04
+K_BESIDE = 2.2                 # the same, for a drawing that also holds a tall thing
+K_RANGE = (0.5, 1.6)        # a pose scaled further than this to match heads has its head misread
+# the words a drawing of a person was made from, as its note keeps them (stock CAST_SHEET, CAST_WHO, GROUP_*)
+DESIGN = re.compile(r"(?:one original character: |reference model sheet \(|reference group sheet \(|"
+                    r"always seen together: )(.+)", re.S)
 LYING_RATIO = 1.4              # a pose wider than this many times its height is lying, sized by its length
 MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
          "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus")
@@ -439,6 +463,7 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     todraw: list[str] = field(default_factory=list)         # R7's lines, grouped into calls
     missing: list[str] = field(default_factory=list)        # asset ids not there yet
+    stale: list[str] = field(default_factory=list)          # drawn from a person's earlier design: drawn again
     compiled: dict | None = None
     tracks: list[dict] = field(default_factory=list)
     plan: list[str] = field(default_factory=list)
@@ -448,13 +473,18 @@ class Report:
     two_steps: bool = False                                  # directed from pictures: drawing goes in two steps
 
     def rows(self) -> list[str]:
-        out = [f"error: {e}" for e in self.errors] + ([self.r7()] if self.todraw else []) + \
-            [f"warning: {w}" for w in self.warnings]
+        r7 = ([self.r7()] if self.missing else [f"warning: {self.r7()}"]) if self.todraw else []
+        out = [f"error: {e}" for e in self.errors] + r7 + [f"warning: {w}" for w in self.warnings]
         if len(out) > MAX_ROWS:
             out = out[:MAX_ROWS] + [f"... and {len(out) - MAX_ROWS} more"]
         return out
 
     def r7(self) -> str:
+        if not self.missing:
+            # drawings from an earlier design still play: drawing them again never blocks check or render
+            return (f"{len(self.stale)} drawing(s) from an earlier design to draw again; the old ones play until then"
+                    + ('. story(p, "plan") lists the calls.' if self.two_steps else
+                       ":\n" + "\n".join(f"  {r}" for r in self.todraw)))
         if self.two_steps:
             # one list of every drawing would be refused by step 1's gate
             return (f"Not drawn yet: {len(self.missing)} picture(s) or sound(s) (placeholders play; check and render "
@@ -717,22 +747,58 @@ class Build:
         m = _FEET.search(str(entry.get("note") or ""))
         # unnoted feet are measured: a mirror turns the drawing about them, so a guess moves the person
         feet = float(m.group(1)) if m else (measured_feet(path) if path.is_file() else None)
-        from .providers.draw import head_disc, head_of
+        from .providers.draw import head_disc, head_of, thing_in
+        # a drawing with a thing beside the person (a statue has a head too) looks for the head outside it
+        avoid = thing_in(path) if path.is_file() and self._with_thing(aid) else None
+        avoid = avoid if avoid and avoid[3] - avoid[1] >= 0.35 else None      # only a tall thing has a head's height
         return {"w": size[0], "h": size[1], "feet": 0.5 if feet is None else feet, "inset": inset,
                 "bands": image_bands(path) if path.is_file() else None,
-                "headbox": head_of(path) if path.is_file() else None,
-                "disc": head_disc(path) if path.is_file() else None}
+                "headbox": head_of(path, avoid) if path.is_file() else None,
+                "disc": head_disc(path, avoid) if path.is_file() else None}
+
+    def _with_thing(self, aid: str) -> bool:
+        story = getattr(self, "story", None)
+        for cid, person in (story.cast.items() if story is not None else ()):
+            if aid.startswith(f"{cid}_") and aid[len(cid) + 1:] in person.beside and not person.group:
+                return True
+        return False
 
     def has(self, aid: str, kind: str = "image") -> bool:
         entry = self.assets.get(aid)
         return isinstance(entry, dict) and entry.get("kind") == kind
 
     def _drawn_as(self, cid: str, aid: str) -> bool:
-        """Drawn, and for a group drawn as one (its prompt named the different people), not as one person."""
-        if not self.has(aid):
+        """Drawn, for a group drawn as one (its prompt named the different people), not as one person, and from the
+        person's "who" as it is now."""
+        if not self.has(aid) or self.stale(aid):
             return False
         person = self.story.cast.get(cid)
         return not (person and person.group) or "different people" in str(self.assets[aid].get("note") or "")
+
+    def stale(self, aid: str) -> bool:
+        """A person's sheet or pose drawn from an earlier "who" than theirs now (its note keeps the words it was drawn
+        from): their design changed since, so it is drawn again. A drawing of two people is stale once either one's
+        model sheet was drawn after it."""
+        cid = next((c for c in sorted(self.story.cast, key=len, reverse=True) if aid.startswith(f"{c}_")), None)
+        person = self.story.cast.get(cid) if cid else None
+        if person is None or not self.has(aid):
+            return False
+        if person.pair:
+            return any(self._drawn_after(f"{c}_sheet", aid) for c in person.pair)
+        m = DESIGN.search(str(self.assets[aid].get("note") or ""))
+        if not m:
+            return False
+        was = " ".join(re.sub(r"\s*\(feet [\d.]+\)\s*$", "", m.group(1)).split())
+        now = " ".join(person.who.rstrip(".").split())
+        return not (was.startswith(now) or now.startswith(was))
+
+    def _drawn_after(self, a: str, b: str) -> bool:
+        """Whether drawing a's file is newer than drawing b's."""
+        try:
+            pa, pb = (self.root / str(self.assets[k].get("path") or "") for k in (a, b))
+            return self.has(a) and pa.stat().st_mtime > pb.stat().st_mtime + 1
+        except (KeyError, OSError):
+            return False
 
     def figure(self, cast: str, pose: str, x: float, flip: bool, size: float) -> dict:
         """Where a person stands in a pose: footprint, head and hand, canvas px."""
@@ -791,14 +857,28 @@ class Build:
         cache = self.__dict__.setdefault("_head_refs", {})
         if cast not in cache:
             person = self.story.cast.get(cast)
-            shares = []
+            plain, all_ = [], []
             for p in (person.poses if person else []):
                 pic = self.picture(f"{cast}_{p}")
                 hs = self.head_share(pic)
                 if hs and 1.3 <= pic["h"] / pic["w"] <= 4.5:
-                    shares.append(hs)
-            shares.sort()
+                    all_.append(hs)
+                    # a drawing with a thing in it is sized by the person alone, never by what stands beside them
+                    if p not in person.beside and p not in person.holds:
+                        plain.append(hs)
+            shares = sorted(plain if len(plain) >= 2 else all_)
             cache[cast] = shares[len(shares) // 2] if len(shares) >= 2 else None
+        if cache[cast] is None and not cache.get("_lending"):
+            # drawn only with things beside them: heads in one look are one size, so another person's lends theirs
+            person = self.story.cast.get(cast)
+            if person is not None and not person.group and not person.pair:
+                cache["_lending"] = True
+                try:
+                    others = sorted(r for c, q in self.story.cast.items() if c != cast and not q.group and not q.pair
+                                    for r in [self.head_ref(c)] if r)
+                finally:
+                    cache.pop("_lending", None)
+                return others[len(others) // 2] if others else None
         return cache[cast]
 
     def pose_k(self, cast: str, pose: str) -> float:
@@ -816,7 +896,15 @@ class Build:
             k = ref / own
             if k < 0.85 and person and pose in person.holds:
                 return 1.0                      # a thing held by the face reads as part of the head
-            return 1.0 if abs(k - 1) < 0.08 else min(1.6, max(0.5, k))
+            # a person drawn beside a tall thing is a small part of the drawing, so may need more
+            top = K_BESIDE if person and pose in person.beside else K_RANGE[1]
+            if not K_RANGE[0] <= k <= top:
+                # a head this far off the person's own is a misread (a thing's top, a hollow circle): sized by height
+                self.warn(f"cast.{cast} pose {pose}: its head reads {k:.1f}x off the person's other drawings, so it "
+                          "is sized by its height instead; look at it, and draw it again if the person is cut or "
+                          "drawn with a thing that hides the head.")
+                return pose_scale(pic)
+            return 1.0 if abs(k - 1) < 0.08 else k
         return pose_scale(pic)
 
     # ---------------------------------------------------------- the whole pass
@@ -852,6 +940,8 @@ class Build:
         self._words_clear()
         self._rules()
         self._to_draw()
+        self._drawn_things()
+        self._scale_steps()
         if not rep.errors:
             self._compile()
         self._plan()
@@ -930,9 +1020,14 @@ class Build:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Its scenes will look heavier than the rest and the "
                       f"figures lose contrast on it: draw {plate} again keeping the paper showing, a pale sand floor "
                       "and the accent colours on small things only.")
+        elif problem and "blank patch" in problem:
+            self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the wall's own surface "
+                      "(bricks, stone courses, planks, plaster lines) unbroken behind the heads, only a little lighter "
+                      "there, and nothing hung where the heads are.")
         elif problem and "middle" in problem and "blank" not in problem and "empty" not in problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the furniture only near the "
-                      "left and right edges, the middle of the floor and the wall behind it clear.")
+                      "left and right edges, the middle clear up to head height and the wall behind it only its own surface, "
+                      "light (no door, window or ornament there).")
         elif problem and "is bare" in problem and "blank" not in problem and "nearly empty" not in problem:
             self.warn(f"sets.{sid}: the plate {plate}: {problem}. Draw {plate} again with the place's things on the "
                       "wall around the people (shelves, wares, pictures at both sides from chest height up and above "
@@ -1747,8 +1842,9 @@ class Build:
     # ---------------------------------------------------------- shots
     def _shots(self, n: int, sc: Scene, people: dict) -> None:
         name = f"scene {sc.id}"
-        a, _ = self.spans[n]
-        cuts = [{"t": a, "x": self.W / 2, "y": self.H / 2, "z": 1.0, "kind": "wide", "start": True}]
+        a, end = self.spans[n]
+        wx, wy, wz = self._wide(people, a, end)
+        cuts = [{"t": a, "x": wx, "y": wy, "z": wz, "kind": "wide", "start": True, "fill": True}]
         z_of = self.stage["shots"]
         for k, sh in enumerate(sc.shots, 1):
             place = f"{name} shot {k}"
@@ -1807,15 +1903,21 @@ class Build:
                     self.err(f'{place}: a {sh.shot} shot needs "of" (a person or a prop of the scene) or "at" (a slot).')
                     continue
             if sh.shot == "wide" and not sh.zoom:
-                z = 1.0
-            elif z < 1.15 and thing is not None:
-                self.warn(f"{place}: {sh.of} stands too high or too tall to cut close on with a strip of floor under "
-                          "it, so the shot plays almost wide: put it lower (a table or the floor), or make it smaller.")
-            elif z < 1.15:
-                self.warn(f"{place}: the heads it frames stand too far apart for a {sh.shot} shot, so it plays almost "
-                          "wide: put the people on neighbouring slots, or cut close on one of them.")
+                x, y, z = wx, wy, wz
+            else:
+                if z < 1.15 and thing is not None:
+                    self.warn(f"{place}: {sh.of} stands too high or too tall to cut close on with a strip of floor "
+                              "under it, so the shot plays almost wide: put it lower (a table or the floor), or make "
+                              "it smaller.")
+                elif z < 1.15:
+                    self.warn(f"{place}: the heads it frames stand too far apart for a {sh.shot} shot, so it plays "
+                              "almost wide: put the people on neighbouring slots, or cut close on one of them.")
+                if not sh.zoom and z < wz:
+                    # never wider than the scene's own wide frame
+                    x, y, z = wx, wy, wz
             x, y = self._fit(x, y, z)
-            cuts.append({"t": t, "x": x, "y": y, "z": z, "kind": sh.shot, "of": sh.of})
+            cuts.append({"t": t, "x": x, "y": y, "z": z, "kind": sh.shot, "of": sh.of,
+                         **({"fill": True} if sh.shot == "wide" and not sh.zoom else {})})
             if z > 1.0:
                 cap = self.profile.captions
                 for it in self.cur["items"]:
@@ -1828,7 +1930,51 @@ class Build:
                                   "higher (a table or a wall) or further aside, or cut close on it instead.")
                         break
         cuts.sort(key=lambda c: c["t"])
+        for i, c in enumerate(cuts):
+            if c.pop("fill", False):
+                # each wide shot comes as close as what it shows until the next cut
+                nxt = next((d["t"] for d in cuts[i + 1:] if d["t"] > c["t"] + 1e-6), end)
+                c["x"], c["y"], c["z"] = self._wide(people, c["t"], nxt)
         self.cur["shots"] = cuts
+
+    def _wide(self, people: dict, a: float, b: float) -> tuple[float, float, float]:
+        """A wide frame for the span a..b of a scene: the whole canvas, or closer when its people stand small (a place
+        sized for a tall thing): feet stay on the floor line over the captions, every top under the safe top, heads
+        inside the safe width and bodies on the canvas through the span."""
+        W, H, safe = self.W, self.H, self.profile.safe
+        whole = (W / 2, H / 2, 1.0)
+        # a pose that leads the next cut by a moment belongs to that cut
+        b = max(a, b - 0.12)
+        times = sorted({a, *(a + k * 0.5 for k in range(int((b - a) / 0.5) + 1)),
+                        *(bt["t"] for p in people.values() for bt in p["beats"] if a <= bt["t"] < b)})
+        tall, top, x0, x1, hx0, hx1 = 0.0, math.inf, math.inf, -math.inf, math.inf, -math.inf
+        for t in times:
+            for p in people.values():
+                if not (p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t) and t < p.get("exit_t", math.inf)
+                        and not any(w["t0"] - 1e-6 <= t < w["t1"] for w in p["walks"])):
+                    continue
+                f = self.fig_at(p, t)
+                tall = max(tall, self.floor - f["head"])         # as seen: head top to feet
+                top, x0, x1 = min(top, f["top"], f["head"]), min(x0, f["left"]), max(x1, f["right"])
+                hx0, hx1 = min(hx0, f["headbox"][0]), max(hx1, f["headbox"][2])
+            for it in self.cur["items"]:
+                if it["t"] <= t + 1e-6 and (it["leave"] is None or it["leave"] > t):
+                    px, py = self.pos_at(it, t)
+                    top, x0, x1 = min(top, py - it["h"]), min(x0, px - it["w"] / 2), max(x1, px + it["w"] / 2)
+        if tall <= 0 or tall >= WIDE_FILL * H or top >= self.floor:
+            return whole
+        m = 0.01 * H
+        z = min(WIDE_MAX_Z, WIDE_FILL * H / tall, (self.floor - safe.y - m) / (self.floor - top),
+                W / max(1.0, x1 - x0), safe.w / max(1.0, hx1 - hx0))
+        while z >= WIDE_MIN_Z:
+            # the floor line keeps its place on screen, so feet never come down onto the captions
+            x, y = self._fit((x0 + x1) / 2, self.floor - (self.floor - H / 2) / z, z)
+            half = W / (2 * z)
+            if x - half <= x0 + 1 and x1 - 1 <= x + half and \
+                    safe.x <= (hx0 - x) * z + W / 2 and (hx1 - x) * z + W / 2 <= safe.x + safe.w:
+                return x, y, round(z, 3)
+            z *= 0.96
+        return whole
 
     def head_over(self, p: dict, t: float, span: float = 2.5) -> tuple:
         """Where a head is through the poses it takes while a shot lasts: the box around all of them."""
@@ -2793,6 +2939,11 @@ class Build:
             absent = [p for p in want if not self._drawn_as(cid, f"{cid}_{p}")]
             who = person.who.rstrip(".")
             sheet = f"{cid}_sheet"
+            old = [a for a in [sheet, *(f"{cid}_{p}" for p in want)] if self.stale(a)]
+            if old:
+                self.warn(f'cast.{cid}: {len(old)} drawing{"s" if len(old) > 1 else ""} ({", ".join(old[:6])}'
+                          f'{", ..." if len(old) > 6 else ""}) were drawn from an earlier "who", so the person would '
+                          "change look between pictures: they are drawn again, the sheet first.")
             for p in want:
                 if p in person.draw:
                     for row in self._pose_rows(cid, person, p, look):
@@ -2804,7 +2955,9 @@ class Build:
                 rep.prompts[sheet]["prompt"] = rep.prompts[sheet]["prompt"].strip()
             if not absent:
                 continue
-            missing += [f"{cid}_{p}" for p in absent]
+            # a drawing from an earlier design is planned again but still plays and renders until it is
+            for a in [f"{cid}_{p}" for p in absent]:
+                (rep.stale if self.stale(a) else missing).append(a)
             known = [p for p in absent if p in catalogue["pose"] and p not in person.draw]
             other = [p for p in absent if p not in known]
             if known:
@@ -2814,7 +2967,7 @@ class Build:
                 rows = []
                 if sheet in rep.prompts and not self._drawn_as(cid, sheet):
                     rows.append(rep.prompts[sheet])
-                    missing.append(sheet)
+                    (rep.stale if self.stale(sheet) else missing).append(sheet)
                 for p in other:
                     rows += self._pose_rows(cid, person, p, look)
                 pose_rows += rows
@@ -2870,7 +3023,8 @@ class Build:
                        + (f" {look['character']}" if look else ""),
                        **({"style_ref_asset": "look_sheet"} if self.has("look_sheet") else {})}
             else:
-                row = {"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone"
+                statue = f". {STATUE.rstrip('.')}" if STATUE_WORDS.search(desc) else ""
+                row = {"id": aid, "prompt": f"{desc}, seen straight on from the front, whole, alone{statue}"
                        + (f". {look['prop']}" if look else ""), "cutout": True}
             if aid not in catalogue["prop"]:
                 rep.prompts[aid] = row
@@ -2940,8 +3094,16 @@ class Build:
             if len(prompt) > stock.PROMPT_MAX:
                 prompt = (f"Two characters together, each exactly as on their model sheet (first and second); {text}. "
                           f"{PAIR_FRAME} {style}").strip()
-            return [{"id": f"{cid}_{p}", "cutout": True, "size": "1:1", "style_ref_asset": f"{a}_sheet",
-                     "hold_asset": f"{b}_sheet", "prompt": prompt}]
+            row = {"id": f"{cid}_{p}", "cutout": True, "size": "1:1", "style_ref_asset": f"{a}_sheet",
+                   "hold_asset": f"{b}_sheet", "prompt": prompt}
+            near = self.story.props.get(person.beside.get(p, ""))
+            if near is not None:
+                # the thing they are with is drawn from its own picture, as in every other drawing of it
+                pid = person.beside[p]
+                row["prompt"] = f"{prompt} With them: {(near.what or pid.replace('_', ' ')).rstrip('.')}."
+                if self.has(near.asset or pid) or self._near_drawn(pid):
+                    row["near_asset"] = near.asset or pid
+            return [row]
         entry = {"id": p, "view": person.views.get(p, "front"), "pose": person.draw.get(p) or p.replace("_", " ")}
         prop = self.story.props.get(person.holds.get(p, ""))
         if prop is not None:
@@ -2953,9 +3115,12 @@ class Build:
         if near is not None:
             pid = person.beside[p]
             entry["beside"] = (near.what or pid.replace("_", " ")).rstrip(".")
-            drawn = sum(list(c.beside.values()).count(pid) for c in self.story.cast.values()) > 1
-            if "hold_asset" not in entry and (self.has(near.asset or pid) or drawn):
-                entry["hold_asset"] = near.asset or pid
+            if STATUE_WORDS.search(entry["beside"]):
+                # beside people, a word for nudity gets the drawing refused: the sticker says it instead
+                entry["beside"] = NUDE_WORDS.sub(STATUE_STICKER, entry["beside"]) + STATUE_NEAR
+            # held or not, a thing with a picture of its own is shown it, so it keeps one look in every drawing
+            if self.has(near.asset or pid) or self._near_drawn(pid):
+                entry["near_asset"] = near.asset or pid
         if person.wears.get(p):
             entry["wears"] = person.wears[p]
         if look:
@@ -2970,7 +3135,91 @@ class Build:
         return [{"id": f"{cid}_{p}", "prompt": f"{who}, {entry['pose']}{held}, the whole figure from head to "
                  f"feet{beside}", "style_ref_asset": f"{cid}_sheet", "cutout": True,
                  **({"size": stock.GROUP_SIZE} if person.group else {}),
-                 **({"hold_asset": entry["hold_asset"]} if "hold_asset" in entry else {})}]
+                 **({"hold_asset": entry["hold_asset"]} if "hold_asset" in entry else {}),
+                 **({"near_asset": entry["near_asset"]} if "near_asset" in entry else {})}]
+
+    def _drawn_things(self) -> None:
+        """A thing keeps one look: drawn with a person, it carries its own picture's colour and its size against the
+        head as in the other drawings of it; a thing in the hand is joined to the person, not floating beside them."""
+        from .providers.draw import loose_part, thing_in
+        sizes: dict[str, list[tuple[str, float]]] = {}
+        for cid, person in self.story.cast.items():
+            if person.group:
+                continue
+            for pose in person.poses:
+                aid = f"{cid}_{pose}"
+                entry = self.assets.get(aid)
+                if not self.has(aid) or not isinstance(entry, dict):
+                    continue
+                path = self.root / str(entry.get("path") or "")
+                pid = person.beside.get(pose)
+                if pid and pid in self.story.props:
+                    box = thing_in(path)
+                    own = self._prop_path(pid)
+                    if box is None or own is None:
+                        continue
+                    want, got = _accent(own, thing_in(own)), _accent(path, box)
+                    if want >= ACCENT_MIN and not want * LOOK_KEEP[0] <= got <= want * LOOK_KEEP[1]:
+                        self.warn(f"{aid}: the {pid} in it does not look like its own picture ({got:.0%} of it in the "
+                                  f"accent colours, its picture {want:.0%}): a blank or other stand-in. Draw {aid} "
+                                  f'again (draw_many(p, [{{"id": "{aid}", "fix": "the {pid} exactly as its picture"}}])).')
+                    head = (self.picture(aid) or {}).get("headbox")
+                    if head and head[3] > head[1] and not person.pair:
+                        sizes.setdefault(pid, []).append((aid, (box[3] - box[1]) / (head[3] - head[1])))
+                elif person.holds.get(pose) and not person.pair:
+                    loose = loose_part(path)
+                    if loose is not None:
+                        tid = person.holds[pose]
+                        self.warn(f"{aid}: the {tid} floats apart from the person (a piece at x {loose[0]:.2f}-"
+                                  f"{loose[2]:.2f} not joined to the hands): draw {aid} again with the hand closed "
+                                  f'round it (draw_many(p, [{{"id": "{aid}", "fix": "the {tid} in the hand"}}])).')
+        for pid, rows in sizes.items():
+            if len(rows) < 3:
+                continue
+            mid = sorted(r for _, r in rows)[len(rows) // 2]
+            for aid, r in rows:
+                if not 1 / THING_STEP <= r / mid <= THING_STEP:
+                    self.warn(f"{aid}: the {pid} is drawn {r / mid:.1f}x the size it has against the head in its other "
+                              f"drawings, so it jumps in size between pictures: draw {aid} again "
+                              f'(draw_many(p, [{{"id": "{aid}", "fix": "the {pid} as big as in its other pictures"}}])).')
+
+    def _prop_path(self, pid: str) -> Path | None:
+        prop = self.story.props.get(pid)
+        entry = self.assets.get((prop.asset if prop else None) or pid)
+        if not isinstance(entry, dict) or not self.has((prop.asset if prop else None) or pid):
+            return None
+        path = self.root / str(entry.get("path") or "")
+        return path if path.is_file() else None
+
+    def _scale_steps(self) -> None:
+        """One scale per place: a person seen again in the same place stays their size, and never grows or shrinks
+        on screen by more than a cut between a wide and a close shot does."""
+        last: dict[str, tuple] = {}
+        for out in self.scenes:
+            sid = (out.get("set") or {}).get("plate")
+            for p in out["people"]:
+                times = [p["on"]] + [b["t"] for b in p["beats"] if b["t"] > p["on"]]
+                for t in times:
+                    try:
+                        hb = self.fig_at(p, t)["headbox"]
+                    except (KeyError, IndexError, ValueError):
+                        continue
+                    h = hb[3] - hb[1]
+                    z = self._cut_at(t, out)["z"]
+                    prev = last.get(p["cast"])
+                    last[p["cast"]] = (sid, h, h * z, t, out["id"])
+                    if prev is None or prev[0] != sid or h <= 0 or prev[1] <= 0:
+                        continue
+                    world, screen = max(h, prev[1]) / min(h, prev[1]), max(h * z, prev[2]) / min(h * z, prev[2])
+                    if world > SCALE_STEP or screen > SCREEN_STEP:
+                        self.warn(f"{p['cast']} changes size between {_s(prev[3])} s (scene {prev[4]}) and {_s(t)} s "
+                                  f"(scene {out['id']}) in the same place: {world:.1f}x as drawn, {screen:.1f}x on "
+                                  "screen. A drawing whose head was misread or whose thing is drawn at another size "
+                                  "is the usual cause: look at both pictures and draw the odd one again.")
+
+    def _near_drawn(self, pid: str) -> bool:
+        """Whether a thing beside people gets a picture of its own: drawn into two poses or more."""
+        return sum(list(c.beside.values()).count(pid) for c in self.story.cast.values()) > 1
 
     def walk_drawings(self, cid: str) -> list[str]:
         person = self.story.cast[cid]
@@ -3243,6 +3492,23 @@ def image_bands(path: Path) -> list | None:
     return _BANDS[key]
 
 
+def _accent(path: Path, box: tuple | None) -> float:
+    """The share of a cut-out's opaque pixels inside `box` (shares of its size) in a strong colour."""
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            img = im.convert("RGBA")
+    except (OSError, ValueError):
+        return 0.0
+    if box:
+        img = img.crop((int(box[0] * img.width), int(box[1] * img.height), max(int(box[0] * img.width) + 1,
+                        int(box[2] * img.width)), max(int(box[1] * img.height) + 1, int(box[3] * img.height))))
+    img.thumbnail((200, 200))
+    raw = img.tobytes()
+    px = [raw[i:i + 4] for i in range(0, len(raw), 4) if raw[i + 3] > 128]
+    return sum(1 for c in px if max(c[:3]) - min(c[:3]) > 60) / max(1, len(px))
+
+
 def pose_scale(pic: dict) -> float:
     """Pose.scale of a picture: height / width for one lying (much wider than tall), else 1."""
     # near-square poses (arms out, a stride, sitting) keep height sizing, so the head does not jump
@@ -3504,7 +3770,7 @@ def check_issues(root: Path) -> list[Issue]:
                                               'story(p, "write") again.'))
     out += [Issue("error", STORY_FILE, e) for e in rep.errors[:MAX_ROWS]]
     if rep.todraw:
-        out.append(Issue("error", STORY_FILE, rep.r7()))
+        out.append(Issue("error" if rep.missing else "warning", STORY_FILE, rep.r7()))
     out += [Issue("warning", STORY_FILE, w) for w in rep.warnings[:10]]
     return out
 

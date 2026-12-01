@@ -29,6 +29,7 @@ PLACE_SHARE = 0.4               # of the film's time, one place at most
 CARD_MAX_HAN, CARD_MAX_WORDS = 6, 3
 KEY_MOMENTS = 3                 # moments drawn with the places and sheets, before the rest
 SIZE_ONE, SIZE_TWO, SIZE_ASIDE = 1.0, 0.9, 1.15
+CAP_MIN = 0.7                   # the smallest a place with a tall thing drawn in stands its people (~30 % of the frame)
 BACK = (1.0, 0.92, 0.85)        # how much smaller a person may stand to keep a head off a busy wall
 ALT_W = 0.04                    # a thing on a person's left instead of their right must be this much quieter
 NEAR_W = 0.5                    # a scene this much less busy per share of width moves away from its neighbours' place
@@ -37,6 +38,7 @@ THING_ROOM = 0.26               # and never nearer than this (a narrow thing a l
 BUBBLE_W = 0.44                 # a thought bubble's width, of the canvas
 GROUP_ASPECT = 1.0              # a group is drawn square (stock.GROUP_SIZE): undrawn, staged as wide as that
 GROUP_FILL = 0.95               # of the safe area's width: as wide as a group stands
+BY_FILL = 0.92                  # of the canvas width: a group drawn with a thing beside it
 _CROWD = r"(?:crowd|group|throng|mob|gang|band|bunch|audience|onlookers|bystanders|spectators)"
 _PEOPLE = (r"(?:men|women|people|onlookers|children|kids|boys|girls|guards|soldiers|friends|workers|tourists|visitors|"
            r"ladies|gentlemen|policemen|officers|detectives|neighbours|neighbors|villagers|nuns|monks|sisters|brothers)")
@@ -548,6 +550,106 @@ def check(d) -> None:
                   'the lamp, squinting"; a raised hand, a pointing finger or holding the thing is not a moment.')
     _looks(d)
     _groups(d)
+    _subject(d)
+    _looked_at(d)
+    _trades(d)
+
+
+def _thing_names(d, tid: str) -> list[str]:
+    t = d.script.things[tid]
+    return [tid.replace("_", " "), *(w for w in t.aka if w and w.strip())]
+
+
+def _shows(p: Pic, tid: str) -> bool:
+    return tid in (p.holds, p.oholds, p.thing, p.by)
+
+
+def _subject(d) -> None:
+    """What the hook names is what the film is about: a work's title there that is no person or thing of the
+    screenplay is refused, and a thing it names is seen when it comes to be (from the outcome on), and in the hook
+    itself when that is the later moment."""
+    sc, lines = d.script, d.lines
+    hook = lines[0]
+    # a thing the hook names by its aka or a title, not one it only mentions by its id word, is the subject
+    named = {tid for tid in sc.things if any(S.occurrences(hook.text, w) for w in _thing_names(d, tid)[1:])}
+    people = {n for c in sc.cast.values() for n in [c.name, *c.aka] if n}
+    for m in TITLE.finditer(hook.text):
+        title = m.group(1)
+        if any(S.occurrences(title, n) or S.occurrences(n, title) for n in people):
+            continue
+        hit = [tid for tid in sc.things if any(w == title or S.occurrences(title, w) for w in _thing_names(d, tid))]
+        if hit:
+            named |= set(hit)
+            continue
+        if UNSEEN.match(hook.text[m.end():]) or UNSEEN_BEFORE.search(hook.text[:m.start()]):
+            continue                            # a song, a law, a show: nothing to draw
+        d.err(f'line 1 names 《{title}》, what the film is about, but it is in neither cast nor things: add it to things, '
+              f'"<id>": {{"what": "<how it looks, one sentence>", "aka": ["{title}"]}}, and show it ("by": "<id>" or '
+              '"thing": "<id>") where it comes to be, at the outcome or later, and wherever people look at it. Never '
+              "leave a work one can see out to be safe: a statue, a painting, a building or a book is drawn in the "
+              "film's look as a plain outline. A title nobody sees (a song, a law, a show) is named as one right "
+              "after it in line 1, as 《...》这首歌.")
+    out_n = next((ln.n for ln in lines if ln.part == "outcome"), lines[-1].n)
+    for tid in sorted(named):
+        seen = sorted({p.n for p in d.pics if _shows(p, tid)})
+        if not any(n >= out_n for n in seen):
+            first = next((p for p in d.pics if p.n == out_n), None)
+            at = f"line {out_n}" + (f' ({first.who} "{first.does[:40]}")' if first else "")
+            d.err(f'line 1 names the {tid}, what the film is about, but no picture from the outcome (line {out_n}) on '
+                  f'shows it: write "by": "{tid}" (or "thing": "{tid}") on a picture of {at} or later, where it is '
+                  "finished, found or seen; the viewer waits the whole film to see it.")
+        if hook.ahead and 1 not in seen:
+            d.err(f'line 1 is the later moment ("ahead") and names the {tid}, what the film is about, but none of its '
+                  f'pictures shows it: write "by": "{tid}" on the first picture of line 1, so the film opens on it.')
+
+
+TITLE = re.compile(r"《([^》]{1,20})》")
+# a title of something nobody sees, said as such next to it: 《X》这首歌, 那部《X》法
+UNSEEN = re.compile(r"\s*(?:这|那)?(?:首|部|档|条|集|季)?(?:歌|曲|法|条例|剧|节目|综艺|专辑|广播|演讲|游戏|电视剧)")
+UNSEEN_BEFORE = re.compile(r"(?:歌曲|歌|曲子|法律|节目|综艺|专辑|电视剧|游戏)\s*$")
+# looking up at something big: what is looked at must be in the picture; a stare at someone or into space need not
+LOOK_UP = re.compile(r"\b(?:(?:look|gaz|star|peer|gap)\w* up|gawk\w*|cran(?:e|es|ing)(?: \w+)? necks?|"
+                     r"cran(?:e|es|ing)(?= to| up| at|$)|point\w* up|(?:tip|tilt)\w* (?:\w+ )?heads? back|"
+                     r"heads? (?:tipped|tilted|thrown) back|shad(?:e|es|ing) (?:their|his|her) eyes)\b", re.I)
+# looked at: a drawn thing or someone ("at the dome", "at him"), or nothing on purpose ("into space", "at the sky")
+TARGET = re.compile(r"\b(?:at|toward|towards|into|through|over) (?!it\b|nothing\b)\w+", re.I)
+
+
+def _looked_at(d) -> None:
+    """People in the hook or the close who look up at something look at a thing drawn in the picture."""
+    ends = {d.lines[0].n} | {ln.n for ln in d.lines if ln.part == "close"}
+    things = [tid for tid in d.script.things if any(S.occurrences(d.lines[0].text, w) for w in _thing_names(d, tid)[1:])]
+    for p in d.pics:
+        if p.n not in ends or any((p.holds, p.oholds, p.thing, p.by, p.other)):
+            continue
+        if LOOK_UP.search(p.does) and not TARGET.search(p.does):
+            fix = (f'Give the picture "by": "{things[0]}", the thing they look at, drawn with them.' if things else
+                   'Add what they look at to things and give the picture "by": "<its id>", or have them look at '
+                   "someone or something named in the picture.")
+            d.err(f'{p.place} ("{p.does[:50]}"): they look up at nothing; the viewer sees people staring at an empty '
+                  f"room. {fix}")
+
+
+# what tells a person's trade or time at a glance in a drawn look: headwear, an apron, a beard, a long garment
+SIGNATURE = re.compile(r"\b(?:hat|cap|beret|helmet|hood|turban|crown|wig|bonnet|veil|headscarf|coif|mitre|tiara|"
+                       r"apron|smock|beard|moustache|mustache|whiskers|robe|gown|cloak|cassock|habit|toga|armou?r|"
+                       r"uniform|spectacles|glasses|monocle|sash|tool belt|collar|ruff)s?\b", re.I)
+# the garment of no time or trade: a who that names only this (and hair) draws nobody in particular; a suit, a dress,
+# overalls or a t-shirt say their time themselves
+PLAIN_WEAR = re.compile(r"\b(?:tunic|shift|kirtle)s?\b", re.I)
+
+
+def _trades(d) -> None:
+    """The lead and anyone with a role read as what they are: a "who" whose clothes are only a plain tunic names one
+    thing more that says their trade or time."""
+    for cid, c in d.script.cast.items():
+        if c.group or not (c.lead or c.role) or not PLAIN_WEAR.search(c.who) or SIGNATURE.search(c.who):
+            continue
+        what = f" ({c.role})" if c.role else ""
+        d.err(f'cast.{cid}{what} "who" ("{c.who[:70]}") names only hair and a plain tunic, so every drawing of them '
+              "reads as nobody in particular. In a drawn look a person is hair or a hat, a beard and one garment: "
+              'name the one that says their trade and time, e.g. a sculptor of 1500 "a dusty cloth cap and a leather '
+              'apron over a short belted tunic", a nurse "a white cap and apron".')
 
 
 def _groups(d) -> None:
@@ -806,6 +908,8 @@ class Stager:
         self.near: dict[str, list[float]] = {}  # where the scenes before and after in the same place stand them
         self.placed: list[dict[str, float]] = []
         self.turned: set[str] = set()           # one-person scenes mirrored to face a thing on their left
+        self.was: dict[str, dict[str, str]] | None = None   # what stood beside each drawn pose when last directed
+        self.caps: dict[str, float] = {}        # places with a tall thing drawn in: how big anyone there stands
 
     # ---------------------------------------------------------- drawings
     def artist(self, text: str, who: str) -> str:
@@ -828,6 +932,7 @@ class Stager:
             pid = _slug(text, set(mine.values()) | set(self.d.catalogue))
             if holds and holds not in pid:
                 pid = f"{pid}_{holds}"[:32]
+            pid = self._fresh(cid, pid, by, set(mine.values()))
             mine[key] = pid
             view = "three-quarter" if facing or by or TOWARD.search(text) else "front"
             draw = self.artist(text, cid) + (", turned toward the right, facing someone there" if facing else "")
@@ -841,6 +946,23 @@ class Stager:
                 self.wears.setdefault(cid, {})[pid] = wears
         return mine[key]
 
+    def _fresh(self, cid: str, pid: str, by: str | None, taken: set[str]) -> str:
+        """A pose id that never reuses a drawing made with another thing beside the person (or none): the story
+        directed before says what each drawn pose had beside it."""
+        if getattr(self.d, "b", None) is None:
+            return pid                          # reading the pictures only, nothing measured or drawn
+        if self.was is None:
+            old, _ = S.read(self.d.root)
+            self.was = {c: dict((v or {}).get("beside") or {}) for c, v in ((old or {}).get("cast") or {}).items()
+                        if isinstance(v, dict)}
+        if not self.d.b.has(f"{cid}_{pid}") or self.was.get(cid, {}).get(pid) == by:
+            return pid
+        base = f"{pid}_{by}"[:32] if by and by not in pid else pid
+        out, k = base, 2
+        while out in taken or (self.d.b.has(f"{cid}_{out}") and self.was.get(cid, {}).get(out) != by):
+            out, k = f"{base}_{k}"[:32], k + 1
+        return out
+
     def _match_heads(self) -> None:
         """The measuring build sizes every pose as the film will: matched to the median head of the poses the film
         lists, a pose holding a thing by the face kept whole."""
@@ -850,6 +972,7 @@ class Stager:
             if person is not None and mine:
                 person.poses = sorted(set(mine.values()))
                 person.holds = dict(self.held.get(cid, {}))
+                person.beside = dict(self.beside.get(cid, {}))
         for cache in ("_head_refs", "_bands"):
             bld.__dict__.pop(cache, None)
 
@@ -859,7 +982,7 @@ class Stager:
         return self.pairs[(a, b)]
 
     def pair_pose(self, fid: str, p: Pic) -> str:
-        key = (f"{p.does}; {p.odoes}", p.holds or p.oholds, False, p.wears, p.owears)
+        key = (f"{p.does}; {p.odoes}", p.holds or p.oholds, False, p.wears, p.owears, p.by)
         mine = self.poses.setdefault(fid, {})
         if key not in mine:
             pid = _slug(p.does, set(mine.values()) | set(self.d.catalogue))
@@ -874,6 +997,8 @@ class Stager:
             tid = p.holds or p.oholds
             if tid:
                 self.held.setdefault(fid, {})[pid] = tid
+            if p.by:
+                self.beside.setdefault(fid, {})[pid] = p.by
         return mine[key]
 
     def assign(self) -> None:
@@ -895,6 +1020,7 @@ class Stager:
         self.sides, self.last, self.near = {}, None, {}
         self.assign()
         self._match_heads()
+        self.caps = {}
         runs: list[list[Pic]] = []
         for p in pics:
             # a picture with a bubble or a thing beside the person stands them aside: a scene of its own
@@ -950,6 +1076,8 @@ class Stager:
                 entry["scale_as"] = a
             if self.held.get(fid):
                 entry["holds"] = dict(sorted(self.held[fid].items()))
+            if self.beside.get(fid):
+                entry["beside"] = dict(sorted(self.beside[fid].items()))
             cast[fid] = entry
         sets = {sid: ({"what": s.what} if s.what else {}) for sid, s in self.sc.sets.items()
                 if any(p.where == sid for p in pics)}
@@ -1039,14 +1167,29 @@ class Stager:
                 bld = self.d.b
                 safe = bld.profile.safe
                 tall = (bld.floor - safe.y) / max(1.0, fig["h"])
-                k = self.grow.setdefault(sid, max(0.5, min(1.35, tall, GROUP_FILL * safe.w / max(1.0, fig["w"]))))
+                # drawn with a thing beside it (a statue), the thing's side may run past the safe width to the canvas
+                wide = max(GROUP_FILL * safe.w, BY_FILL * self.d.W) if any(q.by for q in run) else GROUP_FILL * safe.w
+                k = self.grow.setdefault(sid, max(0.5, min(1.35, tall, wide / max(1.0, fig["w"]))))
                 self.broad.add(sid)
                 return {cid: round(0.5 - k * (fig["left"] + fig["right"]) / 2 / self.d.W, 3)}
             if p.figure or fig.get("w", 0) > 0.7 * fig.get("h", 1):
                 # a wide drawing (two people) stands with its middle in the middle, not its feet, and as big as the
                 # frame's width allows, since it is seen wide
                 self.broad.add(sid)
-                k = self.grow.setdefault(sid, max(1.0, min(1.35, 0.8 * self.d.W / max(1.0, fig["w"]))))
+                bld = self.d.b
+                # grown only while its drawings (a tall thing drawn in it) stay under the platform's top, never in a
+                # place sized for a tall thing, so nobody jumps in size there
+                figs = [_figure(bld, cid, q.pose, False, size) for q in run if q.pose]
+                room = bld.floor - bld.profile.safe.y
+                tall = room / max(1.0, *(bld.floor - f.get("top", bld.floor - f["h"]) for f in figs or [fig]))
+                heads = room / max(1.0, *(bld.floor - f["headbox"][1] for f in figs or [fig]))
+                # past the safe top, but never off the canvas
+                heads = min(heads, 0.98 * bld.floor / max(1.0, *(bld.floor - f.get("top", bld.floor - f["h"])
+                                                                  for f in figs or [fig])))
+                wide = max(f["w"] for f in figs or [fig])
+                grow = min(1.35, 0.8 * self.d.W / max(1.0, wide), self._cap(p.where) / max(1e-6, size))
+                # a thing drawn taller than the place was sized for runs up past the safe top; only heads shrink it
+                k = self.grow.setdefault(sid, min(heads, max(1.0, min(tall, grow))))
                 fig = _figure(self.d.b, cid, p.pose, False, size * k)
                 return {cid: round(0.5 - (fig["left"] + fig["right"]) / 2 / self.d.W, 3)}
             return self._quiet(run, sid, {cid: 0.5}, size, (0.0, -0.06, 0.06, -0.1, 0.1, -0.14, 0.14))
@@ -1212,7 +1355,24 @@ class Stager:
         two = bool(first.other) and not first.figure
         aside = not two and any(q.bubble or q.thing for q in run)
         # one person beside a thought or a thing is seen wide, so stands bigger
-        return sid, (SIZE_TWO if two else SIZE_ASIDE if aside else SIZE_ONE) * self.shrink.get(sid, 1.0)
+        size = (SIZE_TWO if two else SIZE_ASIDE if aside else SIZE_ONE) * self.shrink.get(sid, 1.0)
+        # a tall thing drawn with someone in this place (a block, a statue) stays whole under the platform's top: every
+        # scene there stands that much smaller, so nobody changes size between pictures of one place
+        return sid, min(size, self._cap(first.where))
+
+    def _cap(self, where: str) -> float:
+        """The biggest a person may stand in a place where a tall thing is drawn with someone: its top under the
+        platform's top in every such drawing (a group is fitted to the frame where it is placed)."""
+        if where not in self.caps:
+            bld = self.d.b
+            room = bld.floor - bld.profile.safe.y
+            tall = [bld.floor - _figure(bld, q.figure or q.who, q.pose, False, 1.0).get("top", bld.floor)
+                    for q in self.d.pics if q.where == where and q.by and q.pose and not self._group(q.who)]
+            # sized by the thing as most drawings show it, so one drawing of it too tall does not shrink the place; a
+            # very tall thing runs up past the safe top rather than standing people under CAP_MIN
+            fits = sorted(room / h for h in tall if h > 0)
+            self.caps[where] = max(CAP_MIN, fits[(len(fits) - 1) // 2] if fits else 9.0)
+        return self.caps[where]
 
     def _scene(self, run: list[Pic], prev_where: str | None, tags: dict) -> dict:
         first = run[0]
@@ -1254,8 +1414,9 @@ class Stager:
             if p.t1 - p.t0 > 2.0 and not any(k in people and "exit" in people[k] for k in p.people):
                 # a longer picture gets a nod halfway, so something lands every two seconds
                 scene["beats"].append({"who": p.figure or p.who, "nod": _anchor(p, (p.t1 - p.t0) / 2)})
-            if p.bubble or p.thing or sid in self.broad:
-                # the person and what is beside them, or one wide drawing of several people, whole in the frame
+            if p.bubble or p.thing or p.by or sid in self.broad:
+                # the person and what is beside them (drawn with them too: a tall block, a statue), or one wide
+                # drawing of several people, whole in the frame
                 scene["shots"].append({"shot": "wide", "on": p.anchor})
             else:
                 scene["shots"].append({"shot": "mid", "of": heads if len(heads) > 1 else heads[0], "on": p.anchor})
@@ -1614,7 +1775,7 @@ def plan_steps(root: Path, rep) -> list[str] | None:
     first = _read(root, DRAW_STATE).get("first")
     if not first:
         return None
-    missing = set(rep.missing)
+    missing = set(rep.missing) | set(getattr(rep, "stale", ()))
     step1 = [r for r in rep.draw_rows if r["id"] in first and r["id"] in missing]
     step2 = [r for r in rep.draw_rows if r["id"] not in first and r["id"] in missing]
     others = [c for c in rep.todraw if c.startswith("sound(")]
