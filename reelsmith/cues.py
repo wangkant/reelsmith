@@ -28,7 +28,8 @@ class Cue:
 TABLE: tuple[Cue, ...] = (
     Cue("a number", NUMBER.pattern, "card"),
     Cue("determination", r"偏偏(?=要|不|就|把|拿)|(?<!偏)偏要|非要|硬要|硬是|一心|决心|下定|发誓|坚持|铁了心|咬牙|"
-                         r"认准|认定|不肯罢休|\b(?:insists?|determined|vows?|swears?|refuses? to give up|stubborn(?:ly)?)\b",
+                         r"认准|认定|不肯罢休|动了手|动手干|开工|开干|"
+                         r"\b(?:insists?|determined|vows?|swears?|refuses? to give up|stubborn(?:ly)?)\b",
         "mark:resolve"),
     Cue("a refusal", r"其实不是|并不是|根本不是|退货|退回|拒绝|不要了|没人要|判(?:了|成|为)?废|废(?:石|料)|不行|驳回|否决|不准|"
                      r"\b(?:refused?|rejected?|turned (?:it|him|her|them) down|banned|forbade)\b", "stamp"),
@@ -41,12 +42,31 @@ TABLE: tuple[Cue, ...] = (
                       r"but then|surprise)", "mark:shock"),
     Cue("a doubt", r"吗|难道|怎么|为什么|哪儿|哪里|摆哪|谁|疑|不信|没结果|摇头|商量|？|\?|\b(?:why|how|whether|"
                    r"doubts?|nobody knew)\b", "mark:question"),
-    Cue("strain", r"(?<![哪恐])怕|吓|慌|难运|太难|费劲|吃力|(?<![积连劳])累(?!积)|熬|拼命|紧张|担心|毛病|又贵|"
+    Cue("strain", r"(?<![哪恐])怕|吓|慌|难运|太难|费劲|吃力|(?<![积连劳])累(?!积)|熬|拼命|紧张|担心|毛病|又贵|一凿就是|扛着|搬不动|拖着|"
                   r"\b(?:afraid|scared|feared?|worried|struggles?|exhausted|heavy)\b", "mark:sweat"),
     Cue("success", r"终于|(?<![变当])成了|出名|有名|了不起|惊艳|排队|全世界|夸|成功|轰动|\b(?:finally|famous|success|"
                    r"admired?|marvel(?:led)?|triumph)\b", "mark:sparkles"),
 )
 KINDS = {c.kind: c for c in TABLE}
+# what a picture's own "does" shows of a feeling, in the screenplay's plain English: the mark of that face, for a
+# picture whose narration has no cue of its own
+DOES: tuple[Cue, ...] = (
+    Cue("strain", r"\b(?:breathing hard|panting|puffing|out of breath|wip(?:es|ing) (?:his|her|their) (?:brow|forehead|"
+                  r"face)|mops? (?:his|her|their) brow|stagger(?:s|ing)|heav(?:es|ing)|straining|struggl(?:es|ing))\b",
+        "mark:sweat"),
+    Cue("determination", r"\b(?:jaw set|sets? (?:his|her|their) jaw|rolls? up (?:his|her|their) sleeves|squares? "
+                         r"(?:his|her|their) shoulders|plants? (?:his|her|their) feet|fists? clenched|"
+                         r"clench(?:es|ing) (?:both|his|her|their) fists)\b", "mark:resolve"),
+    Cue("a doubt", r"\b(?:scratch(?:es|ing) (?:his|her|their) (?:head|beard|chin)|shrugs?|shrugging|puzzled|"
+                   r"frown(?:s|ing) at)\b", "mark:question"),
+    Cue("a surprise", r"\b(?:gasps?|gasping|jaw drops|eyes wide|jumps back|recoils?|stumbles back)\b", "mark:shock"),
+    Cue("anger", r"\b(?:shakes? (?:his|her|their) fists?|stamps? (?:his|her|their) foot|glares?|glaring|red-faced)\b",
+        "mark:anger"),
+    Cue("success", r"\b(?:beams?|beaming|cheers?|cheering|clap(?:s|ping)? (?:and|(?:his|her|their) hands)|"
+                   r"grins? proudly|proudly)\b", "mark:sparkles"),
+    Cue("an idea", r"\b(?:snaps? (?:his|her|their) fingers|taps? (?:his|her|their) temple|(?:face|eyes) lights? up)\b",
+        "mark:idea"),
+)
 # the marks that answer each kind, when a screenplay already gives a mark there
 FITS = {"a surprise": {"shock", "exclaim", "sweat", "dizzy", "anger", "tears"},
         "a doubt": {"question", "sweat", "dizzy", "gloom"},
@@ -84,6 +104,15 @@ def find(text: str, kinds: tuple[str, ...] | None = None) -> Found | None:
                 continue
             return got
     return weak
+
+
+def in_does(text: str) -> Found | None:
+    """The mark a picture's "does" shows by itself (a sweat on "breathing hard", a question on a shrug), or None."""
+    for c in DOES:
+        m = re.search(c.pattern, text or "", re.I)
+        if m:
+            return Found(c.kind, c.device, m.group(0), m.start())
+    return None
 
 
 def own(kind: str) -> str | None:

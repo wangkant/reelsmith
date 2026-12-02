@@ -81,12 +81,17 @@ WIDE_MAX_Z, WIDE_MIN_Z = 1.6, 1.04
 # mid shots show people at 0.55-0.65 of the height, its close-ups at about 0.8)
 SHOT_FILL = {"mid": 0.6, "close": 0.8}
 SHOT_MAX_Z = 2.6
+TOWARD_THING = 0.2              # of the frame: how far a mid shot moves off a head toward the thing drawn with it
+THING_TOP_HEAD = 0.6            # of the frame's height: how low a head may sit so a thing's top shows above it
+FRAME_MIN = 0.7                 # a thing's picture in a thought bubble shrinks at most to this to keep the cloud on
 HOLD_MOVE_S = 2.2              # a shot held this long pushes in slowly (with "drift" in the look)
 PUSH = (1.08, 1.05, 1.03)      # how far it pushes in over the hold, the most that keeps heads in the safe area
 TWO_SHOT_AIR = 0.08           # of a head's height, beside two heads framed together (a good film's: none to spare)
 FEET_UNDER = 0.03              # of the height: feet this near under the captions band still read as cut by it
 MARK_EDGE = 0.05              # of the width: a mark's centre nearer the frame's edge than this is cut in half
 MARK_HALF = 0.35              # of a mark's radius: about half the width of a drawn "?" or drop
+MARK_CLEAR = 0.24             # of a mark's radius: a drop's or vein's half width and line, kept off the head box
+BESIDE_MARKS = ("sweat", "anger")   # marks drawn beside a head, never over the face
 SMALL_SHARE, SMALL_RUN_S = 0.45, 5.0   # people under this share of the frame this long read as a film of wide shots
 K_BESIDE = 2.2                 # the same, for a drawing that also holds a tall thing
 K_RANGE = (0.5, 1.6)        # a pose scaled further than this to match heads has its head misread
@@ -181,6 +186,7 @@ class Prop(_M):
     w: float = Field(0.2, gt=0.02, le=1)
     what: Optional[str] = Field(None, max_length=200)
     bubble: bool = False                                    # a thought bubble: drawn people inside an outline
+    frame: Optional[Literal["bubble"]] = None               # its own picture shown inside a drawn thought bubble
 
 
 class Title(_M):
@@ -509,6 +515,17 @@ class Report:
 
 def _r(x: float, nd: int = 1) -> float:
     return round(float(x), nd)
+
+
+def frame_reach(w: float, h: float) -> tuple[float, float, float]:
+    """How far the drawn cloud round a picture w x h reaches past its box: to each side, above, below (its trail);
+    the renderer's ThoughtFrame."""
+    big = max(w, h)
+    rx, ry = 0.5 * w + 0.22 * big, 0.5 * h + 0.2 * big
+    bump = 0.36 * min(rx, ry)
+    stroke = max(3.0, 0.012 * big)
+    return (rx + bump + stroke - w / 2, ry + bump + stroke - h / 2,
+            max(ry + bump, 1.42 * ry + 0.09 * min(rx, ry)) + stroke - h / 2)
 
 
 def _s(t: float) -> str:
@@ -1906,6 +1923,9 @@ class Build:
                         if all(fx - half + 4 <= b[0] and b[2] <= fx + half - 4 for b in boxes):
                             break
                         x, y, z = self._frame_heads(boxes, sh.shot, max(1.0, z * 0.92))
+                    if len(whom) == 1 and sh.shot == "mid":
+                        x = self._toward_thing(people[whom[0]], t, boxes[0], x, z)
+                        y = self._thing_top(people[whom[0]], t, boxes[0], y, z)
                     x, y, z = self._clear_of(people, whom, boxes, sh.shot, t, x, y, z)
                 elif sh.of is not None:
                     got = self._point_of(sh.of, t, people, place, shot=sh.shot)
@@ -2039,7 +2059,9 @@ class Build:
                            <= self.W - max(edge, MARK_HALF * m["r"] * c["z"]) for c in seen)
             # its own side, the other side, then a little nearer the head on either (a close shot)
             d = m["x"] - m["fx"]
-            x = next((m["fx"] + k * d for k in (1, -1, 0.85, -0.85, 0.7, -0.7) if on(m["fx"] + k * d)), None)
+            # a drop or a vein never comes nearer: it would lie on the face
+            ks = (1, -1) if m["mark"] in BESIDE_MARKS else (1, -1, 0.85, -0.85, 0.7, -0.7)
+            x = next((m["fx"] + k * d for k in ks if on(m["fx"] + k * d)), None)
             if x is not None:
                 m["x"] = x
                 keep.append(m)
@@ -2092,6 +2114,30 @@ class Build:
                 return x, y, round(z, 3)
             z *= 0.96
         return whole
+
+    def _toward_thing(self, p: dict, t: float, hb: tuple, x: float, z: float) -> float:
+        """A mid shot of one person drawn with a thing beside them (a block, a statue) takes in the thing's nearest
+        part: the head moves off the middle, away from the thing, and keeps half its width inside the frame."""
+        person = self.story.cast.get(p["cast"])
+        if person is None or self._state(p, t).get("pose") not in person.beside:
+            return x
+        f = self.fig_at(p, t)
+        hx, hw = (hb[0] + hb[2]) / 2, hb[2] - hb[0]
+        side = 1 if f["right"] - hx > hx - f["left"] else -1
+        half = self.W / (2 * z)
+        return hx + side * min(TOWARD_THING * 2 * half, max(0.0, half - hw))
+
+    def _thing_top(self, p: dict, t: float, hb: tuple, y: float, z: float) -> float:
+        """A mid shot of one person beside a thing shown whole frames the thing's top (a statue's head), not its
+        base: the frame rises until the top is in, as long as the head stays in its upper THING_TOP_HEAD."""
+        person = self.story.cast.get(p["cast"])
+        if p.get("crop") or person is None or self._state(p, t).get("pose") not in person.beside:
+            return y
+        top = self.fig_at(p, t)["top"]
+        half = self.H / (2 * z)
+        if top >= y - half:
+            return y
+        return min(y, max(top - 0.02 * self.H / z + half, hb[3] - (2 * THING_TOP_HEAD - 1) * half))
 
     def head_over(self, p: dict, t: float, span: float = 2.5) -> tuple:
         """Where a head is through the poses it takes while a shot lasts: the box around all of them."""
@@ -2766,6 +2812,11 @@ class Build:
                         # by the head, not the drawing's middle (a leaning pose, a thing held out)
                         mid = (hb[0] + hb[2]) / 2 if hb[2] - hb[0] < 0.3 * f["h"] else f["x"]
                         x, y = mid + (0.12 if facing else -0.12) * f["h"], f["head"] + 0.04 * f["h"]
+                        if mk.mark in BESIDE_MARKS:
+                            # the whole drop or vein beside the head box, never over the face
+                            c = MARK_CLEAR * 0.18 * self.fig_h
+                            if hb[0] - c < x < hb[2] + c:
+                                x = hb[2] + c if facing else hb[0] - c
                         if mk.mark == "resolve":
                             # a glint by the eye, out past the head box so it never reads as part of a hat
                             half = min((hb[2] - hb[0]) / 2, 0.15 * f["h"])
@@ -2775,9 +2826,12 @@ class Build:
                             # beside the head and clear of a hat brim, never on it
                             hb = f["headbox"]
                             # a head box wider than a head (a hat, a thing held up) is not trusted for the middle
-                            mid = (hb[0] + hb[2]) / 2 if hb[2] - hb[0] < 0.3 * f["h"] else f["x"]
-                            y = max(hb[1], f["head"]) + 0.01 * f["h"]
+                            wide = hb[2] - hb[0] >= 0.3 * f["h"] or bool(
+                                getattr(self.story.cast.get(people[mk.of]["cast"]), "group", None))
+                            mid = f["x"] if wide else (hb[0] + hb[2]) / 2
                             s = 1.1 * 0.18 * self.fig_h
+                            # over a row of heads (a group) the mark floats above them all, its dot clear of the caps
+                            y = hb[1] - 0.45 * s if wide else max(hb[1], f["head"]) + 0.01 * f["h"]
                             sides = [mid + (0.19 if fc else -0.19) * f["h"] for fc in (facing, not facing)]
                             # the side the face looks to, unless a lamp or a frame on the wall there is under the mark
                             busy = [self._wall_busy(self.cur["set"], sx - 0.15 * s, y - 0.55 * s, sx + 0.15 * s,
@@ -3069,16 +3123,31 @@ class Build:
             ks.append((safe.x + safe.w - x) / (x1 - x))
         return min(ks)
 
+    def _fit_frame(self, it: dict) -> None:
+        """A thought bubble drawn round a thing's picture keeps its cloud on the canvas: the picture inside shrinks
+        (to FRAME_MIN at most), its bottom kept."""
+        w0, x, y = it["w"], it["x"], it["y"]
+        while it["w"] > FRAME_MIN * w0:
+            side, up, down = frame_reach(it["w"], it["h"])
+            if x - it["w"] / 2 - side >= 0 and x + it["w"] / 2 + side <= self.W and y - it["h"] - up >= 0 \
+                    and y + down <= self.H:
+                break
+            it["w"], it["h"] = it["w"] * 0.95, it["h"] * 0.95
+
     def _things_edges(self) -> None:
         """Every thing stays on the canvas: where it appears and where each move lands."""
         for out in self.scenes:
             worst: dict[str, tuple] = {}
             for it in out["items"]:
+                framed = getattr(self.story.props.get(it["prop"]), "frame", None) == "bubble"
+                if framed:
+                    self._fit_frame(it)
+                reach, up, down = frame_reach(it["w"], it["h"]) if framed else (0.0, 0.0, 0.0)
                 spots = [(it.get("place"), it["x"], it["y"], it)] + \
                     [(m.get("place"), m["to"][0], m["to"][1], None) for m in it["moves"]]
                 for place, x, y, made in spots:
-                    over = {"left": -(x - it["w"] / 2), "right": x + it["w"] / 2 - self.W, "top": -(y - it["h"]),
-                            "bottom": y - self.H}
+                    over = {"left": reach - (x - it["w"] / 2), "right": x + it["w"] / 2 + reach - self.W,
+                            "top": up - (y - it["h"]), "bottom": y + down - self.H}
                     side = max(over, key=over.get)
                     if place and over[side] > 2 and over[side] > worst.get(place, (0,))[0]:
                         worst[place] = (over[side], side, it, made is None)
@@ -3569,7 +3638,9 @@ class Build:
                                  **({"lift": m["lift"]} if m.get("lift") is not None else {})}
                                 for m in it["moves"]],
                       "leave_at": T(it["leave"]) if it["leave"] is not None else None,
-                      "leave_by": it["leave_by"] or "none"} for it in out["items"]]
+                      "leave_by": it["leave_by"] or "none",
+                      **({"frame": "bubble"} if getattr(self.story.props.get(it["prop"]), "frame", None) else {})}
+                     for it in out["items"]]
             words = []
             for w in out["words"]:
                 if "x" not in w:

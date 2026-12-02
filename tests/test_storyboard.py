@@ -43,7 +43,8 @@ def test_the_lead_alone_too_long_names_a_line_and_brings_someone_in():
     lines += [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS, 2)]
     lines += [line(10, {"who": "ann", "does": "waves", "with": {"who": "bob", "does": "waves back"}})]
     m = B.measure({"cast": cast(), "lines": lines}, spoken(["x"] * 10))
-    assert m.alone_s > 30 and [f.kind for f in m.faults] == ["alone"]
+    # its 32 s with nothing felt are named too, as their own finding
+    assert m.alone_s > 30 and [f.kind for f in m.faults if f.kind != "quiet"] == ["alone"]
     text = m.faults[0].text
     assert "ann is alone in every picture from line 2 to line 9" in text
     assert '"with": {"who": "bob"' in text and "Now: " in text and "-> after: " in text
@@ -86,9 +87,9 @@ def test_too_little_inner_life_names_lines_by_their_words_and_the_exact_field():
     # a surprise and a number on a bare picture of one person: the director marks them itself, nothing is asked
     m = B.measure({"cast": cast(), "lines": lines}, spoken(texts))
     assert m.inner_lines == 0 and not [f for f in m.faults if f.kind == "inner"]
-    # on a group it cannot: the lines are named with the exact field
+    # on one drawing of two it cannot: the lines are named with the exact field
     for n in (4, 6):
-        lines[n - 1]["pictures"][0]["who"] = "crowd"
+        lines[n - 1]["pictures"][0].update({"with": {"who": "bob", "does": "hugs her"}, "touch": True})
     m = B.measure({"cast": cast(), "lines": lines}, spoken(texts))
     inner = {f.lines[0]: f.text for f in m.faults if f.kind == "inner"}
     assert set(inner) == {2, 4} and m.inner_lines == 0
@@ -100,7 +101,8 @@ def test_a_number_in_chinese_narration_becomes_its_card():
     lines = [line(1, {"where": "shop", "who": "ann", "does": "waits"}), line(2, {"who": "ann", "does": "wipes the stone"})]
     said = spoken(["那块石头没人要。", "一搁就是二十多年。"])
     assert not [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
-    lines[1]["pictures"][0]["who"] = "crowd"                # the director puts no card on a group: asked
+    # the director puts no card on one drawing of two: asked
+    lines[1]["pictures"][0].update({"with": {"who": "bob", "does": "hugs her"}, "touch": True})
     inner = [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
     assert '"card": "二十多年"' in inner[0].text
 
@@ -214,3 +216,83 @@ def test_a_rewrite_that_took_the_thing_out_but_kept_its_hands_on_it_is_refused()
     assert "draws no thing" in F._thing_lost({"pictures": [{"who": "ann", "does": "presses both palms on its face"}]})
     assert F._thing_lost({"pictures": [{"who": "ann", "does": "presses both palms on its face", "by": "oven"}]}) is None
     assert F._keep_words("ann holds the key", {"ann", "key"}) == {"holds"}
+
+
+def test_a_long_stretch_with_nothing_felt_names_a_bubble_of_a_thing_the_film_already_draws():
+    things = {"tray": {"what": "a tray of loaves", "w": 0.2}}
+    lines = [line(1, {"where": "shop", "who": "ann", "does": "kneads dough", "holds": "tray"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS[:4], 2)]
+    lines += [line(6, {"who": "ann", "does": "slides the tray onto a shelf", "holds": "tray", "mark": "sparkles"})]
+    said = ["x", "x", "the tray sits by the oven", "x", "x", "x"]
+    m = B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said))
+    quiet = [f for f in m.faults if f.kind == "quiet"]
+    assert len(quiet) == 1 and '"bubble": "tray"' in quiet[0].text and "nothing new is" in quiet[0].text
+    # a bubble of a thing's id is drawable and counts as inner life
+    lines[2]["pictures"][0]["bubble"] = "tray"
+    m = B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said))
+    assert not [f for f in m.faults if f.kind == "quiet"] and B.drawable("tray", {"tray"}) and not B.drawable("tray")
+
+
+def test_a_long_quiet_stretch_offers_a_thing_s_bubble_only_where_its_line_names_the_thing():
+    things = {"tray": {"what": "a tray of loaves", "w": 0.2}}
+    lines = [line(1, {"where": "shop", "who": "ann", "does": "kneads dough", "holds": "tray"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS[:4], 2)]
+    lines += [line(6, {"who": "ann", "does": "slides the tray onto a shelf", "holds": "tray", "mark": "sparkles"})]
+    quiet = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(["x"] * 6)).faults
+             if f.kind == "quiet"]
+    assert len(quiet) == 1 and '"bubble"' not in quiet[0].text and '"mark": "exclaim"' in quiet[0].text
+
+
+def test_a_stamp_is_offered_in_the_line_s_own_word_and_only_across_a_bubble_or_a_thing_in_the_place():
+    things = {"letter": {"what": "a letter", "w": 0.2, "at": "wall"}}
+    lines = [line(1, {"where": "shop", "who": "ann", "does": "kneads dough"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS[:4], 2)]
+    lines += [line(6, {"who": "ann", "does": "slides the tray onto a shelf", "mark": "sparkles"})]
+    lines[2]["pictures"][0]["thing"] = "letter"
+    said = ["x", "x", "the bank refused her", "x", "x", "x"]
+    data = {"cast": cast(), "things": things, "lines": lines}
+
+    def named():
+        return [f.text for f in B.measure(data, spoken(said)).faults if 3 in f.lines and f.kind in ("inner", "quiet")]
+    got = named()
+    assert len(got) == 1 and '"stamp": "REFUSED"' in got[0] and "<" not in got[0]
+    # the example copied as it stands is a real stamp; an example's <...> shows nothing and is still named
+    lines[2]["pictures"][0]["stamp"] = "REFUSED"
+    assert not named()
+    lines[2]["pictures"][0]["stamp"] = "<the verdict, a word or two>"
+    assert named()
+    # held, not seen in the place: the director takes no stamp there, so none is offered
+    del lines[2]["pictures"][0]["stamp"], lines[2]["pictures"][0]["thing"]
+    lines[2]["pictures"][0]["holds"] = "letter"
+    assert all('"stamp"' not in t for t in named())
+
+
+def test_a_thing_the_narration_keeps_naming_with_no_aka_is_named_with_the_word_to_add():
+    things = {"block": {"what": "a huge marble block", "w": 0.5}}
+    lines = [line(1, {"where": "yard", "who": "ann", "does": "points at the sky"}, part="hook")]
+    lines += [line(n, {"where": "yard", "who": "ann", "does": f"taps the block {n}", "by": "block"})
+              for n in (2, 3, 4)]
+    said = ["她来到院子。", "院里躺着一块石头。", "这石头很大。", "她围着石头转。"]
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
+              if f.kind == "aka"]
+    assert len(faults) == 1 and 'add "aka": ["石头"] to things.block' in faults[0].text
+    # a word the hook says would make the thing the film's subject: not offered
+    said[0] = "一块石头改变了她。"
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
+              if f.kind == "aka"]
+    assert not faults
+    things["block"]["aka"] = ["石头"]
+    said[0] = "她来到院子。"
+    assert not [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
+                if f.kind == "aka"]
+
+
+def test_a_word_only_the_opening_and_the_close_say_is_not_offered_as_a_thing_s_name():
+    things = {"statue": {"what": "a marble statue", "w": 0.3}}
+    lines = [line(1, {"where": "hall", "who": "crowd", "does": "point up together", "by": "statue"}, part="hook")]
+    lines += [line(n, {"where": "yard", "who": "ann", "does": f"carves {n}"}) for n in (2, 3)]
+    lines += [line(4, {"where": "hall", "who": "crowd", "does": "clap together", "by": "statue"}, part="close")]
+    said = ["这座像原是废石头。", "她来到院子。", "她拿起锤子。", "当年的废石头，如今人人来看。"]
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
+              if f.kind == "aka"]
+    assert not faults

@@ -507,3 +507,23 @@ def test_drawings_to_draw_again_never_block_check_or_render():
     assert rep.rows()[0].startswith("warning: 1 drawing(s) from an earlier design")
     rep.missing = ["ann_wave"]
     assert rep.rows()[0].startswith("Not drawn yet")
+
+
+def test_a_plate_with_plain_sides_is_drawn_again_with_its_sides_filled(tmp_path):
+    import importlib
+
+    from PIL import Image, ImageDraw
+    DR = importlib.import_module("reelsmith.providers.draw")
+    full, plain = tmp_path / "full.png", tmp_path / "plain.png"
+    for path, things in ((full, True), (plain, False)):
+        img = Image.new("RGB", (1080, 1920), (246, 240, 228))
+        dr = ImageDraw.Draw(img)
+        if things:
+            for x0 in (20, 740):
+                for y0 in range(260, 1140, 180):
+                    for dx in (0, 110, 220):
+                        dr.rectangle((x0 + dx, y0, x0 + dx + 90, y0 + 140), outline=(30, 30, 30), width=8)
+        img.save(path)
+    assert DR._sides(full, 0.64) >= DR.PLATE_RULE["sides"] > DR._sides(plain, 0.64)
+    problem = DR.plate_problem({"floor": 1, "back": 1, "sides": DR._sides(plain, 0.64)}, DR.PLATE_RULE)
+    assert "sides of the place are sparse" in problem and DR.plate_fix(problem) == DR.PLATE_SIDES

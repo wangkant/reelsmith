@@ -767,7 +767,11 @@ def head_of(path: Path, avoid: tuple | None = None) -> tuple[float, float, float
 # pixels 10+ luminance under the paper: 0.99-1.0, painted share 0.00-0.15), kept stock (1.0, 0.02-0.07), a faint floor
 # (0.08), blank plates (0.03) and over-painted ones (painted 0.63-0.69)
 PLATE_RULE = {"floor": 0.5, "back": 0.2, "paint": 0.35, "from": 0.64, "middle": 0.15, "wall": 0.08, "hole": 0.05,
-              "bare": 0.3}
+              "bare": 0.3, "sides": 0.3}
+# sides: share of the left and right thirds, from under the top to the floor line, crossed by a line drawn large enough
+# to read at a sixteenth of the width (fine texture blurs away): a good film's rooms 0.36-0.50, approved plates of
+# two weaker films 0.36-0.52, a bare modern hall 0.24, an empty steppe 0.08
+SIDES_SIZE = (68, 120)
 # bare: share of the wall left and right of the head patch, head to chest height, with neither a drawn thing nor colour
 # in it (cells of a twentieth of the width); a good film's plates 0.02-0.25, walls a mid shot shows blank 0.34-0.80
 BESIDE = ((0.14, 0.38), (0.62, 0.86))
@@ -812,6 +816,11 @@ PLATE_BESIDE = ("The wall beside where people stand is bare: close around the he
                 "things of the place's trade and time (shelves of wares, tools on pegs, framed pictures, a lamp, a "
                 "curtain, a coat on a hook), several filled with the accent colours, and one large thing at one side; "
                 "only a small patch right behind the heads stays the wall's own surface.")
+PLATE_SIDES = ("The left and right thirds of the picture are nearly plain: fill both, from near the top down to the "
+               "floor line, with the place's large things drawn big and bold (indoors: tall shelves of wares, a "
+               "cupboard, a door, a window with shutters, framed pictures, a curtain, a rack of tools; outdoors: house "
+               "fronts with doors and shutters, a market stall, a tree, a cart, a well), each as tall as a person's "
+               "head to chest or more, several in the accent colours; the middle stays as it is.")
 PLATE_EMPTY_FLOOR = ("Nothing stands on the floor: every piece of furniture and every object hangs on the wall or is "
                      "built into it.")
 PLATE_REDRAW = ("The picture must be full, never a few lines on empty paper. The place fills the upper half with real "
@@ -885,9 +894,23 @@ def plate_fill(path: Path, floor_from: float = PLATE_RULE["from"]) -> dict | Non
     out = {"floor": round(seen, 3), "back": round(share(0.03, 0.45, PLATE_THING), 3), "paint": round(paint, 3),
            "horizon": horizon, "paper": "#%02x%02x%02x" % paper, "middle": round(middle, 3),
            "wall": round(full / max(1, len(wall)), 3), "hole": _blank_patch(path, floor_from),
-           "bare": _bare_beside(path, floor_from)}
+           "bare": _bare_beside(path, floor_from), "sides": _sides(path, floor_from)}
     _PLATES[key] = out
     return out
+
+
+def _sides(path: Path, floor_from: float) -> float:
+    """How full the sides of a place are at the size a viewer reads them: the share of the left and right thirds,
+    from just under the top to the floor line, that a line crosses once the picture is a sixteenth as wide (bricks
+    and hatching blur away; shelves, frames, doors and windows stay)."""
+    from PIL import Image, ImageFilter
+    with Image.open(path) as im:
+        small = im.convert("L").resize(SIDES_SIZE, Image.Resampling.BOX)
+    W, H = small.size
+    edge = small.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v > 30 else 0).tobytes()
+    ys = range(int(0.12 * H), int((floor_from - 0.04) * H))
+    xs = [x for x in range(W) if x < W / 3 or x >= 2 * W / 3]
+    return round(sum(edge[y * W + x] > 0 for y in ys for x in xs) / max(1, len(ys) * len(xs)), 3)
 
 
 def _bare_beside(path: Path, floor_from: float) -> float:
@@ -997,6 +1020,10 @@ def plate_problem(fill: dict | None, rule: dict) -> str:
         bad.append(f"the wall beside the heads is bare ({fill['bare']:.0%} of it, head to chest height, holds no "
                    f"drawn thing or colour, at most {rule['bare']:.0%}): a mid shot would show nothing of the place "
                    "round the person")
+    if fill.get("sides", 1) < rule.get("sides", 0):
+        bad.append(f"the sides of the place are sparse ({fill['sides']:.0%} of the left and right thirds holds things "
+                   f"drawn large enough to read, {rule['sides']:.0%} needed): a mid shot would show the person against "
+                   "a plain wall")
     if fill.get("hole", 0) > rule.get("hole", 1):
         bad.append(f"the wall behind the heads has a blank patch ({fill['hole']:.0%} of the picture left without a line "
                    f"inside a drawn wall, at most {rule['hole']:.0%}): it reads as a blotch")
@@ -1008,6 +1035,10 @@ def plate_problem(fill: dict | None, rule: dict) -> str:
 
 def plate_fix(problem: str) -> str:
     """The instruction a redraw adds for a plate's problem."""
+    # plain sides alone: every other problem's fix comes first
+    others = ("painted over", "blank", "nearly empty", "is bare", "middle where people stand")
+    if "sides of the place are sparse" in problem and not any(k in problem for k in others):
+        return PLATE_SIDES
     if "painted over" in problem:
         return PLATE_CALM
     if "blank patch" in problem:

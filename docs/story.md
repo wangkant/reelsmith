@@ -77,12 +77,20 @@ This is how specific a picture must be. A picture:
 - `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, tears, hearts, idea,
   resolve (a glint: a determined beat, never a shock)... Where you leave a picture bare, the director adds a mark of
   the cue's kind on the cue word of its narration itself (a doubt, a rumour, a surprise, anger, strain, a success, a
-  determined beat) and a card for a number or a span of time, up to a good film's rate (about one every four seconds,
-  one a picture, none in the first second and no card in the first three, none on a group).
+  determined beat) and a card for a number or a span of time; with no cue in the narration, the mark of the face the
+  picture's own `does` gives ("breathing hard" a sweat, a shrug a question, "jaw set" a resolve). It spreads them over
+  the film up to a good film's rate (about one every four seconds, each where the film has gone longest without one,
+  one a picture, never the same mark again within three seconds of the last one going (a shock staged as a resolve
+  counts as a resolve), none in the first second and no card in the first three, none on one drawing of two; a
+  group's above its heads). A sweat drop or an anger vein stands wholly beside the head, never over the face. In a picture of two, the mark goes to the one the line
+  names before the cue word; else a start (shock, sweat) goes to the other when the acting person does something to
+  them, and to the acting person when not.
 - `card` (optional): a number, a date or a sum on a card, at most 6 characters or 3 words. Never the narration's own
   words: the captions show them already.
 - `bubble` (optional): a thought bubble beside the person, what it shows ("Napoleon running off with the portrait").
-  A key fact the person did not see (who bought it, what it cost, what they hope for) goes in a bubble.
+  A key fact the person did not see (who bought it, what it cost, what they hope for) goes in a bubble. A thing of
+  `things` by its id (`"bubble": "painting"`) shows that thing's own picture inside a drawn bubble: nothing new to
+  draw.
 - `stamp` (optional): a short red stamp across the picture's bubble or thing ("假", "FAKE"): the line says "that is not
   so".
 - `by` (optional): a thing of `things` drawn with the person, not held: the trunk he sits on, the tub she stands in.
@@ -115,7 +123,8 @@ This is how specific a picture must be. A picture:
   than it has (up to four), or one group split into numbered entries with the same `who` (`fan1`, `fan2`) is refused
   with this fix; one person whose `who` only mentions others ("who leads a group of detectives") is not.
 - **things**: `what` is the one description every drawing of the thing uses, the same words each time; `aka` lists
-  the words the narration names it by (a work's title).
+  the words the narration names it by (a work's title); a thing the narration keeps naming in its own words with no
+  `aka` is named by the storyboard with the word to add.
 - **the subject**: the person or thing the hook names (and any 《title》 in it) is what the film is about, and it is
   seen: a thing it names is in a picture (`by` or `thing`) from the `outcome` line on, where it is finished, found or
   unveiled, and in line 1 itself when line 1 is the later moment (`"ahead": true`). A 《title》 in line 1 that is in
@@ -183,7 +192,9 @@ pictures, a lamp, a curtain, a coat on a hook) with one large thing at one side,
 colours, so a mid shot always shows where the person is; the wall out to both edges is full too, and one thing hangs
 from above at one side (a lamp on a chain, a pulley rope). A plate whose wall beside the heads is bare (over 30 % of it,
 head to chest height, without a drawn thing or colour), whose wall is bare where people stand, or that shows a blank
-patch walled in by drawing (a blotch), is drawn again with the fix for it. Every drawing of a person is sized by their
+patch walled in by drawing (a blotch), or whose left and right thirds hold too few things drawn large enough to read
+(under 30 % of them crossed by a line at a sixteenth of the width; a good film's rooms 36-50 %), is drawn again with
+the fix for it. Every drawing of a person is sized by their
 head, measured on their drawings without a thing beside them; a head that reads far off the rest is sized by height
 instead and named, and a person who changes size between pictures in one place is named with the drawing to look at.
 A tall thing drawn with someone (a block, a statue) is shown whole where the film needs it: its first picture, a line
@@ -191,8 +202,14 @@ that names it, the film's subject from the outcome on, a group with it. That pic
 its people standing small enough to keep the thing under the platform's top (never under about 30 % of the frame);
 in every other picture the thing may run off the top of a mid shot, and only the heads and the safe area limit the
 size. A shot that would hold people under 45 % of the frame for more than 2.5 s (a tall thing shown whole, a place
-seen first) holds wide about 1.6 s, then cuts in on the person with the thing cropped; a group or a thought bubble
-stays wide; with a thing the line names, the cut waits until it is said. Two people facing each other stand close
+seen first) holds wide about 1.6 s, then cuts in on the person with the thing cropped; a tall thing shown whole
+holds wide about 1.1 s, then a mid shot frames the person and the thing's nearest part (the head off the middle,
+away from the thing) and rises to take in its top; its first picture and a line that names it hold as any small shot
+does; a group or a thought bubble stays wide; the cut waits until the line has named the thing, and is left out when
+the name comes too late to leave time after it. Someone seen beside the lead and drawn more than 1.15 times off them in
+head or height (measured in the pictures they share) keeps one size factor in every picture of the film, nearer the
+lead, to the middle of the two ratios: a pair looks one size and nobody changes size from scene to scene. Two with a thing held out between them stand closer:
+the hands and the thing may cross, never a face. Two people facing each other stand close
 (a reaching hand may pass the other's body, never their face) and are framed together with both heads just inside
 the safe width, about as large as a good film's two-shot (each about half the frame's height), their feet on the
 captions band's top rather than just under it. A mark a closer shot would put past the frame's edge moves to the
@@ -236,6 +253,13 @@ picture as it is now and as it could be after (made from that line, `<...>` wher
   person holds elsewhere, the line names, the picture's `does` names or the line's other pictures show: `"holds"` it
   and say what the hands do with it. A line is answered once the pictures named in it hold something, even while
   the film's share still names other pictures.
+- **Too long with nothing felt**: a stretch over 12 s with no bubble, mark, card or stamp, the director's own
+  counted. The picture in its middle is named: a `"stamp"` in the line's own word across a bubble or a thing seen in
+  the place (`thing`) where the line refuses, a `"bubble"` of a thing the film already draws where the line names it
+  (by its id, so nothing new is drawn), else a mark. A stamp never lies across a thing in the hands or a `by`.
+- **A thing with no word for it**: a thing without `aka` whose pictures' lines keep saying one word: the word to add
+  to its `aka` (no picture changes; answer the line "rewrote" once it is added). A word only the opening and the close
+  say is the film's frame, not a name, and is not offered.
 - **The ending shows the opening again**: the last line ends on the hook's people in the hook's place with nothing
   new (no other person, no other thing), or shows nothing else. Its last picture is named: the result, or someone's
   reaction to how it ended.

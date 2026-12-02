@@ -447,3 +447,20 @@ def test_the_storyboard_answer_needs_two_lines_and_reasons_about_their_pictures(
     res = T.story(p, "direct", script=script, answers={"5": "rewrote: the part is a turn now",
                                                         "2": "keep: the bread from the stove says baker at once"})
     assert not res.ok and "its pictures are the same" in str(res)
+
+
+def test_a_same_answer_short_of_the_row_s_words_is_told_which_words_count():
+    row = {"kind": "thing", "id": "mallet", "words": "a wooden mallet", "ids": [("bob_swings_mallet",)], "ref": "x"}
+    probs, _ = F._row_answer("mallet", row, "same: a short wooden handle with an orange head", {})
+    assert len(probs) == 1 and "Matched so far: wooden; use 1 more of: mallet." in probs[0]
+    assert F._row_answer("mallet", row, "same: a wooden mallet, one size in every drawing", {}) == ([], {})
+
+
+def test_the_pick_sheet_says_why_a_drawing_was_drawn_again_not_that_the_new_one_is_wrong(tmp_path, monkeypatch):
+    got = []
+    monkeypatch.setattr(F, "_assets", lambda root: {})
+    monkeypatch.setattr(F, "_file", lambda root, assets, aid: None)
+    monkeypatch.setattr(F, "_tile", lambda path, fit=None: None)
+    monkeypatch.setattr(F, "_sheet", lambda title, tiles, path: got.extend(t[0] for t in tiles))
+    F._pick_sheet(tmp_path, {"ann_waves": {"before": "b.png", "why": "her arm is stiff"}})
+    assert got == ["ann_waves BEFORE", "ann_waves AFTER, drawn again because: her arm is stiff"]

@@ -128,6 +128,8 @@ export type StoryItem = {
   moves: { do: "toss" | "hand" | "drop" | "tip"; at: number; end_at: number; from: [number, number]; to: [number, number]; lift?: number }[];
   leave_at: number | null;
   leave_by: "poof" | "shrink" | "cut" | "off_left" | "off_right" | "none";
+  /** its own picture shown inside a drawn thought bubble */
+  frame?: "bubble";
 };
 
 export type StoryWord = {

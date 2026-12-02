@@ -31,6 +31,10 @@ def plate(blank=False, size=(1024, 1536)) -> Image.Image:
         for x0, x1 in ((0.12, 0.29), (0.71, 0.88)):
             d.rectangle([int(x0 * w), int(0.08 * h), int(x1 * w), int(0.47 * h)], fill=(214, 160, 60),
                         outline=(20, 20, 20), width=6)
+        # shelves out to both side edges, so the sides read full at a mid shot's scale
+        for y in range(int(0.14 * h), int(0.48 * h), int(0.05 * h)):
+            for x0, x1 in ((0, 0.12), (0.88, 1.0)):
+                d.line([int(x0 * w), y, int(x1 * w), y], fill=(20, 20, 20), width=6)
         d.rectangle([0, int(0.5 * h) + 3, w, h], fill=(222, 196, 158))
     return im
 

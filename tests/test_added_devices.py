@@ -57,18 +57,20 @@ def test_the_tool_adds_a_mark_of_the_cue_s_kind_on_its_word_and_a_card_for_a_num
     assert 0 < pics[1].auto[2] < 3.0                               # on its word, a little into the picture
 
 
-def test_one_device_a_picture_none_on_a_group_and_a_screenplay_shock_on_a_resolve_is_staged_as_one():
-    texts = ["她开了一家小店。", "她偏偏要了那块石头。", "大家居然都来了。"]
+def test_one_device_a_picture_a_group_marked_by_its_heads_none_on_a_drawing_of_two_and_a_shock_on_a_resolve():
+    texts = ["她开了一家小店。", "她偏偏要了那块石头。", "大家居然都来了。", "竟然他们抱在一起。"]
     pics = [_pic(1, 1, None, 0.0, 2.8), _pic(2, 1, None, 3.0, 5.8, mark="shock"),
-            _pic(3, 1, None, 6.0, 8.8, who="crowd")]
-    st = _stager(pics, texts, {"ann": SimpleNamespace(group=0), "crowd": SimpleNamespace(group=3)})
+            _pic(3, 1, None, 6.0, 8.8, who="crowd"), _pic(4, 1, None, 9.0, 11.8, other="bob")]
+    pics[3].figure = "pair1"
+    st = _stager(pics, texts, {"ann": SimpleNamespace(group=0), "crowd": SimpleNamespace(group=3),
+                               "bob": SimpleNamespace(group=0)})
     st._devices()
     assert pics[1].auto is None and st.swap == {id(pics[1]): "resolve"}
-    assert pics[2].auto is None
+    assert pics[2].auto[:2] == ("mark", "shock") and pics[3].auto is None
 
 
 def test_devices_stop_at_the_good_film_s_rate():
-    texts = ["没想到！"] * 10
+    texts = ["没想到！", "她累坏了。", "真了不起。"] * 3 + ["没想到！"]
     pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * n - 0.2) for n in range(1, 11)]
     st = _stager(pics, texts)
     st._devices()
@@ -143,6 +145,62 @@ def test_two_heads_framed_together_fill_the_safe_width_and_stay_inside_it(stage)
     assert min(b._screen(cut, h[0], h[1])[1] for h in heads) >= safe.y - 1
 
 
+def _marked(stage, mark, widen=None, monkeypatch=None):  # noqa: F811
+    """The first scene of the plan with one mark of its first person, built; with `widen` every head box of the
+    film is that wide (a group, a thing held up by the face)."""
+    d = direct(stage, plan())
+    sc = d.story["scenes"][0]
+    who = next(iter(sc["people"]))
+    sc["marks"] = [{"mark": mark, "of": who, "on": sc["start"]}]
+    if widen:
+        real = S.Build.fig_at
+
+        def fig_at(self, p, t):
+            f = dict(real(self, p, t))
+            hb, c = f["headbox"], f["x"]
+            f["headbox"] = (c - widen * f["h"] / 2, hb[1], c + widen * f["h"] / 2, hb[3])
+            return f
+        monkeypatch.setattr(S.Build, "fig_at", fig_at)
+    b = S.Build(stage, d.story)
+    b.run()
+    out = b.scenes[0]
+    m = next(x for x in out["marks"] if x["mark"] == mark)
+    p = next(q for q in out["people"] if q["key"] == who)
+    return b, m, b.fig_at(p, m["t"])
+
+
+def test_a_sweat_drop_stands_wholly_beside_the_head_never_over_the_face(stage):  # noqa: F811
+    b, m, f = _marked(stage, "sweat")
+    hb, c = f["headbox"], S.MARK_CLEAR * m["r"]
+    assert m["x"] >= hb[2] + c - 1 or m["x"] <= hb[0] - c + 1
+
+
+def test_a_question_over_a_row_of_heads_floats_above_them(stage, monkeypatch):  # noqa: F811
+    b, m, f = _marked(stage, "question", widen=0.6, monkeypatch=monkeypatch)
+    s = 1.1 * m["r"]
+    assert m["y"] + 0.45 * s <= f["headbox"][1] + 1                 # its dot clear of the caps
+
+
+def test_strain_is_effort_not_a_thing_achieved():
+    assert C.find("他就在这上头一点点凿出了大卫。", P.OWN_KINDS) is None
+    assert C.find("他凿了一下。", P.OWN_KINDS) is None
+    assert C.find("一凿就是好些日子。", ("strain",)).word == "一凿就是"
+
+
+def test_a_thing_s_picture_in_a_thought_bubble_keeps_its_cloud_on_the_canvas():
+    side, up, down = S.frame_reach(200.0, 300.0)
+    assert side > 0.4 * 200 and up > 0.3 * 300 and down > up        # the cloud and its trail reach past the box
+    b = S.Build.__new__(S.Build)
+    b.W, b.H = 1080, 1920
+    it = {"x": 1000.0, "y": 900.0, "w": 200.0, "h": 300.0}
+    b._fit_frame(it)
+    side, up, down = S.frame_reach(it["w"], it["h"])
+    assert it["w"] < 200 and (it["x"] + it["w"] / 2 + side <= b.W or it["w"] <= S.FRAME_MIN * 200 + 1e-6)
+    it = {"x": 540.0, "y": 900.0, "w": 200.0, "h": 300.0}
+    b._fit_frame(it)
+    assert it["w"] == 200.0                                         # room enough: left as it is
+
+
 def test_a_held_shot_pushes_in_with_every_head_kept_in_the_safe_area(stage):  # noqa: F811
     d = direct(stage, plan())
     assert d.errors == [] and d.story["look"] == {"drift": True}
@@ -181,3 +239,197 @@ def test_people_held_small_past_the_limit_get_a_cut_in_but_a_group_or_a_bubble_s
     bld = SimpleNamespace(frame_use=lambda: rows)
     assert st.cuts_in(bld) and st.cut_in == {"l1": [P.WIDE_HOLD_S]}
     assert not st.cuts_in(bld)                                      # asked again: nothing new, no loop
+
+
+# ------------------------------------------------------------------ marks from the picture's own words, spread out
+def test_a_picture_with_no_cue_takes_the_mark_its_own_does_gives_on_whoever_does_it():
+    texts = ["她开了一家小店。", "她走进院子。", "他们站在门口。"]
+    pics = [_pic(1, 1, None, 0.0, 2.8), _pic(2, 1, None, 3.0, 5.8), _pic(3, 1, None, 6.0, 8.8, other="bob")]
+    pics[1].does = "wipes her brow with one sleeve, breathing hard"
+    pics[2].odoes = "scratches his beard, frowning"
+    st = _stager(pics, texts, {"ann": _person("Ann"), "bob": _person("Bob")})
+    st._devices()
+    assert pics[1].auto[:2] == ("mark", "sweat") and pics[1].auto[3] == "ann"
+    assert pics[2].auto[:2] == ("mark", "question") and pics[2].auto[3] == "bob"
+    assert C.in_does("claps a hand over her mouth") is None        # a clap is a cheer only with its hands
+
+
+def test_devices_are_spread_where_the_film_went_longest_without_one(monkeypatch):
+    texts = ["没想到！"] * 10
+    pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * n - 0.2) for n in range(1, 11)]
+    monkeypatch.setattr(P, "DEVICE_RATE", 3 / 29.8)
+    st = _stager(pics, texts)
+    st._devices()
+    at = sorted(p.t0 + p.auto[2] for p in pics if p.auto)
+    assert len(at) == 3 and min(b - a for a, b in zip(at, at[1:])) >= P.SPREAD_S - 1e-6
+
+
+def test_the_same_mark_never_comes_twice_within_three_seconds(monkeypatch):
+    texts = ["她累得直喘，又累又怕。", "她终于成功了。"]
+    pics = [_pic(1, 1, None, 0.0, 2.0, mark="sweat"), _pic(1, 2, "又累", 2.0, 4.0), _pic(2, 1, None, 6.0, 8.8)]
+    monkeypatch.setattr(P, "DEVICE_RATE", 1.0)
+    st = _stager(pics, texts)
+    st._span = lambda p, nxt: (texts[p.n - 1][4:] if p.k == 2 else texts[p.n - 1], 4 if p.k == 2 else 0)
+    st._devices()
+    assert pics[1].auto is None and pics[2].auto[:2] == ("mark", "sparkles")
+    pics[1].t0, pics[1].t1 = 3.5, 5.5                               # 1.5 s after the first sweat is gone: still not
+    st._devices()
+    assert pics[1].auto is None
+    pics[1].t0, pics[1].t1 = 5.0, 7.0                               # 3 s after it: taken
+    st._devices()
+    assert pics[1].auto[:2] == ("mark", "sweat")
+
+
+def test_a_screenplay_shock_staged_as_a_resolve_counts_as_a_resolve(monkeypatch):
+    texts = ["他偏偏要了它，动了手。", "他咬牙接着干。"]
+    pics = [_pic(1, 1, None, 0.0, 3.0, mark="shock"), _pic(2, 1, None, 4.0, 6.0)]
+    monkeypatch.setattr(P, "DEVICE_RATE", 1.0)
+    st = _stager(pics, texts)
+    st._devices()
+    assert st.swap == {id(pics[0]): "resolve"} and pics[1].auto is None    # 1 s after a resolve: no second one
+    pics[1].t0, pics[1].t1 = 6.5, 8.5
+    st._devices()
+    assert pics[1].auto[:2] == ("mark", "resolve")
+
+
+def _person(name, aka=(), role=""):
+    return SimpleNamespace(name=name, aka=list(aka), role=role, group=0)
+
+
+def test_a_start_in_a_picture_of_two_lands_on_whoever_the_cue_belongs_to():
+    cast = {"mike": _person("米开朗基罗", ["雕刻家"]), "bob": _person("波提切利", role="画家")}
+    texts = ["本来要放上教堂，最后定在了门口。", "米开朗基罗竟然笑了。"]
+    st = _stager([], texts, cast)
+    p = _pic(1, 1, None, 0.0, 2.8, who="mike", other="bob")
+    p.does = "points up high, then sweeps his arm down low"
+    # nobody named before the word and nothing done to the other: the acting person is surprised
+    assert st.feels(p, "shock", "本来") == "mike"
+    p.does = "grabs bob by the collar"
+    assert st.feels(p, "shock", "本来") == "bob"                    # acted on: the other starts
+    assert st.feels(p, "shock", "波提切利竟然") == "bob"            # named before the word: that one
+    assert st.feels(p, "resolve", "本来") == "mike"
+
+
+# ------------------------------------------------------------------ tall things and pairs
+def test_a_tall_thing_shown_whole_holds_wide_briefly_then_cuts_in_even_in_a_short_picture():
+    st = _stager([], [])
+    st.scene_runs = {"l1": [_pic(1, 1, None, 0.0, 2.0)], "l2": [_pic(2, 1, None, 2.0, 4.0)]}
+    rows = [{"t": 0.0, "end": 2.0, "scene": "l1", "person": 0.34, "kind": "wide"}]
+    st._whole = lambda q: q.n == 1
+    assert st.cuts_in(SimpleNamespace(frame_use=lambda: rows)) and st.cut_in == {"l1": [P.WIDE_BRIEF_S]}
+    st._whole, st.cut_in = (lambda q: False), {}
+    assert not st.cuts_in(SimpleNamespace(frame_use=lambda: rows))   # 2 s of small people alone: no cut
+
+
+def test_a_tall_thing_introduced_or_named_by_its_line_is_not_cut_in_on_briefly():
+    st = _stager([], ["一块石头。", "他终于雕成了大卫。", "城里请了画家。"])
+    pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * (n - 1) + 2.0) for n in (1, 2, 3)]
+    for p in pics:
+        p.by = "statue"
+    st.d.pics = pics
+    st.d.lines = [SimpleNamespace(n=v.i, text=v.text) for v in st.d.voice]
+    st.sc.things = {"statue": SimpleNamespace(aka=["大卫"])}
+    st.scene_runs = {f"l{p.n}": [p] for p in pics}
+    st._whole = lambda q: True
+    rows = [{"t": p.t0, "end": p.t1, "scene": f"l{p.n}", "person": 0.34, "kind": "wide"} for p in pics]
+    assert st.cuts_in(SimpleNamespace(frame_use=lambda: rows))
+    # its first picture and the line that names it hold whole; the subject seen again cuts in briefly
+    assert st.cut_in == {"l3": [6.0 + P.WIDE_BRIEF_S]}
+    # a cut on a picture waits for the name; a name said after the picture would leave no cut
+    named = st._named_at(pics[1])
+    assert len(named) == 1 and 3.0 < named[0] < 5.8
+
+
+def test_a_mid_shot_beside_a_thing_shown_whole_takes_in_the_thing_s_top():
+    fig = {"left": -60.0, "right": 400.0, "headbox": (-40.0, 900.0, 40.0, 980.0), "x": 0.0, "top": 500.0}
+    person = SimpleNamespace(beside={"leans": "statue"})
+    fake = SimpleNamespace(story=SimpleNamespace(cast={"ann": person}), H=1920, fig_at=lambda p, t: fig,
+                           _state=lambda p, t: {"pose": "leans"})
+    z, y = 2.0, 1000.0
+    half = 1920 / (2 * z)
+    y2 = S.Build._thing_top(fake, {"cast": "ann"}, 0.0, fig["headbox"], y, z)
+    assert y2 < y and y2 - half <= fig["top"]                       # the statue's head is in the frame
+    fig["top"] = -400.0                                             # far too tall: the frame rises only so far
+    y3 = S.Build._thing_top(fake, {"cast": "ann"}, 0.0, fig["headbox"], y, z)
+    assert abs((fig["headbox"][3] - (y3 - half)) / (2 * half) - S.THING_TOP_HEAD) < 1e-6
+    assert S.Build._thing_top(fake, {"cast": "ann", "crop": True}, 0.0, fig["headbox"], y, z) == y
+
+
+def test_a_mid_shot_of_someone_beside_a_tall_thing_takes_in_its_nearest_part():
+    fig = {"left": -60.0, "right": 400.0, "headbox": (-40.0, 300.0, 40.0, 380.0), "x": 0.0}
+    person = SimpleNamespace(beside={"leans": "block"})
+    fake = SimpleNamespace(story=SimpleNamespace(cast={"ann": person}), W=1080, fig_at=lambda p, t: fig,
+                           _state=lambda p, t: {"pose": "leans"})
+    z = 2.0
+    x = S.Build._toward_thing(fake, {"cast": "ann"}, 0.0, fig["headbox"], 0.0, z)
+    half = 1080 / (2 * z)
+    assert x > 0 and fig["headbox"][0] >= x - half and x - half > -half     # moved toward the block, head kept in
+    fake._state = lambda p, t: {"pose": "waves"}
+    assert S.Build._toward_thing(fake, {"cast": "ann"}, 0.0, fig["headbox"], 0.0, z) == 0.0
+
+
+def _figs(table):
+    def figure(cid, pose, x, flip, size):
+        f = table[cid]
+        k = -1 if flip else 1
+        rows = [(r0 * size, r1 * size, min(k * x0, k * x1) * size, max(k * x0, k * x1) * size)
+                for r0, r1, x0, x1 in f["rows"]]
+        hb = f["headbox"]
+        box = (min(k * hb[0], k * hb[2]) * size, hb[1] * size, max(k * hb[0], k * hb[2]) * size, hb[3] * size)
+        return {"rows": rows, "headbox": box, "left": min(r[2] for r in rows), "right": max(r[3] for r in rows),
+                "h": 500 * size, "w": 100 * size}
+    return SimpleNamespace(figure=figure, floor=500.0, fig_h=500.0)
+
+
+def _paired(heads):
+    """A stager whose lead a is seen with b and then alone, b seen with a and then alone."""
+    body = [(150.0, 500.0, -50.0, 50.0)]
+    pics = [_pic(1, 1, None, 0.0, 2.0, who="a", other="b"), _pic(2, 1, None, 2.0, 4.0, who="b"),
+            _pic(3, 1, None, 4.0, 6.0, who="a")]
+    for p in pics:
+        p.pose, p.opose = "x", "y" if p.other else None
+    st = _stager(pics, [], {"a": SimpleNamespace(group=0, lead=True), "b": SimpleNamespace(group=0, lead=False)})
+    st.d.b = _figs({k: {"rows": body, "headbox": hb} for k, hb in heads.items()})
+    return st
+
+
+def test_two_people_of_one_picture_are_matched_in_size_when_drawn_far_apart():
+    st = _paired({"a": (-30.0, 50.0, 30.0, 150.0), "b": (-45.0, 0.0, 45.0, 145.0)})
+    ks = st._match_pair("l1", {"a": ["x"], "b": ["y"]}, 1.0)
+    assert ks["a"] == 1.0 and 0.75 < ks["b"] < 0.85                  # the big-headed one stands smaller
+    st = _paired({"a": (-30.0, 50.0, 30.0, 150.0), "b": (-32.0, 45.0, 32.0, 150.0)})
+    assert st._match_pair("l2", {"a": ["x"], "b": ["y"]}, 1.0) == {"a": 1.0, "b": 1.0}
+
+
+def test_a_person_matched_to_the_lead_keeps_that_size_in_every_scene_of_the_film():
+    st = _paired({"a": (-30.0, 50.0, 30.0, 150.0), "b": (-45.0, 0.0, 45.0, 145.0)})
+    k = st.people_k()
+    assert set(k) == {"b"} and k["b"] == st._match_pair("l1", {"a": ["x"], "b": ["y"]}, 1.0)["b"]
+    st.pair_k = {}
+    # one factor for the person, not one a scene: the lead never changes, and b alone stands as b beside a
+    assert st._match_pair("l9", {"b": ["y"], "a": ["x"]}, 1.0) == {"b": k["b"], "a": 1.0}
+    small = _paired({"a": (-45.0, 0.0, 45.0, 145.0), "b": (-30.0, 50.0, 30.0, 150.0)}).people_k()
+    assert 1.0 < small["b"] <= P.PAIR_GROW                         # drawn smaller than the lead: grows, a little
+
+
+def test_two_with_a_thing_held_out_between_them_stand_by_their_faces_not_their_arm_span():
+    rows = [(0.0, 500.0, -50.0, 50.0), (100.0, 130.0, -50.0, 220.0)]       # an arm held out at head height
+    st = _stager([], [])
+    st.d.b = _figs({"a": {"rows": rows, "headbox": (-40.0, 40.0, 40.0, 140.0)},
+                    "b": {"rows": rows, "headbox": (-40.0, 40.0, 40.0, 140.0)}})
+    st.d.W = 1080
+    heads = st._need("a", ["x"], "b", ["y"], 1.0, heads=True)
+    faces = st._need("a", ["x"], "b", ["y"], 1.0, faces=True)
+    assert faces < heads and faces >= 220 + 40                      # a hand may cross, never onto a face
+
+
+def test_a_bubble_of_a_thing_s_id_shows_its_own_picture_in_a_drawn_bubble(stage):  # noqa: F811
+    script = plan()
+    script["lines"][4]["pictures"][0]["bubble"] = "key"
+    d = direct(stage, script)
+    assert d.errors == []
+    props = {k: v for k, v in d.story["props"].items() if k.startswith("bubble_")}
+    assert list(props.values()) == [{"w": P.FRAMED_W, "asset": "key", "what": "a big iron key", "frame": "bubble"}]
+    rep = S.Build(stage, d.story).run()
+    items = [it for sc in rep.compiled["scenes"] for it in sc["items"] if it["prop"].startswith("bubble_")]
+    assert items and all(it.get("frame") == "bubble" for it in items)

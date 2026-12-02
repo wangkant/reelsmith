@@ -648,7 +648,8 @@ def _need_lines(data: dict) -> int:
 
 KIND_TITLE = {"alone": "The lead alone too long", "same": "One picture over and over",
               "inner": "Too little inner life", "ending": "The ending shows the opening again",
-              "hands": "Empty hands"}
+              "hands": "Empty hands", "quiet": "Too long with nothing felt",
+              "aka": "A thing the narration names with no word for it"}
 
 
 def measured(root: Path, data: dict):
@@ -789,7 +790,8 @@ def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
                                                                                              for f in left))
                     continue
         elif rew:
-            if (st.get("lines") or {}).get(n) == now[n]:
+            # a thing's missing words are added in things, not in the line's pictures
+            if (st.get("lines") or {}).get(n) == now[n] and not set(flagged.get(n) or ["?"]) <= {"aka"}:
                 probs.append(f'line {n} is answered "rewrote" but its pictures are the same as when it was asked: '
                              "change its pictures in the screenplay, or answer \"keep: <why>\".")
                 continue
@@ -1028,9 +1030,13 @@ def _row_answer(key: str, row: dict, text: str, flags: dict) -> tuple[list[str],
                 probs.append(f'{key}: after "{cut.group(0)}" name the drawing that differs ({listed}).')
             for aid in differs:
                 redraw[aid] = f"it differs from {what}: {body[cut.start():]}"
-        if len(set(_words(_strip_ids(head, ids))) & set(_words(row["words"]))) < 2:
+        got = set(_words(_strip_ids(head, ids))) & set(_words(row["words"]))
+        if len(got) < 2:
+            # the words that count, so the answer can be fixed without guessing at what was matched
+            own = [w for w in dict.fromkeys(_words(row["words"])) if w not in got][:10]
             probs.append(f'{key}: after "same:" name two things you checked, in the row\'s own words '
-                         f'("{_flat(row["words"])[:80]}"); drawing ids do not count.')
+                         f'("{_flat(row["words"])[:80]}"); drawing ids do not count. Matched so far: '
+                         f'{", ".join(sorted(got)) or "none"}; use {2 - len(got)} more of: {", ".join(own)}.')
     else:
         named = _ids_in(text, ids)
         if not named:
@@ -1293,7 +1299,7 @@ def _pick_sheet(root: Path, pairs: dict) -> str:
         plate = aid.endswith("_plate")
         fit = (420, 760) if plate else (TILE_H, TILE_H * 1.2)
         tiles += [(f"{aid} BEFORE", _tile(root / p["before"], fit=fit)),
-                  (f"{aid} AFTER: {p['why'][:70]}", _tile(new, fit=fit))]
+                  (f"{aid} AFTER, drawn again because: {p['why'][:60]}", _tile(new, fit=fit))]
     path = root / OUT / "pick_sheet.png"
     _sheet("Before and after, side by side: pick per pair which one stays", tiles, path)
     return path.relative_to(root).as_posix()

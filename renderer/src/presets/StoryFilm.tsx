@@ -282,12 +282,39 @@ function Item({ it, c }: { it: StoryItem; c: Ctx }) {
   };
   const poof = it.leave_at !== null && it.leave_by === "poof" && f >= it.leave_at
     ? <Poof x={it.x} y={it.y - it.h / 2} at={it.leave_at} len={poofLen} size={Math.max(it.w, it.h) * 1.5} f={f} /> : null;
+  const frame = it.frame === "bubble"
+    ? <ThoughtFrame w={it.w} h={it.h} ink={ink} paper={themeColor(c.theme, c.doc.look.paper, "paper")} left={x > W / 2} />
+    : null;
   return (
     <>
-      {pic ? <div style={box}><Img src={assetSrc(pic)} style={{ width: it.w, height: it.h, display: "block" }} /></div>
+      {pic ? <div style={box}>{frame}<Img src={assetSrc(pic)} style={{ position: "relative", width: it.w, height: it.h, display: "block" }} /></div>
         : <div style={box}><Placeholder x={0} y={0} w={it.w} h={it.h} id={it.pic} ink={ink} /></div>}
       {poof}
     </>
+  );
+}
+
+/** A thought bubble drawn round a thing's own picture: a paper-filled cloud of round bumps, its trail of two small
+ *  circles toward the thinker below it (on the left when the bubble stands right of the middle). */
+function ThoughtFrame({ w, h, ink, paper, left }: { w: number; h: number; ink: string; paper: string; left: boolean }) {
+  const rx = 0.5 * w + 0.22 * Math.max(w, h), ry = 0.5 * h + 0.2 * Math.max(w, h);
+  const cx = w / 2, cy = h / 2, n = 11, stroke = Math.max(3, 0.012 * Math.max(w, h));
+  const bumps = Array.from({ length: n }, (_, i) => {
+    const a = (2 * Math.PI * i) / n;
+    return { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a), r: 0.36 * Math.min(rx, ry) };
+  });
+  const side = left ? -1 : 1, tr = 0.09 * Math.min(rx, ry);
+  const trail = [{ x: cx + side * 0.62 * rx, y: cy + 1.18 * ry, r: tr * 1.5 }, { x: cx + side * 0.86 * rx, y: cy + 1.42 * ry, r: tr }];
+  const pad = Math.max(rx, ry);
+  return (
+    <svg style={{ position: "absolute", left: -pad, top: -pad, overflow: "visible" }} width={w + 2 * pad} height={h + 2 * pad}>
+      <g transform={`translate(${pad} ${pad})`}>
+        {bumps.map((b, i) => <circle key={`o${i}`} cx={b.x} cy={b.y} r={b.r} fill={paper} stroke={ink} strokeWidth={stroke * 2} />)}
+        {bumps.map((b, i) => <circle key={`i${i}`} cx={b.x} cy={b.y} r={b.r} fill={paper} />)}
+        <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill={paper} />
+        {trail.map((t, i) => <circle key={`t${i}`} cx={t.x} cy={t.y} r={t.r} fill={paper} stroke={ink} strokeWidth={stroke} />)}
+      </g>
+    </svg>
   );
 }
 

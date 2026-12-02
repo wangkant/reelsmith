@@ -15,6 +15,7 @@ from . import story as S
 # calibrated on a good film's plan (12 lines, 57 s): the lead alone at most 16 s at a stretch, one person with one
 # thing in one place at most 4 times, a mark, bubble, card or stamp on 7 of 12 lines, an ending of its own
 ALONE_MAX_S = 20.0
+QUIET_S = 12.0                  # the longest a good film goes without a bubble, mark, card or stamp
 SAME_MAX = 4
 WORDS_ALIKE = 0.6
 INNER_SHARE = 0.25
@@ -49,6 +50,7 @@ class Pic:
     t0: float
     t1: float = 0.0
     at: int = 0                 # where it starts in the line's text
+    things: frozenset = frozenset()     # the screenplay's thing ids: a bubble may show one of them
 
     def get(self, key: str):
         return self.raw.get(key)
@@ -68,13 +70,27 @@ class Pic:
 
     @property
     def inner(self) -> bool:
-        return bool(drawable(self.get("bubble")) or self.get("card") or self.get("stamp")
-                    or self.get("mark") in INNER_MARKS)
+        # an example's <...> copied as it stands is refused by the director, so it shows nothing
+        return bool(drawable(self.get("bubble"), self.things) or _filled(self.get("card"))
+                    or _filled(self.get("stamp")) or self.get("mark") in INNER_MARKS)
 
 
-def drawable(bubble) -> bool:
-    """A bubble that says what it shows: two words or two characters, never a placeholder like "x"."""
+def _filled(text) -> bool:
+    return bool(text) and not re.search(r"[<>]", str(text))
+
+
+def verdict(word: str) -> str:
+    """A stamp's text from the refusal the line says: its own word, short."""
+    word = word.strip()
+    return word[:4] if re.search(r"[㐀-鿿]", word) else word.upper()[:12]
+
+
+def drawable(bubble, things=()) -> bool:
+    """A bubble that says what it shows: two words or two characters, or a thing of `things` by its id (its own
+    picture in the bubble), never a placeholder like "x"."""
     text = str(bubble or "")
+    if text and text in things:
+        return True
     return len(re.findall(r"[A-Za-z]{3,}", text)) >= 2 or len(re.findall(r"[㐀-鿿]", text)) >= 2
 
 
@@ -129,6 +145,7 @@ def pictures(data: dict, lines=None) -> tuple[list[Pic], dict[int, S.Line]]:
     said = _spoken(data, lines)
     pics: list[Pic] = []
     where = None
+    ids = frozenset(t for t, v in (data.get("things") or {}).items() if isinstance(v, dict))
     for ln in sorted((x for x in data.get("lines") or [] if isinstance(x, dict) and isinstance(x.get("n"), int)),
                      key=lambda x: x["n"]):
         v = said.get(ln["n"])
@@ -142,7 +159,8 @@ def pictures(data: dict, lines=None) -> tuple[list[Pic], dict[int, S.Line]]:
                 i = int(nth) - 1 if nth.isdigit() else 0
                 if 0 <= i < len(hits):
                     at, t0 = hits[i], v.at_char(hits[i])
-            pics.append(Pic(ln["n"], k + 1, p, str(p.get("who") or ""), w.get("who") if w else None, where, t0, at=at))
+            pics.append(Pic(ln["n"], k + 1, p, str(p.get("who") or ""), w.get("who") if w else None, where, t0, at=at,
+                            things=ids))
     for i, p in enumerate(pics):
         nxt = pics[i + 1] if i + 1 < len(pics) else None
         v = said.get(p.n)
@@ -386,7 +404,7 @@ def _cue(text: str) -> tuple[str, str, str, int] | None:
 def _shows_inner(n: int, mine: list[Pic], said: dict) -> bool:
     """A line shows inner life: a card, a stamp or a drawn bubble anywhere in it; a mark where its cue word falls and
     of the cue's kind (a shock on a surprise, a question on a doubt), else anywhere."""
-    if any(drawable(p.get("bubble")) or p.get("card") or p.get("stamp") for p in mine):
+    if any(drawable(p.get("bubble"), p.things) or p.get("card") or p.get("stamp") for p in mine):
         return True
     marked = [p for p in mine if p.get("mark") in INNER_MARKS]
     if not marked:
@@ -403,15 +421,9 @@ OPEN_CARD_S = 3.0               # the director adds no card before this (picplan
 
 
 def _tool_adds(n: int, mine: list[Pic], said: dict, groups) -> bool:
-    """The director adds a mark or a number card here itself: a cue it can show and a picture of one person bare."""
-    c = C.find(said[n].text, OWN_KINDS) if n in said else None
-    if c is None or (C.own(c.kind) == "card" and not C.card_text(c.word)):
-        return False
-    p = _pic_of(mine, n, c.at)
-    if p is not None and C.own(c.kind) == "card" and p.t0 < OPEN_CARD_S:
-        return False                    # no card is added on the opening screen
-    return p is not None and not any(p.get(k) for k in ("mark", "card", "bubble", "stamp")) \
-        and p.who not in groups and not (p.other and p.get("touch"))
+    """The director adds a mark or a number card here itself: on a bare picture, a cue of its narration it can show
+    or a face the picture's own words give it."""
+    return any(_added(p, said) for p in mine)
 
 
 def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
@@ -455,7 +467,7 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
                 p = room[0]
             else:
                 fld = "mark:idea" if kind == "a thought" else "mark:question"
-        if fld == "stamp" and not (p.get("bubble") or p.get("by") or p.get("holds") or p.get("thing")):
+        if fld == "stamp" and not (p.get("bubble") or p.get("thing")):
             fld = "mark:gloom"              # a stamp lies across a bubble or a thing; a refusal without one is felt
         after = dict(p.raw)
         elsewhere = [q for q in pics if q.n == n and q is not p and q.get("mark") in INNER_MARKS]
@@ -468,8 +480,8 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
             after["card"] = word
             add = f'"card": "{word}"'
         elif fld == "stamp":
-            after["stamp"] = "<a word or two: the verdict>"
-            add = '"stamp": "<the verdict, a word or two>"'
+            after["stamp"] = verdict(word)
+            add = f'"stamp": "{after["stamp"]}"'
         else:
             after["mark"] = fld.split(":")[1]
             add = f'"mark": "{after["mark"]}"'
@@ -601,6 +613,146 @@ def _hands(data, pics, said, groups, taken: set) -> tuple[list[Fault], float]:
     return out, share
 
 
+# ------------------------------------------------------------------ long stretches with nothing felt
+def _added(p: Pic, said: dict) -> bool:
+    """The director adds a mark or a card on this bare picture itself: a cue of its narration it can show, or a
+    face its own words give it."""
+    if any(p.get(k) for k in ("mark", "card", "bubble", "stamp")) or (p.other and p.get("touch")) \
+            or p.t1 - p.t0 < 0.8 or p.t0 < 1.0:
+        return False
+    v = said.get(p.n)
+    c = C.find(v.text[p.at:_end_at(p, v)], OWN_KINDS) if v else None
+    if c is not None:
+        return not (C.own(c.kind) == "card" and (not C.card_text(c.word) or p.t0 < OPEN_CARD_S))
+    return bool(C.in_does(str(p.get("does") or "")) or C.in_does(p.odoes))
+
+
+def _end_at(p: Pic, v) -> int:
+    """Where a picture's narration ends in its line: the next picture's word, else the line's end."""
+    if p.t1 >= v.t1 - 1e-6:
+        return len(v.text)
+    return next((i for i in range(p.at, len(v.text)) if v.at_char(i) >= p.t1 - 1e-6), len(v.text))
+
+
+def _shown_things(data: dict, pics: list[Pic]) -> list[str]:
+    """Things that have a picture of their own (held, or drawn beside someone in two pictures or more), so a bubble
+    of one draws nothing new; the most shown first."""
+    uses: dict[str, int] = {}
+    held = set()
+    for p in pics:
+        w = p.get("with") if isinstance(p.get("with"), dict) else {}
+        for tid in (p.get("holds"), w.get("holds")):
+            if isinstance(tid, str):
+                held.add(tid)
+                uses[tid] = uses.get(tid, 0) + 1
+        for key in ("by", "thing"):
+            if isinstance(p.get(key), str):
+                uses[p.get(key)] = uses.get(p.get(key), 0) + 1
+    things = data.get("things") or {}
+    return sorted((t for t in uses if t in things and (t in held or uses[t] >= 2)), key=lambda t: -uses[t])
+
+
+def _thing_words(data: dict, tid: str) -> list[str]:
+    t = (data.get("things") or {}).get(tid) or {}
+    return [w for w in [tid.replace("_", " "), *(t.get("aka") or [])] if isinstance(w, str) and w]
+
+
+def _quiet(data, pics, said, groups) -> list[Fault]:
+    """A stretch over QUIET_S with no bubble, mark, card or stamp, the director's own counted: the picture in its
+    middle gets one, made from that picture and a thing the film already draws."""
+    film = max((p.t1 for p in pics), default=0.0)
+    times = sorted({0.0, film} | {p.t0 for p in pics if p.inner or _added(p, said)})
+    out = []
+    shown = _shown_things(data, pics)
+    for a, b in zip(times, times[1:]):
+        if b - a <= QUIET_S + 1e-6:
+            continue
+        inside = [p for p in pics if a < p.t0 < b]
+        if not inside:
+            continue
+        mid = (a + b) / 2
+        alone = [p for p in inside if not p.other and p.who not in groups and not p.get("by") and not p.get("thing")]
+        # a refusal said over a bubble or a thing in the place takes a stamp there first
+        stamps = [p for p in inside if (p.get("thing") or p.get("bubble"))
+                  and C.find(said[p.n].text if p.n in said else "", ("a refusal",))]
+        p = min(stamps or alone or inside, key=lambda q: abs((q.t0 + q.t1) / 2 - mid))
+        text = said[p.n].text if p.n in said else ""
+        # a thing in a bubble only where the line names it: any other thing has nothing to do with the line
+        named = [tid for tid in shown if any(S.occurrences(text, w) for w in _thing_words(data, tid))]
+        after = dict(p.raw)
+        refusal = C.find(text, ("a refusal",))
+        if refusal and (p.get("thing") or p.get("bubble")):
+            after["stamp"] = verdict(refusal.word)
+            add = f'"stamp": "{after["stamp"]}" across the {"bubble" if p.get("bubble") else "thing"}'
+        elif p in alone and named:
+            tid = named[0]
+            after["bubble"] = tid
+            add = (f'"bubble": "{tid}" (a thing\'s id in a bubble shows its own picture there, so nothing new is '
+                   f"drawn: what {p.who} has in mind)")
+        else:
+            after["mark"] = "question" if C.find(text, ("a doubt",)) else "exclaim"
+            add = f'"mark": "{after["mark"]}"'
+        out.append(Fault("quiet", [p.n], (
+            f"line {p.n}: nothing shows what anyone thinks or feels from {a:.1f} to {b:.1f} s ({b - a:.0f} s, counting "
+            f"the marks the director adds; a good film shows one every 4 s or so and never goes {QUIET_S:.0f} s "
+            f"without). Add {add} to picture {p.k}. Now: {_row(p.raw)} -> after: {_row(after)}"), pics=[(p.n, p.k)]))
+    return out
+
+
+# ------------------------------------------------------------------ a thing the narration names with no word for it
+HAN_STOP = set("的了在是把给和说就也又都还而被从向对跟与这那个着过得地很才再却便即并一他她它们我你有没不要来去上下里")
+
+
+def _aka(data, pics, said) -> list[Fault]:
+    """A thing with no "aka" whose pictures' lines keep saying one word the other lines rarely do (narration in
+    Chinese names it in its own words, never by its id): the word to add, so the director knows when a line says
+    it."""
+    things = data.get("things") or {}
+    texts = {n: v.text for n, v in said.items()}
+    if not any(re.search(r"[㐀-鿿]", x) for x in texts.values()):
+        return []
+    taken = {w for c in (data.get("cast") or {}).values() if isinstance(c, dict)
+             for w in [c.get("name"), c.get("role"), *(c.get("aka") or [])] if isinstance(w, str) and w}
+    taken |= {w for t in things.values() if isinstance(t, dict) for w in t.get("aka") or [] if isinstance(w, str)}
+    grams: dict[str, set[int]] = {}
+    for n, x in texts.items():
+        for size in (2, 3):
+            for i in range(len(x) - size + 1):
+                g = x[i:i + size]
+                if re.fullmatch(r"[㐀-鿿]+", g) and not set(g) & HAN_STOP and not any(g in w or w in g for w in taken):
+                    grams.setdefault(g, set()).add(n)
+    out = []
+    for tid, t in things.items():
+        if not isinstance(t, dict) or t.get("aka"):
+            continue
+        showing = [p for p in pics if p.thing == tid or p.get("thing") == tid
+                   or (isinstance(p.get("with"), dict) and p.get("with").get("holds") == tid)]
+        mine = {p.n for p in showing}
+        # said while a picture shows it, in two lines or more: a word for the thing, not one near it
+        under = [said[p.n].text[p.at:_end_at(p, said[p.n])] for p in showing if p.n in said]
+        first, last = min(texts, default=None), max(texts, default=None)
+        best = None
+        for g, ns in grams.items():
+            if first in ns and first not in mine:
+                continue            # a word of the hook makes the thing the film's subject, seen at its end
+            hit, miss = len(ns & mine), len(ns - mine)
+            seen = {p.n for p, u in zip([q for q in showing if q.n in said], under) if g in u}
+            # a word only the opening and the close say is the film's frame ("the waste stone"), not a name
+            if not seen - {first, last}:
+                continue
+            if hit >= 2 and hit > miss and len(seen) >= 2 and (best is None or (hit - miss, len(g)) > best[0]):
+                best = ((hit - miss, len(g)), g, sorted(ns & mine))
+        if best is None:
+            continue
+        _, word, lines = best
+        out.append(Fault("aka", [lines[0]], (
+            f'things.{tid} has no "aka", but lines {", ".join(map(str, lines))}, whose pictures show the {tid}, name it '
+            f'"{word}": add "aka": ["{word}"] to things.{tid}, so the director knows when a line says it (a tall '
+            "thing is shown whole there and a cut waits for the word); no picture needs to change."),
+            pics=[]))
+    return out
+
+
 # ------------------------------------------------------------------ what only the screenplay can fill
 SUGGEST_KINDS = ("a thought", "a rumour", "a refusal")
 
@@ -619,9 +771,9 @@ def _suggest(data, pics, said, groups, named: set[int]) -> list[str]:
         p = _pic_of(pics, n, c.at)
         if p is None:
             continue
-        thing = p.get("by") or p.get("holds") or p.get("thing")
-        if c.device == "stamp" and thing:
-            add = '"stamp": "<the verdict, a word or two>"'
+        # a stamp lies across the picture's bubble or a thing seen in the place, never across one in the hands
+        if c.device == "stamp" and (p.get("thing") or p.get("bubble")):
+            add = f'"stamp": "{verdict(c.word)}"'
         else:
             room = [q for q in mine if not (q.other or q.who in groups or q.get("by"))]
             p = p if p in room else (room[0] if room else None)
@@ -653,7 +805,9 @@ def measure(data: dict, lines=None) -> Measured:
     inner, m.inner_lines, m.lines = _inner(data, pics, said, groups)
     taken = {pk for f in alone + same + inner + ending for pk in f.pics}
     hands, m.empty_hands = _hands(data, pics, said, groups, taken)
-    m.faults = alone + same + inner + ending + hands
+    taken |= {pk for f in hands for pk in f.pics}
+    quiet = [f for f in _quiet(data, pics, said, groups) if f.pics[0] not in taken]
+    m.faults = alone + same + inner + ending + hands + quiet + _aka(data, pics, said)
     m.suggest = _suggest(data, pics, said, groups, {n for f in inner for n in f.lines})
     _one_change(m.faults)
     return m
