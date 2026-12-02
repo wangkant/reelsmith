@@ -495,3 +495,51 @@ def test_a_thought_bubble_s_cloud_stays_inside_the_safe_width(stage):  # noqa: F
     for it in items:
         side = S.frame_reach(it["w"], it["h"])[0]
         assert safe.x - 1 <= it["x"] - it["w"] / 2 - side and it["x"] + it["w"] / 2 + side <= safe.x + safe.w + 1
+
+
+def test_every_mark_by_a_head_keeps_clear_of_it_in_every_framing(stage):  # noqa: F811
+    for kind in ("gloom", "question", "idea", "sparkles", "resolve", "dizzy", "hearts", "sweat", "anger"):
+        b, m, f = _marked(stage, kind)
+        (l, t, r, bt), rise = S.MARK_BODY[kind]
+        hb = f["headbox"]
+        box = (m["x"] + l * m["r"], m["y"] + t * m["r"] - rise, m["x"] + r * m["r"], m["y"] + bt * m["r"])
+        assert box[2] <= hb[0] + 1 or box[0] >= hb[2] - 1 or box[3] <= hb[1] + 1, (kind, box, hb)
+        if kind == "gloom" and box[0] < hb[2] and box[2] > hb[0]:
+            # over the head its rain stops above it
+            assert m["y"] - 0.28 * m["r"] + m["reach"] <= hb[1] + 1
+
+
+def test_a_mark_with_no_room_clear_of_the_head_is_left_out_with_a_warning(stage, monkeypatch):  # noqa: F811
+    # a head as wide as the frame leaves no room beside it, and none over it once the frame is cut at its top
+    monkeypatch.setattr(S, "MARK_SHRINK", (1.0,))
+    real = S.Build._screen
+    monkeypatch.setattr(S.Build, "_screen", lambda self, c, x, y: (real(self, c, x, y)[0], -1.0))
+    d = direct(stage, plan())
+    sc = d.story["scenes"][0]
+    who = next(iter(sc["people"]))
+    sc["marks"] = [{"mark": "idea", "of": who, "on": sc["start"]}]
+    b = S.Build(stage, d.story)
+    b.run()
+    assert not [x for x in b.scenes[0]["marks"] if x["mark"] == "idea"]
+    assert any("idea mark" in w and "keeps it off the head" in w for w in b.rep.warnings)
+
+
+def test_a_mark_caught_by_a_cut_in_its_last_moment_ends_at_that_cut():
+    b = S.Build.__new__(S.Build)
+    b.W, b.H = 1080.0, 1920.0
+    b.rep = S.Report()
+    seen = []
+    b._mark_clear = lambda m, p, t1, cuts: seen.append((t1, [c["t"] for c in cuts])) or True
+    p = {"key": "ann", "beats": [{"t": 0.0}, {"t": 2.9}]}
+    cuts = [{"t": 0.0, "x": 540.0, "y": 960.0, "z": 1.0}, {"t": 2.95, "x": 540.0, "y": 960.0, "z": 2.0}]
+    mark = {"mark": "resolve", "of": "ann", "t": 2.0, "until": 3.0, "x": 700.0, "fx": 540.0, "y": 600.0, "r": 60.0,
+            "area": False}
+    out = {"id": "s", "shots": cuts, "marks": [dict(mark)], "people": [p]}
+    b._marks_seen(out)
+    # the new pose at 2.9 s comes first: the mark ends there, so neither it nor the cut after it is weighed
+    assert out["marks"][0]["until"] == 2.9 and seen == [(2.9, [0.0])]
+    # well inside the mark, a cut is weighed as ever
+    seen.clear()
+    out = {"id": "s", "shots": [cuts[0], {**cuts[1], "t": 2.5}], "marks": [dict(mark)], "people": [{**p, "beats": []}]}
+    b._marks_seen(out)
+    assert out["marks"][0]["until"] == 3.0 and seen == [(3.0, [0.0, 2.5])]

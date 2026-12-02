@@ -287,6 +287,141 @@ def _open(path: Path):
     return round(clear / area, 4), mask
 
 
+# a face: a paper-coloured disc inside the outline with a pair of eyes at one height. Calibrated on 190 drawings of
+# three films: faces spread 0.03-0.19 (a few in crowds to 0.23), a held letter's page 0.25; sizes 0.09-0.25 of the
+# drawing's height (hands 0.04, a thought bubble 0.95); a newspaper holds 18+ marks, a face 1-7
+FACE_SPREAD = 0.2               # spread of a disc's radius round its middle, over its mean radius
+FACE_SIZE = (0.06, 0.45)        # its size (root of its box area) over the drawing's height
+FACE_FILL = 0.6                 # share of its box it fills (a disc 0.79)
+FACE_HOLES = 0.3                # share of it the drawn marks take; a fist's knuckles or a page of print more
+FACE_MARKS = 7
+FACE_NEAR = 0.6                 # a second face this size of the biggest or more is a head, not a printed one
+
+
+def _paper(r: int, g: int, b: int) -> bool:
+    _, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+    return v >= 0.8 and s < 0.2
+
+
+def _face(cells: list[int], w: int) -> dict | None:
+    """A paper patch measured as a face: {"box" (pixels), "spread", "fill", "holes", "eyes"}, or None when it is not
+    round or holds no marks."""
+    import math
+    xs, ys = [c % w for c in cells], [c // w for c in cells]
+    x0, y0 = min(xs), min(ys)
+    bw, bh = max(xs) - x0 + 1, max(ys) - y0 + 1
+    if not 0.6 <= bw / bh <= 1.6:
+        return None
+    n = bw * bh
+    m = bytearray(n)
+    for x, y in zip(xs, ys):
+        m[(y - y0) * bw + x - x0] = 1
+    # what lies inside the patch and is not paper: its marks
+    out = bytearray(n)
+    todo = [k for k in range(n) if not m[k] and (k < bw or k >= n - bw or k % bw in (0, bw - 1))]
+    for k in todo:
+        out[k] = 1
+    while todo:
+        k = todo.pop()
+        x = k % bw
+        for q in (k - 1 if x else -1, k + 1 if x + 1 < bw else -1, k - bw, k + bw):
+            if 0 <= q < n and not out[q] and not m[q]:
+                out[q] = 1
+                todo.append(q)
+    inside = {k for k in range(n) if not m[k] and not out[k]}
+    if not inside:
+        return None
+    area = len(cells) + len(inside)
+    marks, dots, left = 0, [], set(inside)
+    while left:
+        k = left.pop()
+        mark, todo = [k], [k]
+        while todo:
+            j = todo.pop()
+            x = j % bw
+            for q in (j - 1 if x else -1, j + 1 if x + 1 < bw else -1, j - bw, j + bw):
+                if q in left:
+                    left.remove(q)
+                    todo.append(q)
+                    mark.append(q)
+        marks += 1
+        mx, my = [q % bw for q in mark], [q // bw for q in mark]
+        a, b = max(mx) - min(mx) + 1, max(my) - min(my) + 1
+        if len(mark) >= 2 and max(a, b) <= 2.2 * min(a, b) and max(a, b) <= 0.3 * bw:
+            dots.append(((max(mx) + min(mx)) / 2, (max(my) + min(my)) / 2, len(mark)))
+    # two eyes: dots of a size at one height, apart
+    eyes = any(abs(p[1] - q[1]) <= 0.12 * bh and abs(p[0] - q[0]) >= 0.12 * bw
+               and max(p[2], q[2]) <= 3 * min(p[2], q[2]) for i, p in enumerate(dots) for q in dots[i + 1:])
+    cx = (sum(xs) + sum(k % bw + x0 for k in inside)) / area
+    cy = (sum(ys) + sum(k // bw + y0 for k in inside)) / area
+    reach = [0.0] * 16
+    for x, y in list(zip(xs, ys)) + [(k % bw + x0, k // bw + y0) for k in inside]:
+        i = int((math.atan2(y - cy, x - cx) + math.pi) / (2 * math.pi) * 16) % 16
+        reach[i] = max(reach[i], math.hypot(x - cx, y - cy))
+    mean = sum(reach) / 16
+    spread = (sum((r - mean) ** 2 for r in reach) / 16) ** 0.5 / mean if mean else 9.0
+    return {"box": (x0, y0, x0 + bw, y0 + bh), "spread": spread, "fill": area / n, "holes": len(inside) / area,
+            "marks": marks, "eyes": eyes}
+
+
+def heads(path: Path, avoid: tuple | None = None) -> int:
+    """How many faces a drawing shows: paper-coloured discs with two eyes, near the biggest one's size (a hand, a
+    ball, a plate, a clock or a page of print is none). A face centred inside `avoid` (a thing drawn beside the
+    person, a statue) does not count."""
+    from PIL import Image
+    from .providers.draw import fill_holes
+    try:
+        with Image.open(path) as im:
+            if "A" not in im.getbands():
+                return 0
+            img = fill_holes(im.convert("RGBA"), body=False)[0]
+    except (OSError, ValueError):
+        return 0
+    s = min(1.0, SIDE / img.height)
+    img = img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))), Image.Resampling.BILINEAR)
+    w, h = img.size
+    raw = img.tobytes()
+    n = w * h
+    paper = bytearray(n)
+    rows = []
+    for i in range(n):
+        r, g, b, a = raw[4 * i:4 * i + 4]
+        if a >= 128:
+            rows.append(i // w)
+            paper[i] = _paper(r, g, b)
+    if not rows:
+        return 0
+    tall = max(rows) - min(rows) + 1
+    seen = bytearray(n)
+    faces = []
+    for i in range(n):
+        if not paper[i] or seen[i]:
+            continue
+        cells, todo = [], [i]
+        seen[i] = 1
+        while todo:
+            j = todo.pop()
+            cells.append(j)
+            x = j % w
+            for k in (j - 1 if x else -1, j + 1 if x + 1 < w else -1, j - w, j + w):
+                if 0 <= k < n and not seen[k] and paper[k]:
+                    seen[k] = 1
+                    todo.append(k)
+        if len(cells) < (FACE_SIZE[0] * tall) ** 2 * 0.4:
+            continue
+        f = _face(cells, w)
+        if f is None:
+            continue
+        size = ((f["box"][2] - f["box"][0]) * (f["box"][3] - f["box"][1])) ** 0.5 / tall
+        mid = ((f["box"][0] + f["box"][2]) / 2 / w, (f["box"][1] + f["box"][3]) / 2 / h)
+        if (f["eyes"] and f["fill"] >= FACE_FILL and f["holes"] <= FACE_HOLES and f["marks"] <= FACE_MARKS
+                and f["spread"] <= FACE_SPREAD and FACE_SIZE[0] <= size <= FACE_SIZE[1]
+                and not (avoid and avoid[0] <= mid[0] <= avoid[2] and avoid[1] <= mid[1] <= avoid[3])):
+            faces.append(size)
+    big = max(faces, default=0.0)
+    return sum(1 for x in faces if x >= FACE_NEAR * big)
+
+
 def see_through(path: Path) -> float:
     """The share of a person cut-out's box that is clear inside its outline (a body or face left unfilled), the
     holes an arm makes with the body left out."""
@@ -413,12 +548,22 @@ def _fits(cls: str, allowed: list[str]) -> bool:
 NEUTRAL = ("white", "grey")     # clothes left paper white or grey: the only drift the tool repaints itself
 
 
+def _not_black(exp: list[str]) -> list[str]:
+    """The colours to measure clothes against: black reads as the drawing's lines, so a black jacket is measured by
+    the colours worn with it and the white or grey shirt under it; black alone is not measured."""
+    rest = [c for c in exp if c != "black"]
+    return rest + [c for c in NEUTRAL if c not in rest] if rest and len(rest) < len(exp) else rest
+
+
 def off_clothes(path: Path, exp: list[str], avoid: tuple | None = None, things: set[str] = frozenset()) -> str | None:
     """The colour one person's clothes are drawn in when it is none of `exp`: the biggest fill under the face outside
     a held thing's colours, unless a fill of an expected colour a quarter its size is there too (a jacket behind a
     gilt frame or a trunk). None when the clothes fit or nothing is measurable."""
+    exp = _not_black(exp)
+    if not exp:
+        return None             # black clothes read as the drawing's lines: only a tie or a shirt would be measured
     got = _body(path, 1, avoid)
-    if not got or not exp:
+    if not got:
         return None
     body = [r for r in got[0] if not any(near(r["cls"], t) for t in things)]
     if not body or _fits(body[0]["cls"], exp):
@@ -490,6 +635,13 @@ def findings(story: dict, file_of) -> dict[str, dict]:
                                "ghost cap or hair)", "one clean, solid outline: nothing doubled, faded or see-through"))
             avoid = _avoid(f, pose in (c.get("beside") or {}))
             held, thing_cols = _things(story, c, pose, file_of)
+            people = 2 if c.get("pair") else 1
+            seen = 0 if group else heads(f, avoid)
+            if seen > people:
+                fixable = False
+                faults.append((f"{seen} faces drawn for {people} {'person' if people == 1 else 'people'} "
+                               "(a second head)", f"{'one head' if people == 1 else 'two heads'} only: nothing above "
+                               "or behind the person drawn as another face"))
             # a held pane of glass or an empty frame is clear inside the outline by design
             if not held and see_through(f) >= SEE_THROUGH:
                 # filled in white, then painted in the person's colour when theirs is another
@@ -501,8 +653,9 @@ def findings(story: dict, file_of) -> dict[str, dict]:
                 pair = list(c["pair"])[:2]
                 got = clothes(f, 2)
                 if got and len(got) == 2:
-                    bad = [i for i, (gc, who) in enumerate(zip(got, pair)) if want.get(who) and
-                           not _fits(gc["cls"], want[who]) and not any(near(gc["cls"], t) for t in thing_cols)]
+                    bad = [i for i, (gc, who) in enumerate(zip(got, pair)) if _not_black(want.get(who) or [])
+                           and not _fits(gc["cls"], _not_black(want[who]))
+                           and not any(near(gc["cls"], t) for t in thing_cols)]
                     for i in bad:
                         faults.append((f"{pair[i]} wears {got[i]['cls']} here, {want[pair[i]][0]} everywhere else",
                                        f"{pair[i]} in {want[pair[i]][0]} clothes"))

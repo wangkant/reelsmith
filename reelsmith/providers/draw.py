@@ -575,6 +575,47 @@ def _blob(core, seed: int, w: int, h: int) -> list[int]:
     return cells
 
 
+HEAD_COLOUR = 0.7       # a blob this much strong colour is a thing held up (a gold cup: 0.9+), never a face
+
+
+def _bright(blob: list[int], hsv: bytes, solid: bytes, w: int, grow: int) -> bool:
+    """Whether a blob is mostly strong colour and has no eyes: a cup or a ball raised over the head, not a face (a
+    tan or brown face is strong colour too, but looks out of two eyes)."""
+    strong = sum(1 for c in blob if hsv[3 * c + 1] >= 128 and hsv[3 * c + 2] >= 107)
+    return strong >= HEAD_COLOUR * len(blob) and not _eyed(blob, hsv, solid, w, grow)
+
+
+def _eyed(blob: list[int], hsv: bytes, solid: bytes, w: int, grow: int) -> bool:
+    """Whether the drawing round a blob (its box grown by what the wearing took off) holds two dark dots of a size
+    at one height, apart: a face's eyes."""
+    xs, ys = [c % w for c in blob], [c // w for c in blob]
+    h = len(solid) // w
+    x0, y0 = max(0, min(xs) - grow), max(0, min(ys) - grow)
+    x1, y1 = min(w - 1, max(xs) + grow), min(h - 1, max(ys) + grow)
+    bw, bh = x1 - x0 + 1, y1 - y0 + 1
+    cells = {y * w + x for y in range(y0, y1 + 1) for x in range(x0, x1 + 1) if solid[y * w + x]}
+    dark = {c for c in cells if hsv[3 * c + 2] < 90}
+    dots = []
+    while dark:
+        seed = dark.pop()
+        mark, todo, edge = [seed], [seed], False
+        while todo:
+            j = todo.pop()
+            for q in (j - 1, j + 1, j - w, j + w):
+                if q in dark:
+                    dark.remove(q)
+                    todo.append(q)
+                    mark.append(q)
+                elif q not in cells:
+                    edge = True         # the outline or hair at the blob's rim, not a mark inside the face
+        mx, my = [q % w for q in mark], [q // w for q in mark]
+        a, b = max(mx) - min(mx) + 1, max(my) - min(my) + 1
+        if not edge and len(mark) >= 2 and max(a, b) <= 2.2 * min(a, b) and max(a, b) <= 0.3 * bw:
+            dots.append(((max(mx) + min(mx)) / 2, (max(my) + min(my)) / 2, len(mark)))
+    return any(abs(p[1] - q[1]) <= 0.12 * bh and abs(p[0] - q[0]) >= 0.12 * bw and max(p[2], q[2]) <= 3 * min(p[2], q[2])
+               for i, p in enumerate(dots) for q in dots[i + 1:])
+
+
 def _head_like(blob: list[int], w: int, size: int) -> bool:
     """A blob that could be a head: about as tall as wide, or narrowing to a neck within two of its widths."""
     rows: dict[int, list[int]] = {}
@@ -700,7 +741,8 @@ def head_of(path: Path, avoid: tuple | None = None) -> tuple[float, float, float
             if not ("A" in im.getbands() or "transparency" in im.info):
                 return None
             # a head drawn as an empty circle is measured as the disc it is
-            alpha = fill_holes(im.convert("RGBA"), body=False)[0].getchannel("A")
+            filled = fill_holes(im.convert("RGBA"), body=False)[0]
+            alpha = filled.getchannel("A")
     except (OSError, ValueError):
         return None
     box = alpha.getbbox()
@@ -714,10 +756,12 @@ def head_of(path: Path, avoid: tuple | None = None) -> tuple[float, float, float
     scale = min(1.0, 320 / alpha.height)
     small = alpha.resize((max(1, round(alpha.width * scale)), max(1, round(alpha.height * scale))))
     solid = small.point(lambda v: 255 if v >= 128 else 0)
+    hsv = filled.convert("RGB").resize(small.size).convert("HSV").tobytes()
     tall, top = (box[3] - box[1]) * scale, box[1] * scale
     # a head is a solid disc about a fifth of the figure across; lines, a staff, a beard or a neck are much thinner
     size = max(3, (round(tall * 0.07) // 2) * 2 + 1)
     core = bytearray(solid.filter(ImageFilter.MinFilter(size)).tobytes())
+    solid_b = solid.tobytes()
     w, h = solid.size
     seed, reach, beside = None, 0.28, False
     while True:
@@ -727,7 +771,7 @@ def head_of(path: Path, avoid: tuple | None = None) -> tuple[float, float, float
         blob = _blob(core, seed, w, h)
         mid = (min(c % w for c in blob) + max(c % w for c in blob)) / 2 / w
         # a thing stood beside the person (a block, a post) runs on down with no neck; a head narrows at the neck
-        if _head_like(blob, w, size) and not (avoid and avoid[0] <= mid <= avoid[2]):
+        if _head_like(blob, w, size) and not (avoid and avoid[0] <= mid <= avoid[2]) and not _bright(blob, hsv, solid_b, w, size // 2 + 1):
             break
         for c in blob:
             core[c] = 0

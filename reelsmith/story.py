@@ -92,9 +92,22 @@ MARK_EDGE = 0.05              # of the width: a mark's centre nearer the frame's
 MARK_HALF = 0.35              # of a mark's radius: about half the width of a drawn "?" or drop
 MARK_CLEAR = 0.24             # of a mark's radius: a drop's or vein's half width and line, kept off the head box
 BESIDE_MARKS = ("sweat", "anger")   # marks drawn beside a head, never over the face
+# what a mark draws round its (x, y), in its radius r, as the renderer draws it: (left, top, right, bottom) and the px
+# it rises (hearts, notes, Zs float up); the rest (tears from the eyes, a ring of shock lines, a flash) is not here
+MARK_BODY = {"gloom": ((-0.84, -1.0, 0.84, -0.12), 0), "question": ((-0.27, -0.66, 0.27, 0.55), 0),
+             "exclaim": ((-0.18, -0.64, 0.18, 0.5), 0), "idea": ((-0.64, -0.78, 0.64, 0.45), 0),
+             "sparkles": ((-1.15, -1.15, 1.15, 1.15), 0), "resolve": ((-0.55, -0.55, 0.55, 0.55), 0),
+             "dizzy": ((-1.05, -0.5, 1.05, 0.5), 0), "star": ((-0.4, -0.4, 0.4, 0.4), 0),
+             "anger": ((-0.36, -0.36, 0.36, 0.36), 0), "sweat": ((-0.22, -0.4, 0.22, 0.62), 0),
+             "hearts": ((-0.6, -0.3, 0.6, 0.25), 240), "music": ((-0.6, -0.3, 0.6, 0.3), 260),
+             "zzz": ((-0.2, -0.2, 0.8, 0.2), 200)}
+MARK_SHRINK = (1.0, 0.8, 0.65, 0.5)  # how small a mark may get to stay clear of the head before it is left out
 SMALL_SHARE, SMALL_RUN_S = 0.45, 5.0   # people under this share of the frame this long read as a film of wide shots
 K_BESIDE = 2.2                 # the same, for a drawing that also holds a tall thing
 K_RANGE = (0.5, 1.6)        # a pose scaled further than this to match heads has its head misread
+HOLD_FIT = 1.25             # a thing held up that leaves the person this much smaller than their head says: drawn again
+HELD_OVER = 0.12            # of a holding drawing's height: a head starting this far down has its thing held up over it
+MARK_LATE = 0.3             # s: a mark that a cut or a new pose would catch this near its end ends there instead
 # the words a drawing of a person was made from, as its note keeps them (stock CAST_SHEET, CAST_WHO, GROUP_*)
 DESIGN = re.compile(r"(?:one original character: |reference model sheet \(|reference group sheet \(|"
                     r"always seen together: )(.+)", re.S)
@@ -490,6 +503,8 @@ class Report:
     draw_rows: list[dict] = field(default_factory=list)     # the draw_many items of todraw, in order
     prompts: dict[str, dict] = field(default_factory=dict)  # every drawing's draw_many item, drawn or not
     two_steps: bool = False                                  # directed from pictures: drawing goes in two steps
+    head_off: dict[str, float] = field(default_factory=dict)  # pose drawings sized by height: {id: head scale}
+    held: set[str] = field(default_factory=set)               # of those, shrunk so a thing held up stays on screen
 
     def rows(self) -> list[str]:
         r7 = ([self.r7()] if self.missing else [f"warning: {self.r7()}"]) if self.todraw else []
@@ -911,6 +926,14 @@ class Build:
                 return others[len(others) // 2] if others else None
         return cache[cast]
 
+    def held_over(self, cast: str, pose: str | None) -> bool:
+        """Whether a pose holds its thing up over the head: its head starts well down its drawing."""
+        person = self.story.cast.get(cast)
+        if person is None or pose not in person.holds or pose in person.beside:
+            return False
+        hb = (self.picture(f"{cast}_{pose}") or {}).get("headbox")
+        return bool(hb and hb[1] >= HELD_OVER)
+
     def pose_k(self, cast: str, pose: str) -> float:
         """How much more than its height says a pose picture is scaled, so its head is the person's head size; a
         lying picture without a head found is sized by its long side."""
@@ -926,14 +949,22 @@ class Build:
             k = ref / own
             if k < 0.85 and person and pose in person.holds:
                 return 1.0                      # a thing held by the face reads as part of the head
-            # a person drawn beside a tall thing is a small part of the drawing, so may need more
-            top = K_BESIDE if person and pose in person.beside else K_RANGE[1]
+            over = self.held_over(cast, pose)
+            # a person drawn beside a tall thing, or holding one up, is a small part of the drawing, so may need more
+            top = K_BESIDE if person and (pose in person.beside or over) else K_RANGE[1]
             if not K_RANGE[0] <= k <= top:
-                # a head this far off the person's own is a misread (a thing's top, a hollow circle): sized by height
-                self.warn(f"cast.{cast} pose {pose}: its head reads {k:.1f}x off the person's other drawings, so it "
-                          "is sized by its height instead; look at it, and draw it again if the person is cut or "
-                          "drawn with a thing that hides the head.")
+                # a head this far off the person's own: sized by height, and drawn again once (head_size_due)
+                self.rep.head_off[f"{cast}_{pose}"] = round(k, 2)
                 return pose_scale(pic)
+            if over and getattr(self, "floor", None):
+                # the thing held up stays on screen: the drawing's own top no higher than the safe top
+                bottom = pic["inset"][1] if pic["inset"] else 0
+                fit = max(1.0, (self.floor - self.profile.safe.y) * pic["h"]
+                          / ((pic["h"] - bottom) * self.fig_h * person.size))
+                if k > fit * HOLD_FIT:
+                    self.rep.head_off[f"{cast}_{pose}"] = round(k, 2)
+                    self.rep.held.add(f"{cast}_{pose}")
+                k = min(k, fit)
             return 1.0 if abs(k - 1) < 0.08 else k
         return pose_scale(pic)
 
@@ -980,6 +1011,8 @@ class Build:
         if not rep.errors:
             self._compile()
         self._plan()
+        for aid, k in head_size_due(self.root, rep.head_off, self.assets).items():
+            self.warn(head_size_ask(aid, k, aid in rep.held))
         return rep
 
     # ---------------------------------------------------------- ids (R6) and the parts
@@ -1949,6 +1982,8 @@ class Build:
                     if len(whom) == 1 and sh.shot == "mid":
                         x = self._toward_thing(people[whom[0]], t, boxes[0], x, z)
                         y = self._thing_top(people[whom[0]], t, boxes[0], y, z)
+                    if len(whom) == 1:
+                        y, z = self._held_top(people[whom[0]], t, boxes[0], y, z)
                     x, y, z = self._clear_of(people, whom, boxes, sh.shot, t, x, y, z)
                 elif sh.of is not None:
                     got = self._point_of(sh.of, t, people, place, shot=sh.shot)
@@ -2039,6 +2074,10 @@ class Build:
                     if it["t"] <= t and (it["leave"] is None or it["leave"] > t):
                         px, py = self.pos_at(it, t)
                         items.append((px - it["w"] / 2, py - it["h"], px + it["w"] / 2, py))
+            # a thing held up over a head is a thing shown too
+            items += [(f["headbox"][0], f["top"], f["headbox"][2], f["headbox"][3]) for p in out["people"]
+                      for t in times if p["on"] <= t + 1e-6 and (p["off"] is None or p["off"] > t)
+                      and self.held_over(p["cast"], self._state(p, t).get("pose")) for f in [self.fig_at(p, t)]]
             hx = (min(h[0] for h in heads) + max(h[2] for h in heads)) / 2
             hy = (min(h[1] for h in heads) + max(h[3] for h in heads)) / 2
             for k in PUSH:
@@ -2072,6 +2111,12 @@ class Build:
                 keep.append(m)
                 continue
             t1 = m["until"] if m["until"] is not None else m["t"] + 1.0
+            p = next((q for q in out.get("people", []) if q["key"] == m["of"]), None)
+            # a cut or a new pose in its last moment: it ends there, so that moment's head and frame never drop it
+            late = [u for u in [c["t"] for c in cuts] + [b["t"] for b in (p or {}).get("beats", [])]
+                    if max(m["t"] + MARK_LATE, t1 - MARK_LATE) < u < t1 - 1e-6]
+            if late:
+                t1 = m["until"] = min(late)
             # every framing on screen while it is up: the cut in force, later cuts, and where a push ends
             seen = [self._cut_at(m["t"], out)] + [c for c in cuts if m["t"] < c["t"] < t1]
             seen += [c["move"] for c in seen if c.get("move")]
@@ -2087,11 +2132,55 @@ class Build:
             x = next((m["fx"] + k * d for k in ks if on(m["fx"] + k * d)), None)
             if x is not None:
                 m["x"] = x
+            if x is not None and (p is None or self._mark_clear(m, p, t1, seen)):
                 keep.append(m)
             else:
-                self.warn(f'scene {out["id"]}: the {m["mark"]} mark of {m["of"]} at {_s(m["t"])} s lies off screen in '
-                          "the shot then, on either side of the head, so it is left out.")
+                self.warn(f'scene {out["id"]}: the {m["mark"]} mark of {m["of"]} at {_s(m["t"])} s has no room on '
+                          "screen in the shot then that keeps it off the head, so it is left out.")
         out["marks"] = keep
+
+    def _mark_clear(self, m: dict, p: dict, t1: float, seen: list[dict]) -> bool:
+        """A mark by a head keeps clear of it (and the hair above it) while it is up, in every framing: lifted over
+        it, else moved beside it, else drawn smaller; False when none of these fits on screen."""
+        kind = MARK_BODY.get(m["mark"])
+        if kind is None:
+            return True
+        (l, t, r_, b), rise = kind
+        hb = self.head_over(p, m["t"], max(0.1, t1 - m["t"]))
+        hh = hb[3] - hb[1]
+        head = (hb[0] - 0.04 * hh, hb[1] - 0.12 * hh, hb[2] + 0.04 * hh, hb[3])
+        edge = MARK_EDGE * self.W
+
+        def box(x: float, y: float, r: float) -> tuple:
+            return x + l * r, y + t * r - rise, x + r_ * r, y + b * r
+
+        def clear(bx: tuple) -> bool:
+            return bx[2] <= head[0] or bx[0] >= head[2] or bx[3] <= head[1] or bx[1] >= head[3]
+
+        def shown(bx: tuple) -> bool:
+            return all(edge <= self._screen(c, bx[0], bx[1])[0] and self._screen(c, bx[2], bx[3])[0] <= self.W - edge
+                       and self._screen(c, 0, bx[1])[1] >= 0.01 * self.H for c in seen)
+        def rain(bx: tuple, y: float, r: float) -> None:
+            if m["mark"] == "gloom" and bx[0] < head[2] and bx[2] > head[0]:
+                # its rain stops over the head, not across the face
+                m["reach"] = max(0.1 * r, head[1] - (y - 0.28 * r))
+        if clear(box(m["x"], m["y"], m["r"])):
+            rain(box(m["x"], m["y"], m["r"]), m["y"], m["r"])
+            return True
+        gap = 0.04 * hh
+        facing = 1 if m["x"] >= m["fx"] else -1
+        for k in MARK_SHRINK:
+            r = m["r"] * k
+            # over the head, then beside it on its own side, then the other; a drop or a vein only beside it
+            over = [(m["fx"], head[1] - gap - b * r)] if m["mark"] not in BESIDE_MARKS + ("resolve",) else []
+            side = [(head[2] + gap - l * r if s > 0 else head[0] - gap - r_ * r, m["y"]) for s in (facing, -facing)]
+            for x, y in over + side:
+                bx = box(x, y, r)
+                if clear(bx) and shown(bx):
+                    m.update(x=x, y=y, r=r)
+                    rain(bx, y, r)
+                    return True
+        return False
 
     def _wide(self, people: dict, a: float, b: float) -> tuple[float, float, float]:
         """A wide frame for the span a..b of a scene: the whole canvas, or closer when its people stand small (a place
@@ -2161,6 +2250,19 @@ class Build:
         if top >= y - half:
             return y
         return min(y, max(top - 0.02 * self.H / z + half, hb[3] - (2 * THING_TOP_HEAD - 1) * half))
+
+    def _held_top(self, p: dict, t: float, hb: tuple, y: float, z: float) -> tuple[float, float]:
+        """A shot of one person holding a thing up over the head shows the thing whole, under the safe top: the frame
+        rises to it while the head stays in its upper THING_TOP_HEAD, else it pulls back until both fit."""
+        if not self.held_over(p["cast"], self._state(p, t).get("pose")):
+            return y, z
+        top = self.fig_at(p, t)["top"]
+        while True:
+            half = self.H / (2 * z)
+            y2 = min(y, top - max(self.profile.safe.y, 0.02 * self.H) / z + half)
+            if z <= 1.0 or hb[3] <= y2 - half + 2 * half * THING_TOP_HEAD:
+                return y2, z
+            z = max(1.0, z * 0.92)
 
     def head_over(self, p: dict, t: float, span: float = 2.5) -> tuple:
         """Where a head is through the poses it takes while a shot lasts: the box around all of them."""
@@ -3696,6 +3798,7 @@ class Build:
                 "words": words,
                 "marks": [{"mark": m["mark"], "at": T(m["t"]), "until_at": T(m["until"]) if m["until"] else None,
                            "every_s": m["every"], "x": _r(m["x"]), "y": _r(m["y"]), "r": _r(m["r"]),
+                           **({"reach": _r(m["reach"])} if m.get("reach") else {}),
                            "area": m["area"]} for m in out["marks"]],
             }
             scenes.append(scene)
@@ -4012,6 +4115,116 @@ def _catalogue() -> dict:
 # ------------------------------------------------------------------ the file and the project
 def story_path(root: Path) -> Path:
     return Path(root) / STORY_FILE
+
+
+# ------------------------------------------------------------------ a pose whose head is off the person's size
+HEAD_STATE = "build/head_size.json"
+HEAD_ASK_END = "Render refuses until one is done."
+KEEP_WORD = re.compile(r"\s*keep\b", re.I)
+
+
+def _head_sig(root: Path, assets: dict, aid: str) -> str | None:
+    """What tells a drawing drawn again from the same one mended (clothes repainted, a see-through face filled): its
+    size and where its head is, which a mend leaves as they were."""
+    entry = assets.get(aid)
+    path = Path(root) / str(entry.get("path") or "") if isinstance(entry, dict) else None
+    if path is None or not path.is_file():
+        return None
+    from .providers.draw import head_of
+    from .resolve import image_size
+    try:
+        got = [image_size(path), head_of(path)]
+    except (OSError, ValueError):
+        return None
+    return json.dumps(got) if any(got) else None
+
+
+def head_size_state(root: Path) -> dict:
+    try:
+        got = json.loads((Path(root) / HEAD_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _head_state_save(root: Path, state: dict) -> None:
+    path = Path(root) / HEAD_STATE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def head_size_due(root: Path, off: dict[str, float], assets: dict) -> dict[str, float]:
+    """The off-size pose drawings still owed a redraw: not kept ("keep: <why>") and not drawn again since first
+    found. One redraw is all: a redrawn one still off is sized by its height without a word."""
+    if not off:
+        return {}
+    state = head_size_state(root)
+    due, changed = {}, False
+    for aid, k in off.items():
+        sig = _head_sig(root, assets, aid)
+        e = state.get(aid) if isinstance(state.get(aid), dict) else None
+        if e is None:
+            state[aid] = {"sig": sig, "k": k}
+            changed = True
+        elif not (e.get("keep") or e.get("redrawn")) and sig and e.get("sig") and sig != e["sig"]:
+            e["redrawn"] = True
+            changed = True
+        e = state[aid]
+        if not (e.get("keep") or e.get("redrawn")):
+            due[aid] = k
+    if changed:
+        _head_state_save(root, state)
+    return due
+
+
+def head_size_ask(aid: str, k: float, held: bool = False) -> str:
+    small = k > 1
+    fix = ("arms raised over the head leave the head the same size as on the model sheet: draw the head and body at "
+           "the sheet's size, and anything the hands hold up no bigger than the head, just over it" if small else
+           "the whole person from head to feet, the head the same size as on the model sheet")
+    size = f"{max(k, 1 / k):.1f}x {'smaller' if small else 'bigger'}"
+    until = ("it is drawn smaller until then, so what the hands hold up stays on screen" if held else
+             "it is sized by its height until then")
+    return (f"{aid}: its head reads {size} than in the other drawings of this person, so the person would show "
+            f"{'too small' if small else 'too big'} beside them ({until}). Draw it again "
+            f'once: draw_many(p, [{{"id": "{aid}", "fix": "{fix}"}}]); or, if it is right as it is, story(p, "looked", '
+            f'answers={{"{aid}": "keep: <why>"}}). ' + HEAD_ASK_END)
+
+
+def head_size_wait(root: Path) -> str | None:
+    """Why a render waits on off-size pose drawings: each one's redraw call or keep answer."""
+    data, _ = read(root)
+    if data is None:
+        return None
+    rep = build(root, data)
+    asks = [w for w in rep.warnings if w.endswith(HEAD_ASK_END)]
+    head = "Not rendered: these drawings would show a person at the wrong size."
+    return "\n".join([head, *asks]) if asks else None
+
+
+def head_size_keep(root: Path, answers: dict) -> tuple[list[str], list[str], dict]:
+    """Take "keep: <why>" answers for off-size pose drawings: (kept ids, problems, the answers left for the rest)."""
+    state = head_size_state(root)
+    kept, probs, rest = [], [], {}
+    for aid, text in answers.items():
+        e = state.get(aid)
+        # only a keep is taken here: "ok: ..." or what is wrong goes on to the drawing's own answer
+        if not isinstance(e, dict) or e.get("keep") or e.get("redrawn") or not KEEP_WORD.match(str(text or "")):
+            rest[aid] = text
+            continue
+        m = re.match(r"\s*keep\s*:\s*(.{8,})", str(text or ""), re.S | re.I)
+        if not m:
+            probs.append(f'{aid}: answer "keep: <why it is right as it is>", or draw it again: draw_many(p, '
+                         f'[{{"id": "{aid}", "fix": "<what to change>"}}]).')
+            continue
+        e["keep"] = m.group(1).strip()
+        kept.append(aid)
+    if kept:
+        _head_state_save(root, state)
+    return kept, probs, rest
 
 
 def read(root: Path) -> tuple[dict | None, str]:

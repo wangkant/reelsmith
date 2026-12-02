@@ -695,7 +695,7 @@ def render(project: str, draft: bool = False, start: float | str = "", end: floa
         return _watched(root, text, res["film"], res["from_s"]) if res.get("ok") else text
     if start not in ("", None) or end not in ("", None):
         raise ToolInputError("start and end are for a draft (draft=true): a delivered film is always the whole film")
-    wait = _mod("picplan").render_gate(root)
+    wait = _mod("story").head_size_wait(root) or _mod("picplan").render_gate(root)
     if wait:
         return _fail(wait)
     rep = R.render(root)
@@ -1346,6 +1346,15 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
             raise ToolInputError('answers={...} is needed: "looked" takes {"<drawing id>": "ok" or what is wrong}, '
                                  '"seen" takes {"1": "nothing" or what is wrong, ...} per review sheet')
         PP, F = _mod("picplan"), _mod("refine")
+        kept, probs, given = S.head_size_keep(root, given) if action == "looked" else ([], [], given)
+        head = ([f"kept as drawn: {', '.join(kept)}."] if kept else []) + probs
+        if probs or (kept and not given):
+            return ToolResult(_lines(head + ([f"Not taken yet: {', '.join(given)}; answer them again."]
+                                             if given else [])), not probs)
+        if head:
+            # the rest are answered as ever, after the line naming what was kept
+            res = story(project, action, answers=given)
+            return ToolResult("\n".join(head + [str(res)]), res.ok)
         if action == "seen":
             text, ok = PP.seen(root, given)
             return ToolResult(text, ok)

@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -446,6 +447,27 @@ def test_an_object_named_only_in_words_is_refused_and_by_draws_a_thing_with_the_
     assert "a green park bench" in row["prompt"] and "alone, nothing else in the picture" not in row["prompt"]
     # the thing beside the person is shown as its own picture, never as a thing in the hands
     assert row["near_asset"] == "bench" and "hold_asset" not in row and "bench" in rep.missing
+
+
+def test_a_short_word_of_the_held_thing_names_it(stage):
+    script = plan()
+    script["things"]["goldcup"] = {"what": "a tall golden championship trophy cup with two handles"}
+    pic = ln(script, 5)["pictures"][0]
+    pic["does"] = "hoists the golden cup over his head with both hands"
+    pic["holds"] = "goldcup"
+    assert not any("cup" in e and "does" in e for e in direct(stage, script).errors)
+    # not held: the error names the thing it is, not a new one to add
+    del pic["holds"]
+    e = errors(stage, script, '"golden cup"')
+    assert 'the thing "goldcup"' in e and 'write "holds": "goldcup"' in e.lower() and '"cup": {"what"' not in e
+
+
+def test_another_cup_or_a_word_inside_a_thing_s_name_is_not_that_thing():
+    things = {"goldcup": SimpleNamespace(what="a tall golden championship trophy cup"),
+              "pennant": SimpleNamespace(what="a red felt pennant")}
+    assert P._same_thing(things, "golden cup", "cup") == "goldcup" and P._same_thing(things, "cup", "cup") == "goldcup"
+    assert P._same_thing(things, "paper cup", "cup") is None
+    assert P._same_thing(things, "pen", "pen") is None
 
 
 def test_arms_over_the_head_drop_the_hands_below_the_head_clause():
@@ -1019,3 +1041,21 @@ def test_a_thing_goes_on_the_persons_left_when_only_that_keeps_the_head_off_a_bu
     assert got["ann"] > 0.6 and "s1" in st.turned
     at = st._thing_at("coins", got["ann"], -1)
     assert at < got["ann"] - st._room("coins") + 1e-9 and at >= b.profile.safe.x / b.W + 0.1
+
+
+def test_a_share_just_over_the_cap_never_reads_as_the_cap():
+    assert P.over_share(0.4043, 0.40) == "40.5%" and P.over_share(0.40001, 0.40) == "40.1%"
+    assert P.over_share(0.42, 0.40) == "42%"
+
+
+def test_a_picture_held_through_the_pause_after_its_line_is_told_the_word_to_split_on(stage):
+    from test_story import voice
+    script = plan()
+    lines = [("Ann holds up the key.", 0.0, 2.4), ("Years ago Ann was a baker with a dream.", 2.6, 5.4),
+             ("She asks Bob for the key to the shop.", 5.6, 7.6),
+             ("But Bob says no and blocks the door.", 7.8, 10.6), ("So she waits outside all night.", 10.8, 13.2),
+             ("Then Bob gives her the key at dawn.", 13.4, 16.4), ("Ann opens the shop and cheers.", 16.6, 17.8),
+             ("The street smells of bread again.", 22.0, 23.6)]
+    voice(stage, lines)
+    e = errors(stage, script, "line 7 picture")
+    assert "is on screen" in e and '"on": "' in e, e

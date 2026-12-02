@@ -52,7 +52,9 @@ the tool draws again and shows before and after for you to pick; after the first
 picture beside its line and plan: answer per sheet with a picture id) and the weakest moments, changed before the
 next render. Answers that do not point at an id, or are the same for every row, are refused. What code can measure
 (clothes colour, see-through or doubled drawings, a thing's size against people) it mends (originals kept, `"undo"`
-puts one back), draws again, or asks about by name; a pick never undoes a measured fault. A long comparison comes in
+puts one back), draws again, or asks about by name; a pick never undoes a measured fault. A drawing whose head
+reads far off the person's size makes render wait: draw it again once with the call the refusal gives, or answer
+`story(project, "looked", answers={"<id>": "keep: <why>"})`. A long comparison comes in
 parts of six sheets. The director also does some things itself, so do not write them by hand: a mark of the
 right kind or a number card on cue words the screenplay left bare, two people framed close as a two-shot, a cut in
 on someone held small beside a tall thing, and a slow push-in on a long shot. A bubble or a stamp it can only offer:

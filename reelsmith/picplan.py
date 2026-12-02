@@ -458,6 +458,23 @@ def _who_names(d) -> dict[str, list[str]]:
     return {cid: [cid, *(w for w in [c.name, *c.aka] if w)] for cid, c in d.script.cast.items()}
 
 
+def _same_thing(things: dict, obj: str, head: str) -> str | None:
+    """The thing of things an object in words is: its last word ends a part of the thing's id ("cup" of "goldcup",
+    never "pen" of "pennant") or is a word of its description, and its other words are there too ("a paper cup" is
+    not "a golden trophy cup")."""
+    b = _bare(head)
+    if len(b) < 3:
+        return None
+    mods = [_bare(w) for w in obj.split() if w != "of" and w not in STOP][:-1]
+    for tid, x in things.items():
+        parts = tid.split("_")
+        words = {_bare(w) for w in re.findall(r"[a-z]+", (x.what or "").lower())}
+        if (any(k.endswith(b) for k in parts) or b in words) and \
+                all(w in words or any(w in k for k in parts) for w in mods):
+            return tid
+    return None
+
+
 def _what_is_drawn(d, at: str, p, place: str | None) -> None:
     """A picture's words draw only the person, the things of things it names and the place: an object named only in
     words, a thing of things not given in "holds" or "by", or a hold on someone drawn alone is refused with the fix."""
@@ -475,10 +492,19 @@ def _what_is_drawn(d, at: str, p, place: str | None) -> None:
     rows = [(p.who, p.does, p.holds)] + ([(p.with_.who, p.with_.does, p.with_.holds)] if p.with_ else [])
     used = {p.holds, p.by, p.thing, p.with_.holds if p.with_ else None} - {None}
     used_what = " ".join((sc.things[t].what or "") for t in used if t in sc.things).lower()
+    for t in used & set(sc.things):
+        # "the cup" of a held "goldcup" ("a golden trophy cup"): short words of the held thing name it too
+        allowed |= set(re.findall(r"[a-z]{3,}", (sc.things[t].what or "").lower())) - STOP
     for who, text, _ in rows:
         for obj in objects(text, allowed, frozenset(w for t in sc.things for w in t.split("_"))):
             head = [w for w in obj.split() if w != "of"][-1]
             tid = re.sub(r"[^a-z0-9]+", "_", head)[:20].strip("_") or "thing"
+            same = _same_thing(sc.things, obj, head)
+            if same:
+                d.err(f'{at} "does" names "{obj}": that is the thing "{same}" of things, which this picture does not '
+                      f'draw. Write "holds": "{same}" (in the hands) or "by": "{same}" (drawn with the person), or '
+                      f'write "does" without it.')
+                continue
             d.err(f'{at} "does" names "{obj}", which is not in things: everything drawn besides the people is a '
                   'thing of things, so it looks the same in every drawing. Either write "does" without it (the body '
                   f'and hands, and only the things of things), or, if the picture needs it, add "{tid}": {{"what": '
@@ -601,6 +627,10 @@ def check(d) -> None:
                 w = _word_near(d, p.n, at, at - 0.6, min(at + 0.6, end - 0.6), words)
                 if w:
                     words.append(w)
+            if not words:
+                # held on past its line's end (a pause): the latest word of the line that leaves it PIC_MIN
+                w = _word_near(d, p.n, end, p.t0 + PIC_MIN, end)
+                words += [w] if w else []
             on = " and ".join(f'"on": "{w}"' for w in words)
             many = "a picture" if need == 1 else f"{need} pictures"
             d.err(f'{p.place} ("{p.does[:50]}") is on screen {_shown(held)} s ({p.t0:.1f}-{p.t1:.1f} s): a picture '
@@ -823,8 +853,14 @@ def _split(d, top: str, held: float, film: float, ends: list[float]) -> str:
         rows.append(f'lines {_runs(take)} in another place ("{new}": {{"what": "<another room, the street outside, a '
                     f'shop: {PLACE_PARTS} or more things in it, unlike {top}>"}} in sets; write "where": "{new}" on '
                     + ", ".join(p.place for p in marks) + ")")
-    return (f'"{top}" is the place of {held / film:.0%} of the film ({held:.0f} s, lines {_runs(ns)}); one place holds '
+    return (f'"{top}" is the place of {over_share(held / film, PLACE_SHARE)} of the film ({held:.0f} s, lines '
+            f"{_runs(ns)}); one place holds "
             f"at most {PLACE_SHARE:.0%}. Show " + "; and ".join(rows) + f". That leaves {top} at {left:.0%}.")
+
+
+def over_share(x: float, cap: float) -> str:
+    """A share over `cap`, never printed as `cap` itself ("40.4%", not "40%" against at most 40%)."""
+    return f"{x:.0%}" if round(100 * x) > round(100 * cap) else f"{math.ceil(1000 * x) / 10:.1f}%"
 
 
 def _looks(d) -> None:
@@ -861,7 +897,7 @@ def _looks(d) -> None:
 KINDS = (    # (kind, words that mark it): the plan's shape first, then pictures, then details
     ("place", ("is the place of", "describe the same place", "too thin to draw", "has no pictures")),
     ("story", ("but no picture of it shows", "repeats the narration", '"who" has a', '"who" says')),
-    ("drawn", ("which is not in things", "does not draw it", "holds on to")),
+    ("drawn", ("which is not in things", "does not draw it", "this picture does not draw", "holds on to")),
     ("vague", ("shows nothing the viewer can see",)),
     ("hold", ("is on screen", "same as the picture before")),
 )

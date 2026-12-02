@@ -343,7 +343,10 @@ shows (six) is asked in parts: each part names its sheets and only its rows; `we
 Before the sheets are made, code measures what eyes pass over: each person's clothes colour against their words
 (`who`) or, without a colour there, their model sheet, in every pose, pair and group drawing; clothes or a face left
 see-through; a drawing half see-through in patches (a doubled or faded cap, ghost hair); and a thing drawn with two
-or more people at another size against their heads than in its other drawings. The tool mends in the file only what
+or more people at another size against their heads than in its other drawings; a second face in a drawing of one
+person (a head drawn again over a bar, behind a shoulder); black reads as the drawing's lines, so a person in
+black alone is not measured, and one in black with another colour is measured by that colour (or the white or grey
+shirt under a black jacket). The tool mends in the file only what
 it is sure of: clothes left paper white or grey on a person holding nothing, and see-through clothes on a person
 holding nothing (a held pane of glass or frame is clear by design). Each original is kept in `build/refine/mended`,
 shown beside its mend on `mended_sheet.png`, and put back with `"undo": {"<id>": "<what the mend broke>"}`. A
@@ -353,7 +356,15 @@ back and the drawing is drawn again instead. When a model sheet and most of its 
 words say another, the result says so once and nothing is repainted: the film is consistent, and changing the words
 or drawing again both draw that person's sheet and every drawing again. Doubled drawings
 and a thing at the wrong size are drawn again with the tool's fix whatever the answers say, and come back on the pick
-sheet like the weakest.
+sheet like the weakest. A pose whose head reads far off the person's size in their other drawings (arms and a cup
+raised over it make the drawing tall) is sized by its height, and render waits until it is drawn again once with the
+fix the result gives, or answered `story(p, "looked", answers={"<id>": "keep: <why>"})`; a redraw still off is
+sized by its height without another ask. Only an answer starting with "keep" is taken that way: "ok: ..." or what is
+wrong goes on to the drawing's own question. A thing held up over the head (the head starts well down the drawing)
+keeps the drawing's top under the safe top at the person's head size, smaller if it must; a shot of that person frames
+the thing whole, pulling back if it has to. A thing held at the chest never shrinks the person. Marks by a head
+(gloom, a question, an idea, sparkles...) keep clear of it in every shot: lifted over it, moved beside it or drawn
+smaller, else left out with a warning; a mark that a cut or a new pose would catch in its last moment ends there.
 - `weakest`: the weakest drawings of the film (three from twelve drawings, fewer in a small film), each with what is
   wrong and how it should be drawn.
 

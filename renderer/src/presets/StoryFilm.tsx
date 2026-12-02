@@ -351,7 +351,7 @@ function Mark({ m, sc, c, at }: { m: StoryMark; sc: StoryScene; c: Ctx; at: numb
     case "tears": return <Tears {...k} size={r * 0.26} />;
     case "hearts": return <Hearts {...k} size={r * 0.37} />;
     case "idea": return <IdeaBulb {...k} size={r} />;
-    case "gloom": return <GloomLines {...k} size={r * 1.4} />;
+    case "gloom": return <GloomLines {...k} size={r * 1.4} reach={m.reach ?? undefined} />;
     case "dizzy": return <DizzyStars {...k} size={r * 1.7} />;
     case "zzz": return <Zzz {...k} size={r * 0.46} />;
     case "music": return <MusicNotes {...k} size={r * 0.5} />;

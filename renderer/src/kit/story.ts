@@ -169,4 +169,6 @@ export type StoryMark = {
   /** a size reference, px */
   r: number;
   area: boolean;
+  /** how far a gloom cloud's rain falls, px (it stops over the head) */
+  reach?: number;
 };

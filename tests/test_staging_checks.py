@@ -50,7 +50,7 @@ def test_a_mark_a_close_shot_puts_off_screen_goes_to_the_head_s_other_side_or_is
     assert out["marks"][0]["x"] == 700.0 and not b.rep.warnings       # 900 lands at 1060, past the edge: mirrored
     b, out = _build([{"t": 0.0, "x": 800.0, "y": 760.0, "z": 9.0}], [dict(mark)])
     b._marks_seen(out)
-    assert out["marks"] == [] and "lies off screen" in b.rep.warnings[0]
+    assert out["marks"] == [] and "has no room on screen" in b.rep.warnings[0]
     b, out = _build([{"t": 0.0, "x": 540.0, "y": 960.0, "z": 1.0}], [dict(mark)])
     b._marks_seen(out)
     assert out["marks"][0]["x"] == 900.0                               # on screen wide: left where it is

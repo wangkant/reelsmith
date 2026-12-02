@@ -253,7 +253,94 @@ def test_a_head_misread_is_sized_by_height_and_a_thing_beside_never_sets_the_hea
     b.picture = pics.get
     assert abs(b.head_ref("ann") - b.head_share(pics["ann_a"])) < 1e-9
     assert 0.5 <= b.pose_k("ann", "by") < 0.55
-    assert b.pose_k("ann", "odd") == 1.0 and "is sized by its height" in b.rep.warnings[0]
+    assert b.pose_k("ann", "odd") == 1.0 and list(b.rep.head_off) == ["ann_odd"] and b.rep.head_off["ann_odd"] > 3
+
+
+def held_build(pics: dict, holds: dict) -> S.Build:
+    b = S.Build.__new__(S.Build)
+    b.rep = S.Report()
+    b.story = SimpleNamespace(cast={"ann": person(["a", "b", *holds], holds=holds)})
+    b.picture = pics.get
+    b.floor, b.fig_h = 1600.0, 800.0
+    b.profile = SimpleNamespace(safe=SimpleNamespace(y=500.0))
+    return b
+
+
+UPRIGHT = {"w": 100, "h": 300, "headbox": (0.3, 0.0, 0.7, 0.133), "inset": None}
+
+
+def test_a_thing_held_at_the_chest_keeps_the_person_s_head_size():
+    # the head at the top of the drawing: nothing is held over it, so nothing caps its size
+    pics = {"ann_a": UPRIGHT, "ann_b": UPRIGHT,
+            "ann_board": {"w": 100, "h": 300, "headbox": (0.36667, 0.03, 0.63333, 0.11889), "inset": None}}
+    b = held_build(pics, {"board": "board"})
+    assert not b.held_over("ann", "board")
+    # 1.5x runs past the safe top, but with nothing held over the head the frame takes care of it, not a cap
+    assert abs(b.pose_k("ann", "board") - 1.5) < 0.01 and not b.rep.head_off
+
+
+def test_a_thing_held_over_the_head_is_kept_under_the_safe_top_by_the_drawing_s_own_top():
+    pics = {"ann_a": UPRIGHT, "ann_b": UPRIGHT,
+            "ann_up": {"w": 100, "h": 300, "headbox": (0.4, 0.3, 0.6, 0.36667), "inset": (0, 30)}}
+    b = held_build(pics, {"up": "cup"})
+    assert b.held_over("ann", "up")
+    # the floor to the safe top is 1100 px; the drawing above its foot inset is 0.9 of its height at 800 px a figure
+    assert abs(b.pose_k("ann", "up") - 1100 / (0.9 * 800)) < 0.01
+    # its head says 2x: over the cap by more than HOLD_FIT, so it is asked to be drawn again, in words that say so
+    assert b.rep.head_off == {"ann_up": 2.0} and b.rep.held == {"ann_up"}
+    assert "what the hands hold up stays on screen" in S.head_size_ask("ann_up", 2.0, held=True)
+    assert "sized by its height" in S.head_size_ask("ann_up", 2.0)
+
+
+def still(path: Path, head_y: int, colour=(200, 60, 50, 255)) -> None:
+    """A cut-out of a head over a body: where the head is, and the body's colour."""
+    im = Image.new("RGBA", (200, 400), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse([50, head_y, 150, head_y + 100], fill=(250, 250, 250, 255), outline=INK, width=4)
+    d.rectangle([70, head_y + 104, 130, 396], fill=colour, outline=INK, width=4)
+    im.save(path)
+
+
+def test_an_off_size_pose_is_drawn_again_once_or_kept_before_render(tmp_path):
+    still(tmp_path / "ann_up.png", 4)
+    assets = {"ann_up": {"path": "ann_up.png", "kind": "image"}}
+    due = S.head_size_due(tmp_path, {"ann_up": 1.8}, assets)
+    assert due == {"ann_up": 1.8}
+    ask = S.head_size_ask("ann_up", 1.8)
+    assert 'draw_many(p, [{"id": "ann_up", "fix": "arms raised over the head leave the head the same size' in ask
+    assert '"keep: <why>"' in ask and ask.endswith(S.HEAD_ASK_END) and "1.8x smaller" in ask
+    assert "2.5x bigger" in S.head_size_ask("ann_up", 0.4)
+    # asked again until drawn again; one redraw is all, then it is sized by its height without a word
+    assert S.head_size_due(tmp_path, {"ann_up": 1.8}, assets) == {"ann_up": 1.8}
+    still(tmp_path / "ann_up.png", 60)
+    assert S.head_size_due(tmp_path, {"ann_up": 1.7}, assets) == {}
+    assert S.head_size_due(tmp_path, {"ann_up": 1.7}, assets) == {}
+    # or kept with a reason
+    still(tmp_path / "ann_hi.png", 4)
+    assets["ann_hi"] = {"path": "ann_hi.png", "kind": "image"}
+    assert S.head_size_due(tmp_path, {"ann_hi": 2.6}, assets) == {"ann_hi": 2.6}
+    kept, probs, rest = S.head_size_keep(tmp_path, {"ann_hi": "keep it", "3": "nothing: x"})
+    assert kept == [] and 'answer "keep: <why it is right as it is>"' in probs[0] and rest == {"3": "nothing: x"}
+    kept, probs, rest = S.head_size_keep(tmp_path, {"ann_hi": "keep: she stands on a chair, so she is taller"})
+    assert kept == ["ann_hi"] and not probs and not rest
+    assert S.head_size_due(tmp_path, {"ann_hi": 2.6}, assets) == {}
+
+
+def test_a_drawing_mended_by_the_tool_is_still_owed_its_redraw(tmp_path):
+    still(tmp_path / "ann_up.png", 4)
+    assets = {"ann_up": {"path": "ann_up.png", "kind": "image"}}
+    assert S.head_size_due(tmp_path, {"ann_up": 1.8}, assets) == {"ann_up": 1.8}
+    # clothes repainted in place: the file changes, the drawing does not
+    still(tmp_path / "ann_up.png", 4, colour=(60, 90, 200, 255))
+    assert S.head_size_due(tmp_path, {"ann_up": 1.8}, assets) == {"ann_up": 1.8}
+
+
+def test_only_a_keep_answer_is_taken_for_an_off_size_drawing_and_the_rest_go_on(tmp_path):
+    still(tmp_path / "ann_up.png", 4)
+    S.head_size_due(tmp_path, {"ann_up": 1.8}, {"ann_up": {"path": "ann_up.png", "kind": "image"}})
+    for said in ("ok: she holds the cup up", "the cup is cut off at the top of the frame", "keeps the cup high"):
+        kept, probs, rest = S.head_size_keep(tmp_path, {"ann_up": said})
+        assert (kept, probs, rest) == ([], [], {"ann_up": said})
 
 
 def test_a_person_who_changes_size_in_one_place_is_named():
@@ -527,3 +614,35 @@ def test_a_plate_with_plain_sides_is_drawn_again_with_its_sides_filled(tmp_path)
     assert DR._sides(full, 0.64) >= DR.PLATE_RULE["sides"] > DR._sides(plain, 0.64)
     problem = DR.plate_problem({"floor": 1, "back": 1, "sides": DR._sides(plain, 0.64)}, DR.PLATE_RULE)
     assert "sides of the place are sparse" in problem and DR.plate_fix(problem) == DR.PLATE_SIDES
+
+
+def test_render_waits_for_an_off_size_pose_and_a_keep_answer_lets_it_go(tmp_path, monkeypatch):
+    from reelsmith import tools as T
+    (tmp_path / "project.json").write_text('{"version": 1, "assets": {}, "tracks": []}', encoding="utf-8")
+    (tmp_path / "ann_up.png").write_bytes(b"x")
+    S.head_size_due(tmp_path, {"ann_up": 1.9}, {"ann_up": {"path": "ann_up.png", "kind": "image"}})
+    monkeypatch.setattr(S, "head_size_wait", lambda root: "Not rendered: " + S.head_size_ask("ann_up", 1.9))
+    res = T.render(str(tmp_path))
+    assert not res.ok and 'draw_many(p, [{"id": "ann_up"' in str(res)
+    res = T.story(str(tmp_path), "looked", answers={"ann_up": "keep: she stands on a crate in this one"})
+    assert res.ok and "kept as drawn: ann_up" in str(res)
+    assert S.head_size_state(tmp_path)["ann_up"]["keep"] == "she stands on a crate in this one"
+
+
+def test_a_shot_of_a_thing_held_over_the_head_shows_it_whole_under_the_safe_top():
+    b = S.Build.__new__(S.Build)
+    b.W, b.H = 1080.0, 1920.0
+    b.profile = SimpleNamespace(safe=SimpleNamespace(y=150.0))
+    b.held_over = lambda cast, pose: True
+    b._state = lambda p, t: {"pose": "up"}
+    hb = (490.0, 690.0, 590.0, 790.0)
+    for top in (400.0, 100.0):
+        b.fig_at = lambda p, t, top=top: {"top": top}
+        y, z = b._held_top({"cast": "ann"}, 1.0, hb, 960.0, 2.13)
+        half = b.H / (2 * z)
+        # the thing's top under the safe top, the head inside the frame's upper part
+        assert (top - (y - half)) * z >= 150 - 1 and hb[3] <= y - half + 2 * half * S.THING_TOP_HEAD + 1
+        assert (z == 2.13) == (top == 400.0)
+    # a pose holding nothing up keeps the frame
+    b.held_over = lambda cast, pose: False
+    assert b._held_top({"cast": "ann"}, 1.0, hb, 960.0, 2.13) == (960.0, 2.13)

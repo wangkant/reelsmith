@@ -353,3 +353,133 @@ def test_a_mend_that_loses_the_head_is_put_back_and_drawn_again(tmp_path, monkey
     assert mended == {} and list(measured) == ["boss_points"]
     assert (root / "assets" / "boss_points.png").read_bytes() == old
     assert not (root / F.MENDED / "boss_points.png").exists()
+
+
+# ------------------------------------------------------------------ a second head
+def stick(d, x, y, r, body=True, face=WHITE):
+    """A hollow-faced stick person: a paper disc with two dot eyes and a mouth, a body and legs below."""
+    d.ellipse([x - r, y, x + r, y + 2 * r], fill=face, outline=INK, width=6)
+    for s in (-1, 1):
+        d.ellipse([x + s * 0.4 * r - 6, y + 0.8 * r - 6, x + s * 0.4 * r + 6, y + 0.8 * r + 6], fill=INK)
+    d.line([(x - 0.3 * r, y + 1.4 * r), (x + 0.3 * r, y + 1.4 * r)], fill=INK, width=5)
+    if not body:
+        return
+    d.rectangle([x - 0.9 * r, y + 2.3 * r, x + 0.9 * r, y + 5 * r], fill=RED, outline=INK, width=6)
+    for s in (-1, 1):
+        d.line([(x + s * 0.5 * r, y + 5 * r), (x + s * 0.6 * r, y + 7.5 * r)], fill=INK, width=8)
+
+
+def extras(path, *what):
+    im = Image.new("RGBA", (600, 1100), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    stick(d, 300, 330, 100)
+    for kind in what:
+        if kind == "head":                  # a second face above the bar, as a bad bench press drawing had
+            stick(d, 300, 60, 85, body=False)
+        elif kind == "ball":
+            d.ellipse([440, 700, 580, 840], fill=ORANGE, outline=INK, width=6)
+            d.line([(510, 700), (510, 840)], fill=INK, width=4)
+        elif kind == "plates":              # paper-white plates with a hole: round, no eyes
+            for x in (40, 450):
+                d.ellipse([x, 120, x + 120, 240], fill=WHITE, outline=INK, width=6)
+                d.ellipse([x + 52, 172, x + 68, 188], fill=INK)
+        elif kind == "clock":               # a white face with twelve ticks and two hands
+            import math
+            d.ellipse([20, 20, 200, 200], fill=WHITE, outline=INK, width=6)
+            for k in range(12):
+                a = k * math.pi / 6
+                d.ellipse([110 + 70 * math.cos(a) - 5, 110 + 70 * math.sin(a) - 5, 110 + 70 * math.cos(a) + 5,
+                           110 + 70 * math.sin(a) + 5], fill=INK)
+            d.line([(110, 110), (110, 60)], fill=INK, width=5)
+    im.save(path)
+    return path
+
+
+def test_a_second_head_in_a_one_person_drawing_is_measured_and_drawn_again(tmp_path):
+    assert M.heads(extras(tmp_path / "one.png")) == 1
+    assert M.heads(extras(tmp_path / "things.png", "ball", "plates", "clock")) == 1
+    two = extras(tmp_path / "lead_lifts.png", "head")
+    assert M.heads(two) == 2
+    story = {"cast": {"lead": {"who": "a lifter in a red vest", "poses": ["lifts"]}}}
+    found = M.findings(story, lambda aid: {"lead_lifts": two}.get(aid))
+    assert "2 faces drawn for 1 person" in found["lead_lifts"]["what"] and "one head only" in found["lead_lifts"]["fix"]
+    # no mend: code cannot take a head out, so it is drawn again
+    assert "mend" not in found["lead_lifts"] and "ask" not in found["lead_lifts"]
+
+
+def test_a_drawing_with_a_second_head_is_drawn_again_and_never_picked(tmp_path):
+    root = tmp_path / "film"
+    (root / "assets").mkdir(parents=True)
+    extras(root / "assets" / "lead_lifts.png", "head")
+    assets = {"lead_lifts": {"kind": "image", "path": "assets/lead_lifts.png"}}
+    (root / "project.json").write_text(json.dumps({"version": 1, "assets": assets, "tracks": []}), encoding="utf-8")
+    story = {"cast": {"lead": {"who": "a lifter in a red vest", "poses": ["lifts"]}}}
+    _, measured, _, _ = F.measure_drawings(root, story)
+    assert "a second head" in measured["lead_lifts"]["what"]
+    # the before/after pick holds a new drawing with a second head to "before"
+    assert "a second head" in F._measure_now(root, story, {"lead_lifts"})["lead_lifts"]
+
+
+def test_a_cup_raised_over_the_head_is_never_taken_for_the_head(tmp_path, monkeypatch):
+    import importlib
+    Dr = importlib.import_module("reelsmith.providers.draw")
+    im = Image.new("RGBA", (600, 1100), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    stick(d, 300, 330, 100)
+    gold = (236, 170, 40, 255)
+    d.ellipse([200, 20, 400, 200], fill=gold, outline=INK, width=6)          # the bowl
+    d.rectangle([285, 190, 315, 250], fill=gold, outline=INK, width=4)       # the stem: a neck
+    d.rectangle([240, 245, 360, 280], fill=INK)                              # the foot
+    for s in (-1, 1):
+        d.line([(300 + s * 90, 560), (300 + s * 120, 200)], fill=INK, width=10)
+    im.save(tmp_path / "up.png")
+    head = Dr.head_of(tmp_path / "up.png")
+    assert head is not None and 0.28 <= head[1] <= 0.33, head
+    # with no colour test the cup reads as the head
+    Dr._HEADS.clear()
+    monkeypatch.setattr(Dr, "HEAD_COLOUR", 2.0)
+    assert Dr.head_of(tmp_path / "up.png")[1] < 0.05
+
+
+def test_black_clothes_are_never_measured_as_the_tie_or_shirt_on_them(tmp_path):
+    path = lone(tmp_path / "coach_claps.png", (30, 30, 30, 255))
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        ImageDraw.Draw(im).rectangle([235, 300, 265, 520], fill=RED, outline=INK, width=3)     # a red tie
+        im.save(path)
+    story = {"cast": {"coach": {"who": "a coach with a grey moustache, a black suit jacket", "poses": ["claps"]}}}
+    assert M.findings(story, lambda aid: {"coach_claps": path}.get(aid)) == {}
+
+
+def test_black_worn_with_another_colour_is_measured_by_that_colour(tmp_path):
+    green = lone(tmp_path / "coach_green.png", (60, 150, 70, 255))
+    story = {"cast": {"coach": {"who": "a coach in a black jacket over a red shirt", "poses": ["green"]}}}
+    found = M.findings(story, lambda aid: {"coach_green": green}.get(aid))
+    assert "coach_green" in found
+    # the red shirt, or the white one under a black jacket, fits
+    red = lone(tmp_path / "coach_red.png", RED)
+    story["cast"]["coach"]["poses"] = ["red"]
+    assert M.findings(story, lambda aid: {"coach_red": red}.get(aid)) == {}
+    assert M._not_black(["black", "red"]) == ["red", "white", "grey"] and M._not_black(["black"]) == []
+
+
+def test_a_tan_or_brown_face_is_the_head_though_it_is_strong_colour(tmp_path):
+    import importlib
+    Dr = importlib.import_module("reelsmith.providers.draw")
+    for skin in ((198, 134, 66, 255), (141, 85, 36, 255)):
+        im = Image.new("RGBA", (600, 1100), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        stick(d, 300, 330, 100, face=skin)
+        im.save(tmp_path / "tan.png")
+        Dr._HEADS.clear()
+        head = Dr.head_of(tmp_path / "tan.png")
+        assert head is not None and 0.28 <= head[1] <= 0.33, head
+    # with no eyes looked for, the strong colour hides the face
+    Dr._HEADS.clear()
+    real = Dr._eyed
+    Dr._eyed = lambda *a: False
+    try:
+        head = Dr.head_of(tmp_path / "tan.png")
+    finally:
+        Dr._eyed = real
+    assert head is None or head[1] > 0.33
