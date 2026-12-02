@@ -130,6 +130,8 @@ export type StoryItem = {
   leave_by: "poof" | "shrink" | "cut" | "off_left" | "off_right" | "none";
   /** its own picture shown inside a drawn thought bubble */
   frame?: "bubble";
+  /** the thinker's head, canvas px: where the bubble's trail points */
+  aim?: [number, number];
 };
 
 export type StoryWord = {

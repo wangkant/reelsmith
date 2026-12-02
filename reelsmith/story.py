@@ -1691,6 +1691,19 @@ class Build:
         b = self._state(p, t)
         return self.figure(p["cast"], b["pose"], self.x_at(p, t), b["flip"], p["size"])
 
+    def _over_head(self, people: dict, x: float, t: float, w: float, h: float,
+                   framed: bool) -> tuple[float, tuple[float, float] | None]:
+        """A thought bubble's bottom, its trail ending by the head of the nearest person on stage, the cloud kept
+        inside the safe area; and that head's middle, which the trail points at."""
+        near = [p for p in people.values()
+                if p["on"] - 1e-6 <= t < (p["off"] if p["off"] is not None else p.get("exit_t", math.inf))]
+        if not near:
+            return self.floor - float(self.stage["levels"]["waist"]) * self.H, None
+        box = self.fig_at(min(near, key=lambda p: abs(self.x_at(p, t) - x)), t)["headbox"]
+        _, above, below = frame_reach(w, h) if framed else (0.0, 0.0, 0.0)
+        mid = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        return max(mid[1] - below, self.profile.safe.y + h + above), mid
+
     # ---------------------------------------------------------- things
     def _things(self, n: int, sc: Scene, people: dict) -> None:
         name = f"scene {sc.id}"
@@ -1742,8 +1755,17 @@ class Build:
                 x = self.slot_x(th.at if th.at is not None else "middle", place)
                 if x is None:
                     continue
+                aim = None
                 if th.y is not None:
                     y = th.y * self.H + h / 2       # a spot of the plate: its middle at that height
+                elif th.level == "head" and (prop.frame == "bubble" or prop.bubble) and people:
+                    y, aim = self._over_head(people, x, t, w, h, prop.frame == "bubble")
+                    # the cloud round the picture stays inside the safe width, as its top does
+                    side = frame_reach(w, h)[0] if prop.frame == "bubble" else 0.0
+                    safe = self.profile.safe
+                    lo, hi = safe.x + w / 2 + side, safe.x + safe.w - w / 2 - side
+                    if lo <= hi:
+                        x = min(max(x, lo), hi)
                 elif holder is not None and th.level is None:
                     x, y = self._held(holder, w, h)
                 else:
@@ -1769,6 +1791,7 @@ class Build:
                     th.level or ("hand" if holder is not None else "floor")
                 for j, (sx, sy) in enumerate(spots):
                     it = self._item(th.prop, aid, w, h, sx, sy, t + j * step, by, level, len(items))
+                    it["aim"] = aim
                     it["pile"] = th.arrange if th.do == "pile" else None
                     it["place"] = place
                     it["holder"] = th.from_ if holder is not None and th.level is None else None
@@ -3639,7 +3662,8 @@ class Build:
                                 for m in it["moves"]],
                       "leave_at": T(it["leave"]) if it["leave"] is not None else None,
                       "leave_by": it["leave_by"] or "none",
-                      **({"frame": "bubble"} if getattr(self.story.props.get(it["prop"]), "frame", None) else {})}
+                      **({"frame": "bubble"} if getattr(self.story.props.get(it["prop"]), "frame", None) else {}),
+                      **({"aim": [_r(v) for v in it["aim"]]} if it.get("aim") else {})}
                      for it in out["items"]]
             words = []
             for w in out["words"]:

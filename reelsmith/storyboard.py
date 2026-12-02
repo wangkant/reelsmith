@@ -12,9 +12,10 @@ from dataclasses import dataclass, field
 from . import cues as C
 from . import story as S
 
-# calibrated on a good film's plan (12 lines, 57 s): the lead alone at most 16 s at a stretch, one person with one
-# thing in one place at most 4 times, a mark, bubble, card or stamp on 7 of 12 lines, an ending of its own
-ALONE_MAX_S = 20.0
+# calibrated on a good film's plan (12 lines, 57 s): the lead alone at most 10 s at a stretch (a bubble of someone
+# keeps them company), one person with one thing in one place at most 4 times, a mark, bubble, card or stamp on 7 of
+# 12 lines, an ending of its own
+ALONE_MAX_S = 12.0
 QUIET_S = 12.0                  # the longest a good film goes without a bubble, mark, card or stamp
 SAME_MAX = 4
 WORDS_ALIKE = 0.6
@@ -110,6 +111,7 @@ class Measured:
     pictures: int
     alone_s: float              # the longest stretch of the lead alone
     alone_from: tuple[int, int] = (0, 0)
+    lone: float = 0.0           # share of the film the lead is seen alone
     shared: float = 0.0         # pictures with two people, a group, or one acting on another
     same_most: int = 0          # pictures of one person with one thing in one place
     inner_lines: int = 0
@@ -120,7 +122,7 @@ class Measured:
     suggest: list[str] = field(default_factory=list)   # bubbles and stamps only the screenplay can fill, not asked
 
     def numbers(self) -> dict:
-        return {"lead_alone_s": round(self.alone_s, 1), "alone_lines": list(self.alone_from), "film_s": round(self.film,
+        return {"lead_alone_s": round(self.alone_s, 1), "alone_lines": list(self.alone_from), "lone_share": round(self.lone, 2), "film_s": round(self.film,
                 1), "pictures": self.pictures, "shared": round(self.shared, 2), "same_most": self.same_most,
                 "inner_lines": f"{self.inner_lines}/{self.lines}", "ending_repeats": self.ending_repeats,
                 "empty_hands": round(self.empty_hands, 2),
@@ -145,7 +147,9 @@ def pictures(data: dict, lines=None) -> tuple[list[Pic], dict[int, S.Line]]:
     said = _spoken(data, lines)
     pics: list[Pic] = []
     where = None
-    ids = frozenset(t for t, v in (data.get("things") or {}).items() if isinstance(v, dict))
+    # what a bubble may show by its id: a thing, or one person of the cast
+    ids = frozenset([*(t for t, v in (data.get("things") or {}).items() if isinstance(v, dict)),
+                     *(c for c, v in (data.get("cast") or {}).items() if isinstance(v, dict) and not v.get("group"))])
     for ln in sorted((x for x in data.get("lines") or [] if isinstance(x, dict) and isinstance(x.get("n"), int)),
                      key=lambda x: x["n"]):
         v = said.get(ln["n"])
@@ -217,10 +221,30 @@ def _pic_of(pics: list[Pic], n: int, at: int) -> Pic | None:
 
 
 # ------------------------------------------------------------------ the lead alone
-def _runs(pics: list[Pic], lead: str, groups: set[str]) -> list[tuple[int, int, float]]:
+PERSON = re.compile(r"\b(?:man|men|woman|women|boy|girl|king|queen|wife|husband|son|daughter|mother|father|friend|"
+                    r"rival|crowd|people|soldiers?|police(?:man)?|officer|thief|painter|priest|teacher|master)\b|"
+                    r"[他她]们?|人|母亲|父亲|妈|爸|老师|国王|皇帝", re.I)
+
+
+def _company(p: Pic, names: dict[str, list[str]]) -> bool:
+    """Someone beside the lead: another person, or a bubble that shows a person (a cast id, a name, a person word)."""
+    if p.other:
+        return True
+    b = str(p.get("bubble") or "")
+    if b in names:
+        return b != p.who
+    if not b or b in p.things:
+        return False
+    return bool(PERSON.search(b)) or any(
+        S.occurrences(b, w) for cid, ns in names.items() if cid != p.who for w in ns)
+
+
+def _runs(pics: list[Pic], lead: str, groups: set[str],
+          names: dict[str, list[str]] | None = None) -> list[tuple[int, int, float]]:
     runs, start = [], None
+    names = names or {}
     for i, p in enumerate(pics + [None]):
-        lone = p is not None and p.who == lead and not p.other and lead not in groups
+        lone = p is not None and p.who == lead and not _company(p, names) and lead not in groups
         if lone and start is None:
             start = i
         elif not lone and start is not None:
@@ -229,18 +253,54 @@ def _runs(pics: list[Pic], lead: str, groups: set[str]) -> list[tuple[int, int, 
     return runs
 
 
+def _intro(data: dict, said: dict) -> dict[str, int]:
+    """The line whose narration first names each person (by `name` or `aka`, as the director checks it)."""
+    out: dict[str, int] = {}
+    for n in sorted(said):
+        for cid, c in (data.get("cast") or {}).items():
+            words = [w for w in [c.get("name"), *(c.get("aka") or [])] if isinstance(w, str) and w.strip()] \
+                if isinstance(c, dict) else []
+            if cid not in out and any(S.occurrences(said[n].text, w) for w in words):
+                out[cid] = n
+    return out
+
+
+def _may_join(data: dict, pics: list[Pic], said: dict, n: int, groups: set[str]) -> set[str]:
+    """Who may be on screen in line n, as the director allows it: not someone the narration names only later; a group
+    it never names once it was seen (an opening that shows a later moment does not count)."""
+    intro = _intro(data, said)
+    ahead = {ln.get("n") for ln in data.get("lines") or [] if isinstance(ln, dict) and ln.get("ahead")}
+    out = set()
+    for c in data.get("cast") or {}:
+        if c in intro:
+            ok = intro[c] <= n
+        else:
+            ok = c not in groups or any(c in (p.who, p.other) and p.n <= n and p.n not in ahead for p in pics)
+        if ok:
+            out.add(c)
+    return out
+
+
 def _other_for(data: dict, pics: list[Pic], said: dict, n: int, lead: str, groups: set[str]) -> str | None:
-    """Who comes into line n: someone its narration names, else the person seen nearest in time (a group last)."""
+    """Who comes into line n: someone its narration names, else the person seen nearest in time (a group last);
+    only someone the narration has introduced by then, else no one."""
     text = said[n].text if n in said else ""
     names = _names(data)
+    may = _may_join(data, pics, said, n, groups) - {lead}
     for cid, ns in names.items():
-        if cid != lead and cid not in groups and any(S.occurrences(text, w) for w in ns):
+        if cid in may and cid not in groups and any(S.occurrences(text, w) for w in ns):
             return cid
+    # someone of the lines either side, the nearest line first
+    for m in sorted({p.n for p in pics if abs(p.n - n) == 1}, key=lambda m: (m > n, m)):
+        for p in pics:
+            for w in (p.who, p.other):
+                if p.n == m and w in may and w not in groups:
+                    return w
     t = said[n].t0 if n in said else 0.0
     near: dict[str, tuple] = {}
     for p in pics:
         for w in (p.who, p.other):
-            if w and w != lead:
+            if w in may:
                 # someone already seen comes back before someone still to come
                 near[w] = min(near.get(w, (True, 1e9)), (p.t0 > t, abs(p.t0 - t)))
     people = sorted((w for w in near if w not in groups), key=near.get) or sorted(near, key=near.get)
@@ -262,7 +322,7 @@ def _free_word(text: str, after: int) -> str | None:
 
 def _alone(data, pics, said, lead, groups) -> tuple[list[Fault], tuple]:
     out, longest = [], (0.0, 0, 0)
-    for a, b, secs in _runs(pics, lead, groups):
+    for a, b, secs in _runs(pics, lead, groups, _names(data)):
         if secs > longest[0]:
             longest = (secs, pics[a].n, pics[b].n)
         if secs <= ALONE_MAX_S + 1e-6:
@@ -275,13 +335,15 @@ def _alone(data, pics, said, lead, groups) -> tuple[list[Fault], tuple]:
             if p.n not in named:
                 named.append(p.n)
         for n in named:
+            if _other_for(data, pics, said, n, lead, groups) is None:
+                continue                # nobody the narration has introduced yet can join
             out.append(Fault("alone", [n], _alone_text(data, pics, said, n, lead, groups, secs, pics[a].n,
                                                        pics[b].n)))
     return out, longest
 
 
 def _alone_text(data, pics, said, n, lead, groups, secs, first, last) -> str:
-    other = _other_for(data, pics, said, n, lead, groups) or "<another person of the cast>"
+    other = _other_for(data, pics, said, n, lead, groups)
     mine = [p for p in pics if p.n == n]
     head = (f'line {n}: {lead} is alone in every picture from line {first} to line {last} ({secs:.1f} s; a good film '
             f"keeps it under {ALONE_MAX_S:.0f} s: someone hands over, stops, watches or answers). ")
@@ -293,13 +355,28 @@ def _alone_text(data, pics, said, n, lead, groups, secs, first, last) -> str:
                        f"with {_row(mine[-1].raw)}; add after it: {_row(add)}")
     p = next((q for q in mine if not q.get("by") and not q.get("bubble") and q.who == lead), mine[0])
     after = {k: v for k, v in p.raw.items() if k not in ("by", "bubble", "stamp", "touch")}
-    if p.get("by"):
-        after["does"] = f"<what {lead} does facing {other}, without the {p.get('by')}>"
-    after["with"] = {"who": other, "does": f"<what {other} does to or with {lead}: hands him something, pulls him "
-                                           "back, watches, answers>"}
-    note = ' ("with" and "by" do not go together, so the "by" goes)' if p.get("by") else ""
-    return head + (f'Put {other} in picture {p.k} of line {n} with "with"{note}. Now: {_row(p.raw)} -> after: '
-                   f"{_row(after)}")
+    held, by = p.get("holds"), p.get("by")
+    does = str(p.get("does") or "").rstrip(" .")
+    if held:
+        # the two act on each other through what is already in the picture
+        after["does"] = f"holds the {held} out to {other}, {does}"[:160]
+        odoes = f"reaches for the {held} in {lead}'s hands, talking"
+    elif by:
+        after["does"] = f"turns from the {by} to answer {other}, one hand pointing back at it"
+        odoes = f"leans in beside {lead} and points at the {by}, talking"
+    else:
+        # the line's first act only: two acts joined with a turn to someone clash
+        first = re.split(r",\s*|\s+and\s+|\s+then\s+", does, maxsplit=1)[0] or does
+        after["does"] = f"{first}, turned to answer {other}"[:160]
+        odoes = f"leans in beside {lead}, talking and pointing"
+    after["with"] = {"who": other, "does": odoes}
+    note = ' ("with" and "by" do not go together, so the "by" goes)' if by else ""
+    why = ("its narration names them" if any(S.occurrences(said[n].text if n in said else "", w)
+                                             for w in _names(data).get(other, []))
+           else "they are in the pictures beside it" if any(abs(q.n - n) == 1 and other in (q.who, q.other)
+                                                            for q in pics) else "they are seen nearest in time")
+    return head + (f'Put {other} ({why}) in picture {p.k} of line {n} with "with", the two doing something to each '
+                   f"other{note}. Now: {_row(p.raw)} -> after, for example: {_row(after)}")
 
 
 # ------------------------------------------------------------------ one picture over and over
@@ -473,7 +550,12 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
         elsewhere = [q for q in pics if q.n == n and q is not p and q.get("mark") in INNER_MARKS]
         if fld.startswith("mark") and elsewhere:
             kind += f' (the {elsewhere[0].get("mark")} mark on picture {elsewhere[0].k} is not where "{word}" falls)'
-        if fld == "bubble":
+        minded = _minded(data, said[n].text, p.who, groups, _shown_things(data, pics)) if fld == "bubble" else []
+        if minded:
+            # the person or thing the line names is what is in mind: their own picture, nothing new drawn
+            after["bubble"] = minded[0]
+            add = f'"bubble": "{minded[0]}" (the {minded[0]} the line names, its own picture in the bubble)'
+        elif fld == "bubble":
             after["bubble"] = f"<what {p.who} pictures here, drawn small: a person or a thing>"
             add = '"bubble": "<what is thought or said, drawn: a person or a thing>"'
         elif fld == "card":
@@ -596,6 +678,11 @@ def _hands(data, pics, said, groups, taken: set) -> tuple[list[Fault], float]:
     picks: list[tuple[Pic, str]] = []
     for p in sorted(empty, key=lambda q: (bool(q.get("bubble")), (q.n, q.k) in taken, q.n, q.k)):
         thing = _thing_for(data, pics, p, said)
+        # never a thing that would then show one person with it in one place once too often
+        key = (p.who, p.other, p.get("by") or thing, p.where)
+        again = sum(1 for q, t in picks if (q.who, q.other, q.get("by") or t, q.where) == key)
+        if thing and not p.get("by") and sum(1 for q in pics if q.key == key) + again + 1 > SAME_MAX:
+            continue
         if thing and (p.n, p.k) not in taken and all(abs(p.n - q.n) > 1 for q, _ in picks):
             picks.append((p, thing))
         if len(picks) >= k:
@@ -678,7 +765,8 @@ def _quiet(data, pics, said, groups) -> list[Fault]:
         p = min(stamps or alone or inside, key=lambda q: abs((q.t0 + q.t1) / 2 - mid))
         text = said[p.n].text if p.n in said else ""
         # a thing in a bubble only where the line names it: any other thing has nothing to do with the line
-        named = [tid for tid in shown if any(S.occurrences(text, w) for w in _thing_words(data, tid))]
+        named = _minded(data, text, p.who, groups, shown) or \
+            [tid for tid in shown if any(S.occurrences(text, w) for w in _thing_words(data, tid))]
         after = dict(p.raw)
         refusal = C.find(text, ("a refusal",))
         if refusal and (p.get("thing") or p.get("bubble")):
@@ -687,8 +775,8 @@ def _quiet(data, pics, said, groups) -> list[Fault]:
         elif p in alone and named:
             tid = named[0]
             after["bubble"] = tid
-            add = (f'"bubble": "{tid}" (a thing\'s id in a bubble shows its own picture there, so nothing new is '
-                   f"drawn: what {p.who} has in mind)")
+            add = (f'"bubble": "{tid}" (an id of things or cast in a bubble shows its own picture there, so nothing '
+                   f"new is drawn: what {p.who} has in mind)")
         else:
             after["mark"] = "question" if C.find(text, ("a doubt",)) else "exclaim"
             add = f'"mark": "{after["mark"]}"'
@@ -753,17 +841,287 @@ def _aka(data, pics, said) -> list[Fault]:
     return out
 
 
+# ------------------------------------------------------------------ a state the narration says, not drawn
+# (narration words, words the thing's look must have, the words to add): a thing standing in the place is drawn from
+# its look alone, so "lies" in the line and an upright drawing tell two stories
+STATES = (
+    (r"躺着|躺在|横躺|横在地|平躺|倒在地|\b(?:lying|lies|lay)\b", r"\b(?:lying|lies|lay|on its side|flat|toppled)\b|"
+     r"躺", "lying on its side"),
+    (r"碎了|摔碎|裂开|裂了|断成|破成|\b(?:broken|cracked|shattered|smashed)\b",
+     r"\b(?:broken|cracked|shattered|smashed|split|in pieces)\b", "broken"),
+    (r"巨石|巨大|庞大|硕大|\b(?:huge|enormous|giant|massive)\b",
+     r"\b(?:huge|enormous|giant|massive|towering|taller than)\b", "huge"),
+    (r"小小的|一小(?:块|堆|张|片)|\b(?:tiny)\b", r"\b(?:small|tiny|little)\b", "small"),
+    (r"盖着|蒙着|罩着|裹着|\b(?:covered|wrapped)\b", r"\b(?:covered|wrapped|under a)\b", "covered with a cloth"),
+)
+
+
+FIGURATIVE = re.compile(r"[他她它]|压力|梦|心|希望|打击|影响|代价|损失|麻烦|问题|名声|野心|意义|消息|\b(?:he|she|him|her|"
+                        r"his|they|them|dream|hope|heart|mind|pressure)\b", re.I)
+
+
+def _clause(text: str, at: int) -> tuple[int, int]:
+    a = max((m.end() for m in re.finditer(r"[，。！？；、,.!?;—]", text[:at])), default=0)
+    m = re.search(r"[，。！？；、,.!?;—]", text[at:])
+    return a, at + m.start() if m else len(text)
+
+
+def _states(data, pics, said) -> list[Fault]:
+    """A thing standing in the place under a line that says it lies, is broken, huge, small or covered, whose look
+    says nothing of it: the words to add to its look."""
+    things = data.get("things") or {}
+    names = [w for ns in _names(data).values() for w in ns]
+    out, seen = [], set()
+    for n, v in sorted(said.items()):
+        for pat, has, add in STATES:
+            for m in re.finditer(pat, v.text, re.I):
+                a, b = _clause(v.text, m.start())
+                clause = v.text[a:b]
+                if any(S.occurrences(clause, w) for w in names):
+                    continue            # said of a person
+                # the things standing in the place while the clause is said (not held: a held one is drawn in the pose)
+                shown = {p.get(k) for p in pics if p.n == n and p.at <= b and (p.t1 > v.at_char(a) or p.k == 1)
+                         for k in ("by", "thing") if isinstance(p.get(k), str) and p.get(k) in things}
+                named = [t for t in shown if any(S.occurrences(clause, w) for w in _thing_words(data, t))]
+                # the only thing on screen, unless the clause is said of someone or of something no one draws
+                hit = named or (sorted(shown) if len(shown) == 1 and not FIGURATIVE.search(clause) else [])
+                for tid in hit:
+                    look = str((things.get(tid) or {}).get("what") or "")
+                    if (tid, add) in seen or re.search(has, look, re.I):
+                        continue
+                    seen.add((tid, add))
+                    after = f"{look.rstrip(' .')}, {add}" if look else add
+                    elsewhere = sorted({p.n for p in pics if p.n != n and tid in (p.get("by"), p.get("thing"))})
+                    if elsewhere:
+                        # other lines show it as it is there: this line gets a thing of its own
+                        new = f"{tid}_{add.split()[0]}"[:24]
+                        entry = {"what": after, **{k: things[tid][k] for k in ("w", "at") if k in things[tid]}}
+                        mine = [p for p in pics if p.n == n and tid in (p.get("by"), p.get("thing"))]
+                        steps = "; ".join(f"picture {p.k} now: {_row(p.raw)} -> after: "
+                                          + _row({k: (new if v == tid and k in ('by', 'thing') else v)
+                                                  for k, v in p.raw.items()}) for p in mine)
+                        out.append(Fault("state", [n], (
+                            f'line {n} says "{m.group(0)}" of the {tid} ("{clause}"), but things.{tid} is drawn from '
+                            f'"{look}", which says nothing of it, and lines {", ".join(map(str, elsewhere))} show it '
+                            f'as it is there. Give line {n} a thing of its own: add "{new}": '
+                            f"{json.dumps(entry, ensure_ascii=False)} to things, and in line {n}: {steps}"),
+                            pics=[(p.n, p.k) for p in mine]))
+                        continue
+                    out.append(Fault("state", [n], (
+                        f'line {n} says "{m.group(0)}" of the {tid} ("{clause}"), but things.{tid} is drawn from '
+                        f'"{look}", which says nothing of it, so its picture shows something else. Add "{add}" to '
+                        f'its look: "what": "{after}"; no picture needs to change.'), pics=[]))
+    return out
+
+
+# ------------------------------------------------------------------ one gesture over and over, or none
+# the good film's plan: no one gesture on more than 2 pictures of one person (holding things aside); a weak one wipes
+# its brow, dust or rain off on 5 of 28
+GESTURE_MAX = 3
+POSE_NAMES = 2                  # at most this many pictures named at once
+CARRY = {"hold", "grip", "carry", "clutch", "have", "be", "stand", "is", "are", "with", "chin", "head", "eye", "one",
+         "both", "his", "her", "their", "the", "a", "an", "then", "lip", "mouth",
+         # the face is no gesture
+         "eyebrow", "brow", "jaw", "eye", "face", "smile", "grin", "frown", "cheek", "nose"}
+IDLE = re.compile(r"\b(?:arms? (?:hanging )?(?:limp )?at (?:his|her|their) sides?|stands? (?:still|there|quietly|"
+                  r"idly)|just stands|does nothing|looks on)\b", re.I)
+# a narration word and the act it shows, for an example taken from the line itself
+ACTS_ZH = (("凿", "chips at it with short blows"), ("扛", "heaves it onto one shoulder"), ("搬", "heaves it up"),
+           ("摇头", "shakes his head, waving one hand"), ("商量", "argues, counting points on his fingers"),
+           ("指", "points hard, arm straight out"), ("写", "writes fast, bent over the page"),
+           ("读", "reads it aloud, one finger on the line"), ("递", "holds it out with both hands"),
+           ("抢", "snatches it and hugs it close"), ("扔", "flings it away"), ("推", "shoves it with both hands"),
+           ("拉", "hauls on it, leaning back"), ("举", "lifts it high over his head"), ("跑", "runs, arms pumping"),
+           ("敲", "knocks on it with one knuckle"), ("数", "counts on his fingers"), ("等", "taps one foot, waiting"),
+           ("看", "leans in close to look, hands on his knees"), ("喊", "shouts, hands cupped round his mouth"),
+           ("笑", "laughs, head thrown back"), ("哭", "wipes a tear away"), ("量", "measures it with outstretched arms"),
+           ("要了", "slaps one hand on it: his now"), ("动了手", "swings the mallet up to strike"),
+           ("退", "pushes it back across the table"), ("排队", "shuffles forward in a line"))
+_ACTS_EN = re.compile(r"\b(?:carves?|chips?|lifts?|throws?|pushes?|pulls?|points?|writes?|reads?|hands?|grabs?|runs?|"
+                      r"knocks?|counts?|shouts?|laughs?|argues?|measures?|climbs?)\b", re.I)
+
+
+# words in which an act's character is no act: 拉斐尔 is a name, 无数 "countless", 推测 "guess"
+NOT_ACTS = ("拉斐尔", "无数", "数百", "数千", "数万", "数十", "多数", "少数", "数字", "数据", "次数", "举世", "举行",
+            "举办", "选举", "一举", "推测", "推出", "推荐", "推动", "推翻", "大量", "力量", "数量", "重量", "质量",
+            "产量", "尽量", "看起来", "看来", "看似", "好看", "看法", "指出", "指望", "手指", "指定", "退休", "等等",
+            "平等", "等级", "相等", "笑话", "读者", "凿子")
+
+
+def _lemma(w: str) -> str:
+    w = w.lower()
+    for end, to in (("ies", "y"), ("ing", ""), ("es", ""), ("s", "")):
+        if w.endswith(end) and len(w) - len(end) >= 3:
+            w = w[:-len(end)] + to
+            if end == "ing" and len(w) >= 4 and w[-1] == w[-2] and w[-1] not in "lsfz":
+                w = w[:-1]              # grinning -> grin
+            break
+    return {"wip": "wipe", "shak": "shake", "plac": "place", "rais": "raise", "star": "stare"}.get(w, w)
+
+
+def _gestures(does: str) -> set[str]:
+    """The heads of a picture's clauses: its first word and each word after a comma or "and"."""
+    heads = re.findall(r"(?:^|,\s*|\band\s+|\bthen\s+)([a-z]{3,})", str(does or "").lower())
+    return {_lemma(w) for w in heads} - CARRY
+
+
+def _act_of(text: str, others=()) -> tuple[str, str] | None:
+    """The line's first act word: never one inside a longer word that is no act, nor one whose clause names
+    someone in `others` before it (they do it, not this picture's person)."""
+    hits = []
+    for word, act in ACTS_ZH:
+        for i in S.occurrences(text, word) if re.search(r"[㐀-鿿]", word) else []:
+            if any(text[j:j + len(nw)] == nw for nw in NOT_ACTS if word in nw
+                   for j in range(max(0, i - len(nw) + 1), i + 1)):
+                continue
+            hits.append((i, -len(word), word, act))
+    m = _ACTS_EN.search(text)
+    if m:
+        hits.append((m.start(), 0, m.group(0), f"{m.group(0).lower()} it, the whole body in it"))
+    for i, _, word, act in sorted(hits):
+        a, _ = _clause(text, i)
+        if any(S.occurrences(text[a:i], w) for w in others if w):
+            continue
+        return word, act
+    return None
+
+
+# acts done with a tool: the tool the person holds elsewhere stays in the hand
+TOOL_ACTS = {"凿": "swings the {tool}{at} in short, hard blows", "敲": "raps the {tool}{at}, hard",
+             "动了手": "swings the {tool} up to strike"}
+
+
+def _tool_of(data: dict, pics: list[Pic], who: str) -> str | None:
+    """The thing this person holds most often, when it fits in the hands."""
+    held: dict[str, int] = {}
+    for q in pics:
+        t = q.get("holds")
+        if q.who == who and isinstance(t, str) and _handable(data, t):
+            held[t] = held.get(t, 0) + 1
+    return max(held, key=held.get) if held else None
+
+
+def _over_same(pics: list[Pic], p: Pic, after: dict) -> bool:
+    """Whether `after` would make one person with one thing in one place more than SAME_MAX pictures."""
+    thing = after.get("by") or after.get("holds")
+    if not thing:
+        return False
+    key = (p.who, p.other, thing, p.where)
+    return sum(1 for q in pics if q is not p and q.key == key) + 1 > SAME_MAX
+
+
+def _poses(data, pics, said, groups, taken: set) -> list[Fault]:
+    """A person doing one gesture on more than GESTURE_MAX pictures, a picture standing idle, or a picture doing
+    what the one before it of the same person did: the later ones, each with an act its own line says."""
+    out: list[Fault] = []
+    why: dict[int, str] = {}
+    for who in dict.fromkeys(p.who for p in pics if p.who not in groups):
+        mine = [p for p in pics if p.who == who]
+        uses: dict[str, list[Pic]] = {}
+        for p in mine:
+            for g in _gestures(p.get("does")):
+                uses.setdefault(g, []).append(p)
+        for g, ps in uses.items():
+            if len(ps) > GESTURE_MAX:
+                for p in ps[GESTURE_MAX:]:
+                    why.setdefault(id(p), f'{who} does "{g}" on {len(ps)} pictures (lines '
+                                          f'{", ".join(str(q.n) for q in ps)}); a good film keeps one gesture to '
+                                          f"{GESTURE_MAX - 1} or so")
+        for q, p in zip(mine, mine[1:]):
+            if not p.other and pics.index(p) == pics.index(q) + 1 and _alike(q.get("does"), p.get("does")) >= 0.5:
+                why.setdefault(id(p), f'it does what the picture before it does ("{q.get("does")}")')
+        for p in mine:
+            if IDLE.search(str(p.get("does") or "")) and not (p.get("holds") or p.other):
+                why.setdefault(id(p), f'"{IDLE.search(p.get("does")).group(0)}" is no act')
+    head = "pictures that repeat a gesture or stand idle; a good film gives each picture its own act"
+    for p in pics:
+        if id(p) not in why or (p.n, p.k) in taken or len(out) >= POSE_NAMES:
+            continue
+        v = said.get(p.n)
+        others = [w for cid, ns in _names(data).items() if cid != p.who for w in ns]
+        got = _act_of(v.text, others) if v else None
+        if got is None:
+            continue
+        word, act = got
+        after = dict(p.raw)
+        tool = _tool_of(data, pics, p.who)
+        if re.search(r"\bit\b", act):
+            # "it" is a thing of the picture or its line, held for a hand's act, else drawn beside
+            hand = re.match(r"(?:heaves|holds|lifts|flings|snatches|shoves)\b", act)
+            tid = p.get("holds") if hand else p.get("by") or p.get("thing")
+            near = [q.get(k) for q in pics if q.n == p.n for k in (("holds",) if hand else ("by", "thing"))]
+            tid = tid or next((t for t in near if isinstance(t, str)), None)
+            if not tid or (hand and not _handable(data, tid)) or (not hand and (p.get("holds") == tid or p.other)):
+                continue
+            after["holds" if hand else "by"] = tid
+            if word in TOOL_ACTS and tool and not hand:
+                # a hand's work keeps its tool in the hand
+                after.setdefault("holds", tool)
+                act = TOOL_ACTS[word].format(tool=tool.replace("_", " "), at=f" at the {tid.replace('_', ' ')}")
+            if _over_same(pics, p, after):
+                # the thing added would show this picture once too often: the tool alone, or no example
+                after = {k: v2 for k, v2 in p.raw.items() if k not in ("by", "holds")}
+                if not (word in TOOL_ACTS and tool):
+                    continue
+                after["holds"] = tool
+                act = TOOL_ACTS[word].format(tool=tool.replace("_", " "), at="")
+                if _over_same(pics, p, after):
+                    continue
+            act = re.sub(r"\bit\b", f"the {tid.replace('_', ' ')}", act)
+        named = [t for t in (data.get("things") or {}) if re.search(rf"\b{re.escape(t.replace('_', ' '))}\b", act)
+                 and t not in (after.get("holds"), after.get("by"))]
+        if named:
+            # an act naming a thing draws it in the hands, or gives no example
+            if after.get("holds") or not _handable(data, named[0]):
+                continue
+            after["holds"] = named[0]
+            if _over_same(pics, p, after):
+                continue
+        c = (data.get("cast") or {}).get(p.who) or {}
+        her = re.search(r"\b(?:woman|girl|lady|she|her|mother|wife|queen)\b", str(c.get("who") or ""), re.I)
+        after["does"] = act.replace("his", "her") if her else act
+        out.append(Fault("pose", [p.n], (
+            f'line {p.n} picture {p.k}: {why[id(p)]}. The line says "{word}" ("{v.text}"): show that. Now: '
+            f"{_row(p.raw)} -> after, for example: {_row(after)}"), head, [(p.n, p.k)]))
+    return out
+
+
 # ------------------------------------------------------------------ what only the screenplay can fill
 SUGGEST_KINDS = ("a thought", "a rumour", "a refusal")
+# a line that says what someone thinks, fears, wants, hears or says
+MIND = re.compile(r"想|觉得|以为|心里|梦|怕|担心|盼|听说|听到|据说|说|\b(?:thinks?|thought|fears?|wants?|hears?|heard|"
+                  r"says?|said|dreams?|hopes?|wonders?)\b", re.I)
+
+
+def _minded(data: dict, text: str, who: str, groups: set[str], shown=()) -> list[str]:
+    """Who or what a line that says someone thinks, fears, wants, hears or says names: people of the cast other
+    than the thinker, then things with a picture of their own."""
+    m = MIND.search(text)
+    if not m:
+        return []
+    text = text[m.end():]               # what is thought or said comes after the word for it
+    people = [cid for cid, ns in _names(data).items() if cid != who and cid not in groups
+              and any(S.occurrences(text, w) for w in ns)]
+    return people + [tid for tid in shown if any(S.occurrences(text, w) for w in _thing_words(data, tid))]
 
 
 def _suggest(data, pics, said, groups, named: set[int]) -> list[str]:
     """A bubble or a stamp where a line thinks, hears or refuses and shows none: what is in it only the screenplay
     can say, so it is offered, not asked; the tool draws marks and number cards itself."""
     out = []
+    shown = _shown_things(data, pics)
     for n in sorted({p.n for p in pics}):
         mine = [p for p in pics if p.n == n]
         if n in named or n not in said or any(p.get("bubble") or p.get("stamp") for p in mine):
+            continue
+        room = [q for q in mine if not (q.other or q.who in groups or q.get("by"))]
+        m = MIND.search(said[n].text)
+        ids = [i for q in room for i in _minded(data, said[n].text, q.who, groups, shown)]
+        if m and ids:
+            p = _pic_of(room, n, m.start()) or room[0]
+            tid = next(i for i in _minded(data, said[n].text, p.who, groups, shown) or ids)
+            out.append(f'line {n} picture {p.k} ("{m.group(0)}"): may take "bubble": "{tid}" (the {tid} the line '
+                       f"names, in {p.who}'s mind: its own picture in the bubble, nothing new drawn)")
             continue
         c = C.find(said[n].text, SUGGEST_KINDS)
         if c is None:
@@ -795,6 +1153,9 @@ def measure(data: dict, lines=None) -> Measured:
     shared = [p for p in pics if p.other or p.who in groups or p.get("touch")]
     m.shared = len(shared) / len(pics)
     alone, longest = _alone(data, pics, said, lead, groups)
+    names = _names(data)
+    m.lone = sum(p.t1 - p.t0 for p in pics if p.who == lead and lead not in groups
+                 and not _company(p, names)) / film if film else 0.0
     m.alone_s, m.alone_from = longest[0], (longest[1], longest[2])
     ending, m.ending_repeats, again = _ending(data, pics, lead)
     hook_n = next((ln["n"] for ln in data.get("lines") or [] if isinstance(ln, dict) and ln.get("part") == "hook"),
@@ -807,7 +1168,10 @@ def measure(data: dict, lines=None) -> Measured:
     hands, m.empty_hands = _hands(data, pics, said, groups, taken)
     taken |= {pk for f in hands for pk in f.pics}
     quiet = [f for f in _quiet(data, pics, said, groups) if f.pics[0] not in taken]
-    m.faults = alone + same + inner + ending + hands + quiet + _aka(data, pics, said)
+    taken |= {pk for f in quiet for pk in f.pics}
+    poses = _poses(data, pics, said, groups, taken)
+    m.faults = (alone + same + inner + ending + hands + quiet + poses + _aka(data, pics, said)
+                + _states(data, pics, said))
     m.suggest = _suggest(data, pics, said, groups, {n for f in inner for n in f.lines})
     _one_change(m.faults)
     return m

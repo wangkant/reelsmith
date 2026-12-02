@@ -623,23 +623,25 @@ def storyboard(root: Path, data: dict) -> list[str]:
     return rows
 
 
+def _pictures_digest(data: dict) -> str:
+    return hashlib.sha1(json.dumps({str(ln.get("n")): _line_digest(ln) for ln in data.get("lines") or []
+                                    if isinstance(ln, dict)}, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def screenplay_due(root: Path) -> bool:
-    """The screenplay is looked at once, before the first drawing of a person is made."""
+    """The storyboard is asked once the pictures are planned, and again whenever they changed since it was answered
+    (drawings already made do not skip it)."""
     from . import picplan as P
     st = _state(root).get("screenplay") or {}
-    if st.get("done") or st.get("asked"):
+    if st.get("asked") and not st.get("done"):
         return False
-    draw = P._read(root, P.DRAW_STATE)
-    if not draw.get("first") or draw.get("done"):
+    if not P._read(root, P.DRAW_STATE).get("first"):
         return False
-    assets = _assets(root)
-    poses = [a for a in draw["first"] if not a.endswith(("_sheet", "_plate"))]
-    return not any(_file(root, assets, a) for a in poses if "_" in a and a.split("_")[0] in _cast_ids(root))
-
-
-def _cast_ids(root: Path) -> set[str]:
-    data, _ = S.read(root)
-    return set((data or {}).get("cast") or {})
+    if not st.get("done"):
+        return True
+    from .direct import read
+    data, _ = read(root)
+    return bool(st.get("digest")) and st["digest"] != _pictures_digest(data or {})
 
 
 def _need_lines(data: dict) -> int:
@@ -649,7 +651,9 @@ def _need_lines(data: dict) -> int:
 KIND_TITLE = {"alone": "The lead alone too long", "same": "One picture over and over",
               "inner": "Too little inner life", "ending": "The ending shows the opening again",
               "hands": "Empty hands", "quiet": "Too long with nothing felt",
-              "aka": "A thing the narration names with no word for it"}
+              "aka": "A thing the narration names with no word for it",
+              "state": "A thing the narration describes otherwise than its look",
+              "pose": "Idle poses"}
 
 
 def measured(root: Path, data: dict):
@@ -685,6 +689,11 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
     offer = (["Only you can say what a bubble or a stamp shows (the tool adds marks and number cards by itself); "
               "these pictures may take one, optional and not asked:", *(f"- {s}" for s in got.suggest)]
              if got.suggest else [])
+    before = _state(root).get("screenplay") or {}
+    # asked again after a change: the lines changed since the last answer count as rewritten
+    base = before.get("answered") if before.get("done") else None
+    now = {str(ln.get("n")): _line_digest(ln) for ln in data.get("lines") or [] if isinstance(ln, dict)}
+    changed = sorted((n for n in now if base and base.get(n) not in (None, now[n])), key=int)
     if fresh:
         flagged = B.flagged(faults)
         hands = {}
@@ -694,8 +703,8 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
                     hands.setdefault(str(n), []).append(kk)
         _save(root, {**_state(root), "screenplay": {"asked": True, "done": False, "need": k, "flagged": flagged,
                                                     "hands": hands,
-                                                    "lines": {str(ln.get("n")): _line_digest(ln) for ln in
-                                                              data.get("lines") or [] if isinstance(ln, dict)}}})
+                                                    "lines": {n: (base or now).get(n, d) for n, d in now.items()},
+                                                    **({"answered": base} if base else {})}})
     else:
         flagged = (_state(root).get("screenplay") or {}).get("flagged") or {}
     head = ["Storyboard (one row per line: part/link, the narration, each picture's who and does):",
@@ -708,7 +717,9 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
                           'pictures show now>", "9": "keep: <what its pictures show that makes it strong>"}). '
                           "\"rewrote\" needs that line's pictures (who, does, holds, by, with, mark, bubble, card) changed; "
                           '"keep" needs a reason about its pictures ("keep: the key held high says what she wants"), '
-                          "each line once. Drawing is refused until then."])
+                          "each line once. Drawing is refused until then."
+                          + (f" Lines {', '.join(changed)} changed since the storyboard was last answered: "
+                             '"rewrote: <what changed>" answers them.' if changed else "")])
     named = sorted(flagged, key=int)
     more = k - len(named)
     return "\n".join([*head,
@@ -791,7 +802,7 @@ def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
                     continue
         elif rew:
             # a thing's missing words are added in things, not in the line's pictures
-            if (st.get("lines") or {}).get(n) == now[n] and not set(flagged.get(n) or ["?"]) <= {"aka"}:
+            if (st.get("lines") or {}).get(n) == now[n] and not set(flagged.get(n) or ["?"]) <= {"aka", "state"}:
                 probs.append(f'line {n} is answered "rewrote" but its pictures are the same as when it was asked: '
                              "change its pictures in the screenplay, or answer \"keep: <why>\".")
                 continue
@@ -819,7 +830,8 @@ def screenplay_answer(root: Path, data: dict, answers: dict) -> str | None:
         probs.append(f"name {k} lines (got {good}): the weakest of the storyboard, each rewrote or keep.")
     if probs:
         return " ".join(probs)
-    _save(root, {**_state(root), "screenplay": {**st, "done": True, "answers": answers}})
+    _save(root, {**_state(root), "screenplay": {**st, "done": True, "answers": answers,
+                                                "digest": _pictures_digest(data), "answered": now}})
     return None
 
 
@@ -1230,6 +1242,13 @@ def _finish(root: Path, rows: list[str], redirect) -> tuple[str, bool]:
     return "\n".join(rows), ok
 
 
+def _draw_said(text: str) -> str:
+    """A draw's head line and each failure with the reason the provider gave."""
+    rows = text.splitlines()
+    fails = [r.strip() for r in rows[1:] if re.match(r"^\s*\d+\.\s+\S+: failed: ", r)]
+    return " ".join([rows[0], *fails]) if rows else ""
+
+
 def _redraw(root: Path, st: dict, redraw: dict[str, str], rnd: int, draw) -> tuple[str, bool]:
     assets = _assets(root)
     keep_dir = root / OUT / "before"
@@ -1250,7 +1269,7 @@ def _redraw(root: Path, st: dict, redraw: dict[str, str], rnd: int, draw) -> tup
     assets = _assets(root)
     made = {aid: p for aid, p in pairs.items() if (f := _file(root, assets, aid)) and f.stat().st_mtime_ns != p["mtime"]}
     failed = {a: redraw[a] for a in redraw if a not in made}
-    why = " | ".join(s.splitlines()[0] for s in said if s)
+    why = " | ".join(_draw_said(s) for s in said if s)
     if not made:
         # nothing came out (a busy or failed draw): the same redraws wait for a retry
         st = {**st, "status": "retry", "round": rnd, "redraw": redraw, "said": why}

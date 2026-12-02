@@ -385,6 +385,16 @@ def test_a_failed_draw_waits_for_a_retry_or_a_skip(stage):
     assert ok and "pick_sheet.png" in text and len([i for c in draw.calls for i in c]) == need
 
 
+def test_a_redraw_that_came_out_empty_says_the_provider_s_reason(stage):
+    story = drawn_film(stage)
+    F.compare_ask(stage)
+    rows = F.inventory(stage, story)
+    need = F.weakest_n(len(F.candidates(stage, story)))
+    said = "Drew 0 of 1 picture in 3 s (4 at a time).\n1. ann_x: failed: draw 'ann_x': nothing usable (the image was refused)."
+    text, ok = F.compare_answer(stage, good_rows(rows) | {"weakest": weakest(story, need)}, lambda items: said)
+    assert not ok and "Drew 0 of 1" in text and "the image was refused" in text
+
+
 def test_a_comparison_with_more_sheets_than_a_result_shows_is_asked_in_parts(stage, monkeypatch):
     story = drawn_film(stage)
     monkeypatch.setattr(F, "SHEETS_AT_ONCE", 1)

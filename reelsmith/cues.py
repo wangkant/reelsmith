@@ -106,6 +106,19 @@ def find(text: str, kinds: tuple[str, ...] | None = None) -> Found | None:
     return weak
 
 
+def find_all(text: str, kinds: tuple[str, ...] | None = None) -> list[Found]:
+    """Every kind's cue in a text, strongest first (a bare exclamation last)."""
+    out, weak = [], []
+    for c in TABLE:
+        if kinds is not None and c.kind not in kinds:
+            continue
+        m = re.search(c.pattern, text, re.I)
+        if m and m.group(0).strip():
+            got = Found(c.kind, c.device, m.group(0).strip(), m.start())
+            (weak if c.kind == "a surprise" and WEAK.match(got.word) else out).append(got)
+    return out + weak
+
+
 def in_does(text: str) -> Found | None:
     """The mark a picture's "does" shows by itself (a sweat on "breathing hard", a question on a shrug), or None."""
     for c in DOES:

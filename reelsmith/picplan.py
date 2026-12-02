@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -58,6 +59,8 @@ PLACEHOLDER = re.compile(r"<[^<>]*>|[<>]")
 DEVICE_GAP_S = 1.2
 SPREAD_S = 4.0                  # devices further apart than this are spread enough: the stronger cue goes first
 SAME_MARK_S = 3.0               # one kind of mark again within this long reads as one mark stuck on
+# the good film's most used mark is 3 of its 17 devices: one kind on more than a quarter reads as one face throughout
+MARK_SHARE = 0.25
 DEVICE_PIC_S = 0.8              # a picture shorter than this takes none
 OWN_KINDS = tuple(c.kind for c in C.TABLE if C.own(c.kind))
 INNER = {"shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
@@ -380,10 +383,18 @@ def read_line(d, v, src, where: str | None) -> tuple[list[Pic], str | None]:
         if p.bubble and p.with_:
             d.err(f'{at}: a thought bubble needs room beside one person; leave "with" out of this picture.')
             bad = True
-        if p.bubble and not drawable(p.bubble, sc.things):
+        if p.bubble and p.bubble == p.who:
+            d.err(f'{at} "bubble": "{p.bubble}" is the thinker: a bubble shows someone else or a thing ({p.who} '
+                  'pictures it), or leave it out and give the face a "mark".')
+            bad = True
+        elif p.bubble in sc.cast and sc.cast[p.bubble].group:
+            d.err(f'{at} "bubble": "{p.bubble}" is a group: a bubble shows one person of cast by their id, or what '
+                  'the group does in a few words.')
+            bad = True
+        elif p.bubble and not drawable(p.bubble, {*sc.things, *(c for c, v in sc.cast.items() if not v.group)}):
             d.err(f'{at} "bubble": "{p.bubble}" is too short to draw: say what it shows in a few words, a person or a '
-                  'thing ("her mother at the stove", "一袋金币"), or a thing of things by its id, shown in the bubble '
-                  'as its own picture.')
+                  'thing ("her mother at the stove", "一袋金币"), or a thing of things or a person of cast by its id, '
+                  'shown in the bubble as their own picture.')
             bad = True
         if p.bubble and p.who in sc.cast and sc.cast[p.who].group:
             # a group fills the frame's width: a bubble beside it lands on the heads
@@ -1061,48 +1072,60 @@ class Stager:
             end = min(p.t1, v.t1) if p.last else p.t1
             if end - p.t0 < DEVICE_PIC_S:
                 continue
-            c = C.find(text, OWN_KINDS)
-            if c is None:
+            opts = []
+            for c in C.find_all(text, OWN_KINDS):
+                late = max(0.0, min(v.at_char(a + c.at) - p.t0, end - p.t0 - DEVICE_PIC_S, S.MAX_OFFSET_S))
+                dev = C.own(c.kind)
+                if dev == "card":
+                    card = C.card_text(c.word)
+                    # the opening screen keeps to the picture, its name tag and the captions
+                    if card and p.t0 + late >= CARD_FROM_S:
+                        opts.append((rank[c.kind], ("card", card, late)))
+                elif dev and id(p) not in self.unseen:
+                    mark = dev.split(":")[1]
+                    opts.append((rank[c.kind], ("mark", mark, late, self.feels(p, mark, v.text[:a + c.at]))))
+            if not opts and not C.find(text, OWN_KINDS):
                 # no cue in the narration: the face the picture's own words give it, a moment into the picture
                 got, whom = C.in_does(p.does), p.who
                 if got is None and p.other:
                     got, whom = C.in_does(p.odoes or ""), p.other
                 if got is not None and id(p) not in self.unseen:
                     late = min(0.3, end - p.t0 - DEVICE_PIC_S)
-                    found.append((len(rank), p.t0, p, ("mark", got.device.split(":")[1], max(0.0, late), whom)))
-                continue
-            late = max(0.0, min(v.at_char(a + c.at) - p.t0, end - p.t0 - DEVICE_PIC_S, S.MAX_OFFSET_S))
-            dev = C.own(c.kind)
-            if dev == "card":
-                text = C.card_text(c.word)
-                # the opening screen keeps to the picture, its name tag and the captions
-                if not text or p.t0 + late < CARD_FROM_S:
-                    continue
-                found.append((rank[c.kind], p.t0, p, ("card", text, late)))
-            elif dev and id(p) not in self.unseen:
-                mark = dev.split(":")[1]
-                found.append((rank[c.kind], p.t0, p, ("mark", mark, late, self.feels(p, mark, v.text[:a + c.at]))))
-        # spread over the film: each pick goes where the film has gone longest without one, a narration cue before a
-        # face the picture's words give, so the budget never runs out on the opening lines
+                    opts.append((len(rank), ("mark", got.device.split(":")[1], max(0.0, late), whom)))
+            if opts:
+                found.append((p.t0, p, opts))
         # each mark as it is staged (a shock on a determined beat is a resolve) and while it is up
         kinds = [(p.t0, p.t1, self.swap.get(id(p), p.mark) or ("card" if p.card else "")) for p in have]
+        # no one kind of mark over a share of the film's devices: the screenplay's own count and stay
+        used = Counter(k for _, _, k in kinds if k and k != "card")
+        cap = max(2, math.floor(MARK_SHARE * max(len(have) + want, len(have)) + 1e-9))
 
-        def gap(x) -> float:
-            t = x[2].t0 + x[3][2]
+        def choice(x) -> tuple | None:
+            """The picture's strongest cue whose kind is under the cap, else none."""
+            return next((o for o in x[2] if o[1][0] == "card" or used[o[1][1]] < cap), None)
+
+        def gap(x, o) -> float:
+            t = x[1].t0 + o[1][2]
             return min((abs(t - s) for s in starts), default=film)
 
-        def fresh(x) -> bool:
-            a, b = x[2].t0 + x[3][2], x[2].t1
-            return not any(k == x[3][1] and max(a, t0) - min(b, t1) < SAME_MARK_S for t0, t1, k in kinds)
+        def fresh(x, o) -> bool:
+            a, b = x[1].t0 + o[1][2], x[1].t1
+            return not any(k == o[1][1] and max(a, t0) - min(b, t1) < SAME_MARK_S for t0, t1, k in kinds)
+        # spread over the film: each pick goes where the film has gone longest without one, a narration cue before a
+        # face the picture's words give, so the budget never runs out on the opening lines; the kind used least first
         while want > 0 and found:
-            free = [x for x in found if gap(x) >= DEVICE_GAP_S and fresh(x)]
+            free = [(x, o) for x in found for o in [choice(x)] if o and gap(x, o) >= DEVICE_GAP_S and fresh(x, o)]
             if not free:
                 break
-            pick = max(free, key=lambda x: (min(gap(x), SPREAD_S), x[0] < len(rank), -x[0], -x[1]))
-            found = [x for x in found if x[2] is not pick[2]]
-            pick[2].auto = pick[3]
-            starts.append(pick[2].t0 + pick[3][2])
-            kinds.append((pick[2].t0 + pick[3][2], pick[2].t1, pick[3][1]))
+            x, o = max(free, key=lambda xo: (min(gap(*xo), SPREAD_S), xo[1][0] < len(rank),
+                                             -used[xo[1][1][1]] if xo[1][1][0] == "mark" else 0, -xo[1][0],
+                                             -xo[0][0]))
+            found = [y for y in found if y[1] is not x[1]]
+            x[1].auto = o[1]
+            starts.append(x[1].t0 + o[1][2])
+            kinds.append((x[1].t0 + o[1][2], x[1].t1, o[1][1]))
+            if o[1][0] == "mark":
+                used[o[1][1]] += 1
             want -= 1
 
     # ---------------------------------------------------------- small people held long
@@ -1322,6 +1345,17 @@ class Stager:
                     else p.bubble
                 props[self._bubble(p)] = {"w": round(self._framed_w(asset), 3), "asset": asset,
                                           **({"what": t.what} if t.what else {}), "frame": "bubble"}
+            elif p.bubble in self.sc.cast:
+                # someone of the cast thought of: one of their drawings already made, else drawn from their look
+                c = self.sc.cast[p.bubble]
+                # a drawing of them from this picture or before, hands free and nothing beside: never one that
+                # gives a later moment away
+                made = [f"{p.bubble}_{q.pose}" for q in pics[:pics.index(p) + 1]
+                        if q.who == p.bubble and not q.other and q.pose and d.b.has(f"{p.bubble}_{q.pose}")
+                        and q.pose not in self.held.get(p.bubble, {}) and q.pose not in self.beside.get(p.bubble, {})]
+                props[self._bubble(p)] = ({"w": round(self._framed_w(made[0]), 3), "asset": made[0],
+                                           "what": c.who[:200], "frame": "bubble"} if made else
+                                          {"w": BUBBLE_W, "what": c.who[:200], "bubble": True})
             elif p.bubble:
                 props[self._bubble(p)] = {"w": BUBBLE_W, "what": p.bubble, "bubble": True}
         d.drawn_for = self.drawn
@@ -1938,7 +1972,7 @@ class Stager:
                     continue
                 shown.add(tid)
                 bubble = tid.startswith("bubble_")
-                lvl = "waist" if bubble else self._level(tid)
+                lvl = "head" if bubble else self._level(tid)     # a bubble's trail points at the thinker's head
                 at = self._thing_at(tid, xs.get(first.who, 0.3), -1 if sid in self.turned else 1)
                 scene["things"].append({"prop": tid, "do": "appear" if bubble or lvl == "wall" else "drop",
                                         "at": round(at, 3), "level": lvl,

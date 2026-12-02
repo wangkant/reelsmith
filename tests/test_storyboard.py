@@ -44,10 +44,36 @@ def test_the_lead_alone_too_long_names_a_line_and_brings_someone_in():
     lines += [line(10, {"who": "ann", "does": "waves", "with": {"who": "bob", "does": "waves back"}})]
     m = B.measure({"cast": cast(), "lines": lines}, spoken(["x"] * 10))
     # its 32 s with nothing felt are named too, as their own finding
-    assert m.alone_s > 30 and [f.kind for f in m.faults if f.kind != "quiet"] == ["alone"]
+    assert m.alone_s > 30 and {f.kind for f in m.faults if f.kind != "quiet"} == {"alone"}
     text = m.faults[0].text
     assert "ann is alone in every picture from line 2 to line 9" in text
-    assert '"with": {"who": "bob"' in text and "Now: " in text and "-> after: " in text
+    assert '"with": {"who": "bob"' in text and "Now: " in text and "-> after" in text
+    assert "<" not in text.split("Now: ")[1]                       # a picture to copy, not a form to fill
+
+
+def test_a_bubble_of_someone_keeps_the_lead_company_and_a_bubble_of_a_thing_does_not():
+    lines = [line(1, {"where": "street", "who": "bob", "does": "sweeps the step"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS[:4], 2)]
+    data = {"cast": cast(), "things": {"loaf": {"what": "a loaf"}}, "lines": lines}
+    texts = ["x"] * 5
+    assert B.measure(data, spoken(texts)).alone_s > B.ALONE_MAX_S
+    lines[2]["pictures"][0]["bubble"] = "loaf"
+    assert B.measure(data, spoken(texts)).alone_s > B.ALONE_MAX_S
+    lines[2]["pictures"][0]["bubble"] = "bob"
+    m = B.measure(data, spoken(texts))
+    assert m.alone_s <= B.ALONE_MAX_S and not [f for f in m.faults if f.kind == "alone"] and m.lone < 0.7
+
+
+def test_the_one_brought_in_is_named_by_the_line_or_seen_beside_it_and_both_act_on_each_other():
+    lines = [line(1, {"where": "street", "who": "crowd", "does": "gawk"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": d, "holds": "loaf"}) for n, d in enumerate(ACTS[:2], 2)]
+    lines += [line(4, {"where": "shop", "who": "bob", "does": "counts the rent"})]
+    data = {"cast": cast(), "things": {"loaf": {"what": "a loaf"}}, "lines": lines}
+    said = [S.Line(1, "x", 0, 3), S.Line(2, "x", 3, 6), S.Line(3, "x", 6, 20), S.Line(4, "x", 20, 23)]
+    m = B.measure(data, said)
+    late = [f for f in m.faults if f.kind == "alone"]
+    assert late and late[0].lines == [3] and "bob (they are in the pictures beside it)" in late[0].text
+    assert "holds the loaf out to bob" in late[0].text and "reaches for the loaf in ann's hands" in late[0].text
 
 
 def test_a_lead_with_only_a_group_about_gets_a_picture_of_the_group_added():
@@ -143,6 +169,23 @@ def test_named_lines_must_be_changed_until_measured_well_or_kept_with_what_they_
     res = T.story(p, "direct", script=plan(), answers={"8": "rewrote: she bites the bread in the street",
                                                        "2": "keep: the tray of loaves says baker at once"})
     assert res.ok and "weakest lines are answered" in str(res)
+    # answered: the same pictures are not asked again, changed ones are, drawings or not
+    assert not F.screenplay_due(stage)
+    changed = plan()
+    changed["lines"][1]["pictures"][0]["does"] = "kneads dough with both fists, humming"
+    res = T.story(p, "direct", script=changed)
+    assert "Storyboard (one row per line" in str(res) and F.screenplay_wait(stage)
+    # the change that brought the ask back is the rewrite: it is named, and "rewrote" answers it
+    assert "Lines 2 changed since the storyboard was last answered" in str(res)
+    res = T.story(p, "direct", script=changed, answers={"2": "rewrote: she kneads the dough with both fists",
+                                                        "3": "keep: she pleads with clasped hands, he folds his arms"})
+    assert res.ok and "weakest lines are answered" in str(res), str(res)
+
+
+def test_the_storyboard_is_asked_even_when_every_drawing_already_exists(stage):
+    from reelsmith import picplan as P
+    P._write(stage, P.DRAW_STATE, {"first": ["ann_sheet", "ann_waves"], "done": True})
+    assert F.screenplay_due(stage)
 
 
 def test_a_measured_line_is_not_kept_with_a_sentence_while_it_still_measures_weak(stage):
@@ -296,3 +339,134 @@ def test_a_word_only_the_opening_and_the_close_say_is_not_offered_as_a_thing_s_n
     faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
               if f.kind == "aka"]
     assert not faults
+
+
+def test_a_thing_the_line_says_lies_but_whose_look_stands_it_up_gets_the_words_to_add():
+    things = {"stone": {"what": "a tall block of marble", "w": 0.4}, "hammer": {"what": "a hammer"}}
+    lines = [line(1, {"where": "yard", "who": "ann", "does": "walks round the block", "by": "stone"}),
+             line(2, {"where": "yard", "who": "ann", "does": "lifts the hammer", "holds": "hammer"}),
+             line(3, {"where": "yard", "who": "bob", "does": "lies down for a nap"})]
+    said = ["院子里，躺着一块大石头。", "她手里的小锤子碎了。", "鲍勃躺在地上。"]
+    cast_ = cast() | {"bob": {"name": "鲍勃", "who": "a landlord"}}
+    faults = [f for f in B.measure({"cast": cast_, "things": things, "lines": lines}, spoken(said)).faults
+              if f.kind == "state"]
+    # the stone standing in the yard, not the hammer in her hands, nor a person lying down
+    assert [f.lines for f in faults] == [[1]] and '"what": "a tall block of marble, lying on its side"' in faults[0].text
+    things["stone"]["what"] += ", lying on its side"
+    assert not [f for f in B.measure({"cast": cast_, "things": things, "lines": lines}, spoken(said)).faults
+                if f.kind == "state"]
+
+
+def test_one_gesture_over_and_over_is_named_with_an_act_its_own_line_says():
+    lines = [line(n, {"where": "yard", "who": "ann", "does": f"wipes {w}", **({"by": "stone"} if n == 4 else {})})
+             for n, w in enumerate(["dust off her apron", "rain from her eyes", "grit off a stool",
+                                    "sweat from her brow", "flour off the bench"], 1)]
+    lines += [line(6, {"where": "street", "who": "ann", "does": "stands still, arms at her sides"})]
+    said = ["她来到院子。", "下雨了。", "风很大。", "围着这块石头，一凿就是好几年。", "天黑了。", "她在等。"]
+    data = {"cast": cast(), "things": {"stone": {"what": "a block", "w": 0.4}}, "lines": lines}
+    faults = [f for f in B.measure(data, spoken(said)).faults if f.kind == "pose"]
+    assert [f.lines for f in faults] == [[4], [6]]
+    assert '"wipe" on 5 pictures' in faults[0].text and '"凿"' in faults[0].text
+    assert '"does": "chips at the stone with short blows"' in faults[0].text
+    assert '"stands still" is no act' in faults[1].text and "taps one foot, waiting" in faults[1].text
+
+
+def test_a_line_that_says_someone_thinks_of_a_person_offers_that_person_s_bubble():
+    lines = [line(1, {"where": "shop", "who": "ann", "does": "kneads dough"}),
+             line(2, {"where": "shop", "who": "ann", "does": "stares at the door, chin in hand"})]
+    m = B.measure({"cast": cast() | {"bob": {"name": "鲍勃", "who": "a landlord"}}, "lines": lines},
+                  spoken(["她开了一家店。", "她心里一直想着鲍勃。"]))
+    # asked where the film is short of inner life, offered where it is not
+    asked = [f.text for f in m.faults if f.kind == "inner" and f.lines == [2]]
+    assert any('"bubble": "bob"' in t for t in asked + m.suggest)
+    assert not any("<what" in t for t in asked)
+
+
+def test_no_one_joins_the_lead_before_the_narration_introduces_them_and_the_example_needs_no_touch():
+    from reelsmith import picplan as P
+    lines = [line(1, {"where": "street", "who": "ann", "does": "sweeps the step"}, part="hook")]
+    lines += [line(n, {"where": "shop", "who": "ann", "does": f"{d} and hums"}) for n, d in enumerate(ACTS[:5], 2)]
+    lines += [line(7, {"where": "shop", "who": "bob", "does": "counts the rent"})]
+    data = {"cast": cast(), "lines": lines}
+    late = ["她开了一家店。", "她揉面。", "她烤面包。", "她擦鼻子。", "她搬箱子。", "她数钱。", "房东Bob来了。"]
+    alone = [f for f in B.measure(data, spoken(late)).faults if f.kind == "alone"]
+    assert alone == []                                  # bob is named only in line 7: nobody may join before
+    early = ["她开了一家店，房东是Bob。", *late[1:]]
+    alone = [f for f in B.measure(data, spoken(early)).faults if f.kind == "alone"]
+    assert alone and all('"with": {"who": "bob"' in f.text for f in alone)
+    for f in alone:
+        after = f.text.split("-> after, for example: ")[1]
+        assert not (P.GRAB.search(after) or P.GRAB_PART.search(after)) and " and hums" not in after
+
+
+def test_a_film_of_one_person_is_never_asked_for_company_it_cannot_have():
+    lines = [line(n, {"where": "shop", "who": "ann", "does": d}) for n, d in enumerate(ACTS, 1)]
+    m = B.measure({"cast": {"ann": cast()["ann"]}, "lines": lines}, spoken(["她揉面。"] * 8))
+    assert m.alone_s > B.ALONE_MAX_S and not [f for f in m.faults if f.kind == "alone"]
+    assert not any("<another" in f.text for f in m.faults)
+
+
+def test_an_act_word_is_never_read_inside_a_longer_word_nor_taken_from_someone_else():
+    for text in ("拉斐尔也来了。", "无数人", "举世闻名", "推测", "大量的石头", "看起来很旧", "他指出了问题"):
+        assert B._act_of(text) is None, text
+    assert B._act_of("天黑了，他举起锤子，又推开门。")[0] == "举"           # the line's first act
+    assert B._act_of("城里请了几个画家来商量摆哪儿。", ["画家"]) is None
+    assert B._act_of("他一凿下去。")[0] == "凿"
+
+
+def test_the_face_is_no_gesture_and_a_doubled_letter_is_one_word():
+    assert B._gestures("rubs his hands together, grinning greedily, eyebrows up") == {"rub"}
+    assert B._gestures("jaw set, nodding") == {"nod"}
+
+
+def test_a_word_said_of_someone_or_of_a_feeling_is_no_state_of_the_thing_on_screen():
+    things = {"notice": {"what": "a paper notice", "at": "wall"}}
+    lines = [line(1, {"where": "yard", "who": "ann", "does": "pins the notice up", "thing": "notice"})]
+    for text in ("这件事给他带来巨大的压力。", "它碎了他的梦。"):
+        faults = B.measure({"cast": cast(), "things": things, "lines": lines}, spoken([text])).faults
+        assert not [f for f in faults if f.kind == "state"], text
+
+
+def test_a_pose_example_keeps_the_tool_in_hand_and_never_shows_a_picture_once_too_often():
+    things = {"stone": {"what": "a block", "w": 0.4}, "mallet": {"what": "a mallet"}}
+    lines = [line(n, {"where": "yard", "who": "ann", "does": f"taps the stone, {d}", "holds": "mallet",
+                      "by": "stone"}) for n, d in enumerate(["humming", "frowning", "squinting", "nodding"], 1)]
+    lines += [line(n, {"where": "yard", "who": "ann", "does": f"wipes {w}"}) for n, w in
+              enumerate(["dust off her apron", "rain from her eyes", "grit off a stool", "sweat from her brow"], 5)]
+    lines[-1]["pictures"][0]["thing"] = "stone"
+    lines += [line(9, {"where": "street", "who": "bob", "does": "nails a sign over the door", "mark": "sparkles"})]
+    said = ["她来了。"] * 7 + ["围着这块石头，一凿就是好几年。", "门开了。"]
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(said)).faults
+              if f.kind == "pose"]
+    assert faults and faults[0].lines == [8]
+    after = faults[0].text.split("-> after, for example: ")[1]
+    # ann with the stone in the yard is shown 4 times already: the example keeps the mallet, not the stone
+    assert '"holds": "mallet"' in after and '"by"' not in after and "mallet" in after.split('"does": ')[1]
+
+
+def test_a_state_said_in_one_line_of_a_thing_other_lines_show_gives_that_line_a_thing_of_its_own():
+    things = {"stone": {"what": "a tall block of marble", "w": 0.4}}
+    lines = [line(1, {"where": "yard", "who": "ann", "does": "walks round the block", "by": "stone"}),
+             line(2, {"where": "yard", "who": "ann", "does": "chips at the block", "by": "stone"})]
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines},
+                                   spoken(["院子里，躺着一块大石头。", "她天天凿。"])).faults if f.kind == "state"]
+    assert [f.lines for f in faults] == [[1]]
+    text = faults[0].text
+    assert '"stone_lying": {"what": "a tall block of marble, lying on its side", "w": 0.4}' in text
+    assert '"by": "stone_lying"' in text and "lines 2 show it" in text
+    things["stone_lying"] = {"what": "a tall block of marble, lying on its side", "w": 0.4}
+    lines[0]["pictures"][0]["by"] = "stone_lying"
+    assert not [f for f in B.measure({"cast": cast(), "things": things, "lines": lines},
+                                     spoken(["院子里，躺着一块大石头。", "她天天凿。"])).faults if f.kind == "state"]
+
+
+def test_empty_hands_are_never_filled_so_one_picture_shows_once_too_often():
+    things = {"loaf": {"what": "a loaf of bread"}}
+    lines = [line(n, {"where": "shop", "who": "ann", "does": f"{ACTS[n % 8]}, loaf {n}", "holds": "loaf"})
+             for n in range(1, 5)]
+    lines += [line(n, {"where": "shop" if n < 13 else "street", "who": "ann", "does": f"{ACTS[n % 8]} {n}"})
+              for n in range(5, 19)]
+    faults = [f for f in B.measure({"cast": cast(), "things": things, "lines": lines}, spoken(["她忙着。"] * 18)).faults
+              if f.kind == "hands"]
+    # ann with the loaf in the shop is shown 4 times already: only pictures in the street are offered it
+    assert faults and all(f.lines[0] >= 13 for f in faults)

@@ -69,9 +69,10 @@ def test_one_device_a_picture_a_group_marked_by_its_heads_none_on_a_drawing_of_t
     assert pics[2].auto[:2] == ("mark", "shock") and pics[3].auto is None
 
 
-def test_devices_stop_at_the_good_film_s_rate():
+def test_devices_stop_at_the_good_film_s_rate(monkeypatch):
     texts = ["没想到！", "她累坏了。", "真了不起。"] * 3 + ["没想到！"]
     pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * n - 0.2) for n in range(1, 11)]
+    monkeypatch.setattr(P, "MARK_SHARE", 1.0)
     st = _stager(pics, texts)
     st._devices()
     added = [p for p in pics if p.auto]
@@ -258,6 +259,7 @@ def test_devices_are_spread_where_the_film_went_longest_without_one(monkeypatch)
     texts = ["没想到！"] * 10
     pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * n - 0.2) for n in range(1, 11)]
     monkeypatch.setattr(P, "DEVICE_RATE", 3 / 29.8)
+    monkeypatch.setattr(P, "MARK_SHARE", 1.0)
     st = _stager(pics, texts)
     st._devices()
     at = sorted(p.t0 + p.auto[2] for p in pics if p.auto)
@@ -266,7 +268,7 @@ def test_devices_are_spread_where_the_film_went_longest_without_one(monkeypatch)
 
 def test_the_same_mark_never_comes_twice_within_three_seconds(monkeypatch):
     texts = ["她累得直喘，又累又怕。", "她终于成功了。"]
-    pics = [_pic(1, 1, None, 0.0, 2.0, mark="sweat"), _pic(1, 2, "又累", 2.0, 4.0), _pic(2, 1, None, 6.0, 8.8)]
+    pics = [_pic(1, 1, None, 0.0, 2.0, mark="sweat"), _pic(1, 2, "又累", 2.0, 4.0), _pic(2, 1, None, 8.0, 10.8)]
     monkeypatch.setattr(P, "DEVICE_RATE", 1.0)
     st = _stager(pics, texts)
     st._span = lambda p, nxt: (texts[p.n - 1][4:] if p.k == 2 else texts[p.n - 1], 4 if p.k == 2 else 0)
@@ -430,6 +432,66 @@ def test_a_bubble_of_a_thing_s_id_shows_its_own_picture_in_a_drawn_bubble(stage)
     assert d.errors == []
     props = {k: v for k, v in d.story["props"].items() if k.startswith("bubble_")}
     assert list(props.values()) == [{"w": P.FRAMED_W, "asset": "key", "what": "a big iron key", "frame": "bubble"}]
-    rep = S.Build(stage, d.story).run()
+    b = S.Build(stage, d.story)
+    rep = b.run()
     items = [it for sc in rep.compiled["scenes"] for it in sc["items"] if it["prop"].startswith("bubble_")]
     assert items and all(it.get("frame") == "bubble" for it in items)
+    # the trail points at the thinker's head, not their waist
+    waist = b.floor - b.stage["levels"]["waist"] * b.H
+    assert all(it["y"] + S.frame_reach(it["w"], it["h"])[2] < waist - 0.1 * b.H for it in items)
+    assert all(it["aim"][1] < waist and abs(it["aim"][0] - it["x"]) > 0.1 * b.W for it in items)
+
+
+def test_a_bubble_of_a_person_of_the_cast_shows_them_without_a_new_drawing_when_one_is_made(stage):  # noqa: F811
+    script = plan()
+    script["lines"][4]["pictures"][0]["bubble"] = "bob"
+    d = direct(stage, script)
+    assert d.errors == []
+    prop = next(v for k, v in d.story["props"].items() if k.startswith("bubble_"))
+    assert (prop.get("frame") == "bubble" and prop["asset"].startswith("bob_")) or prop.get("bubble") is True
+    assert "landlord" in prop["what"]
+    pics, _ = B.pictures(script)
+    assert next(p for p in pics if p.get("bubble") == "bob").inner        # a person's id says what it shows
+
+
+def test_no_one_mark_kind_goes_over_its_share_and_the_least_used_kind_comes_first(monkeypatch):
+    # every line strains; some also doubt: past the cap a picture falls to its next cue or stays bare
+    texts = ["她累坏了，怎么办？", "她累得直喘。", "她累坏了，怎么办？", "她累得直喘。", "她累坏了，怎么办？",
+             "她累得直喘。", "她累坏了，怎么办？", "她累得直喘。", "她累坏了，怎么办？", "她累得直喘。"]
+    pics = [_pic(n, 1, None, 3.0 * (n - 1), 3.0 * n - 0.2) for n in range(1, 11)]
+    pics[0].mark = "sweat"                                          # the screenplay's own mark counts, and stays
+    monkeypatch.setattr(P, "DEVICE_RATE", 0.4)
+    st = _stager(pics, texts)
+    st._devices()
+    kinds = [p.auto[1] for p in pics if p.auto]
+    total = len(kinds) + 1
+    cap = max(2, int(P.MARK_SHARE * round(P.DEVICE_RATE * 29.8)))
+    assert kinds.count("sweat") + 1 <= cap and "question" in kinds and pics[0].mark == "sweat"
+    assert total < round(P.DEVICE_RATE * 29.8) + 1                  # lines with only a strain left stay bare
+    assert all(p.auto is None for p in pics if p.n % 2 == 0 and p.auto and p.auto[1] != "sweat")
+
+
+def test_a_thinker_is_never_their_own_bubble_and_a_group_is_no_bubble(stage):  # noqa: F811
+    script = plan()
+    who = script["lines"][4]["pictures"][0]["who"]
+    script["lines"][4]["pictures"][0]["bubble"] = who
+    assert any("is the thinker" in e for e in direct(stage, script).errors)
+    groups = [c for c, v in script["cast"].items() if v.get("group")]
+    if groups:
+        script["lines"][4]["pictures"][0]["bubble"] = groups[0]
+        assert any("is a group" in e for e in direct(stage, script).errors)
+    pic = B.Pic(1, 1, {"bubble": who}, who, None, "shop", 0.0)
+    assert not B._company(pic, {who: [], "bob": ["Bob"]})
+
+
+def test_a_thought_bubble_s_cloud_stays_inside_the_safe_width(stage):  # noqa: F811
+    script = plan()
+    script["lines"][4]["pictures"][0]["bubble"] = "key"
+    b = S.Build(stage, direct(stage, script).story)
+    rep = b.run()
+    safe = b.profile.safe
+    items = [it for sc in rep.compiled["scenes"] for it in sc["items"] if it["prop"].startswith("bubble_")]
+    assert items
+    for it in items:
+        side = S.frame_reach(it["w"], it["h"])[0]
+        assert safe.x - 1 <= it["x"] - it["w"] / 2 - side and it["x"] + it["w"] / 2 + side <= safe.x + safe.w + 1

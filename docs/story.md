@@ -82,7 +82,9 @@ This is how specific a picture must be. A picture:
   the film up to a good film's rate (about one every four seconds, each where the film has gone longest without one,
   one a picture, never the same mark again within three seconds of the last one going (a shock staged as a resolve
   counts as a resolve), none in the first second and no card in the first three, none on one drawing of two; a
-  group's above its heads). A sweat drop or an anger vein stands wholly beside the head, never over the face. In a picture of two, the mark goes to the one the line
+  group's above its heads). No one kind of mark goes over a quarter of the film's marks, cards and bubbles, the
+  screenplay's own counted and kept: past that a picture takes the next cue its words have, or stays bare, and the
+  kind used least comes first. A sweat drop or an anger vein stands wholly beside the head, never over the face. In a picture of two, the mark goes to the one the line
   names before the cue word; else a start (shock, sweat) goes to the other when the acting person does something to
   them, and to the acting person when not.
 - `card` (optional): a number, a date or a sum on a card, at most 6 characters or 3 words. Never the narration's own
@@ -90,7 +92,9 @@ This is how specific a picture must be. A picture:
 - `bubble` (optional): a thought bubble beside the person, what it shows ("Napoleon running off with the portrait").
   A key fact the person did not see (who bought it, what it cost, what they hope for) goes in a bubble. A thing of
   `things` by its id (`"bubble": "painting"`) shows that thing's own picture inside a drawn bubble: nothing new to
-  draw.
+  draw. A person of `cast` by their id (`"bubble": "geri"`) shows one of their drawings from that picture or before
+  it, hands free, or is drawn from their `who` while none is; never the thinker's own id, nor a group's.
+  The cloud stays inside the safe width. The bubble stands by the thinker's head and its trail points at it.
 - `stamp` (optional): a short red stamp across the picture's bubble or thing ("假", "FAKE"): the line says "that is not
   so".
 - `by` (optional): a thing of `things` drawn with the person, not held: the trunk he sits on, the tub she stands in.
@@ -222,20 +226,25 @@ drawing tries are left. A plan that needs more than the tries left, less a quart
 drawing again what comes out wrong, is refused: repeat a picture's exact `does` (the same person with the same words,
 `holds` and `wears` is one drawing), or use fewer people, places or things.
 
-The first time a screenplay passes, before anything of it is drawn, the result also shows a storyboard: one row per
+Once a screenplay passes, and again whenever its pictures change after it was answered, the result also shows a
+storyboard (drawings already made do not skip it): one row per
 line with its part and link, the narration and each picture's who and does. Find the two weakest lines (where a
 picture shows least of what its line says, or the plot jumps) and direct again with them rewritten and the answer:
 `story(p, "direct", script={...}, answers={"4": "rewrote: he now carves the block with his mallet", "9": "keep: the
 handover is already on the word that says it"})`. "rewrote" is taken only when that line's pictures changed (who,
 does, holds, by, with, where, mark, bubble, card, stamp); "keep" needs a reason about what its pictures show (cast,
-thing and place ids alone say nothing), and each line is named once. Drawing is refused until then.
+thing and place ids alone say nothing), and each line is named once. Asked again after a change, the lines changed
+since the last answer are named and "rewrote" answers them. Drawing is refused until then.
 
 Before that, the tool measures the storyboard against a good film and names weak lines itself, each with its
 picture as it is now and as it could be after (made from that line, `<...>` where your own words go):
 
-- **The lead alone too long**: a stretch with only the lead in the pictures longer than 20 s (a good film keeps it
-  to about 16 s: someone hands over, stops, watches or answers). The line in the middle of the stretch gets a
-  `"with"` of someone already seen, or a picture of a group added.
+- **The lead alone too long**: a stretch with only the lead in the pictures longer than 12 s (a good film keeps it
+  to about 10 s: someone hands over, stops, watches or answers; a bubble of a person keeps the lead company, one of a
+  thing does not). The line in the stretch gets a `"with"` of someone its narration names, else someone in the
+  pictures beside it, else someone seen nearest, with what the two do to each other written out; or a picture of a
+  group added. Only someone the narration has introduced by that line is brought in; with no one yet, the stretch is
+  not named.
 - **One picture over and over**: one person with the same thing (`by` or `holds`) in the same place more than 4
   times, the same `does` again in the same place, or the same `with` (the second person doing the same) pasted into
   several lines. Each picture past the fourth is named, each with its own way out: a close look with a `mark`,
@@ -246,17 +255,30 @@ picture as it is now and as it could be after (made from that line, `<...>` wher
   `"mark": "question"`, `"mark": "resolve"`, or the number said, as `"card"`. A mark counts on the picture its word
   falls in, and of its kind: a shock on a surprise, a question on a doubt, a resolve on a determined beat ("偏要",
   "认定", "insists"). A line whose cue the director marks or puts on a card by itself (a bare picture of one person
-  where its word falls) counts as showing it and is not named. The storyboard also offers, without asking, a
-  `bubble` or a `stamp` where a line thinks, hears or refuses something, since only you can say what it shows.
+  where its word falls) counts as showing it and is not named. Where a line says someone thinks, fears, wants, hears
+  or says something about a person of `cast` or a thing with a picture of its own, the bubble asked or offered is that
+  id. The storyboard also offers, without asking, a `bubble` or a `stamp` where a line thinks, hears or refuses
+  something, since only you can say what it shows.
 - **Empty hands**: over 55 % of the pictures of one person with nothing in anyone's hands (a good film: about 40 %),
   in a plan of 16 pictures or more. Up to three pictures are named, each with a thing already in `things` that this
   person holds elsewhere, the line names, the picture's `does` names or the line's other pictures show: `"holds"` it
-  and say what the hands do with it. A line is answered once the pictures named in it hold something, even while
+  and say what the hands do with it; never a thing that would then show the person with it in one place more than 4
+  times. A line is answered once the pictures named in it hold something, even while
   the film's share still names other pictures.
 - **Too long with nothing felt**: a stretch over 12 s with no bubble, mark, card or stamp, the director's own
   counted. The picture in its middle is named: a `"stamp"` in the line's own word across a bubble or a thing seen in
   the place (`thing`) where the line refuses, a `"bubble"` of a thing the film already draws where the line names it
   (by its id, so nothing new is drawn), else a mark. A stamp never lies across a thing in the hands or a `by`.
+- **One gesture over and over, or none**: one person doing one gesture (wipes, leans, grins; holding aside) on more
+  than 3 pictures, a picture doing what the one before it of the same person did, or an idle picture ("arms at his
+  sides", "stands still"). At most two pictures are named, each with an act its own line says ("凿" -> chips at the
+  block with short blows), never one another person of the line does; a hand's work keeps the tool the person holds
+  elsewhere, and a thing that would show one picture over and over is left out.
+- **A thing the line describes otherwise**: a line says a thing standing in the place lies, is broken, huge, small or
+  covered ("躺着一块巨石") and its look in `things` says nothing of it: the words to add to its `what` (no picture
+  changes; answer the line "rewrote" once they are added). When other lines show the thing too, the line gets a thing
+  of its own instead (`"block_lying"`, its look with the words added), written into that line's pictures. A thing in the hands, a person the clause names, or a
+  clause said of someone or of a feeling ("巨大的压力") is not measured.
 - **A thing with no word for it**: a thing without `aka` whose pictures' lines keep saying one word: the word to add
   to its `aka` (no picture changes; answer the line "rewrote" once it is added). A word only the opening and the close
   say is the film's frame, not a name, and is not offered.

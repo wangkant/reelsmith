@@ -44,7 +44,8 @@ A film directed from a screenplay (`story(project, "direct", script={...})`) als
 each ask says exactly what to answer: before any drawing, the storyboard's two weakest lines (rewrite them or keep
 them with a reason), and every line the tool's measures name (the lead alone too long, one picture over and over,
 no bubble, mark or card where the narration has a thought, surprise or number, an ending that shows the opening
-again, too many pictures with empty hands): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
+again, too many pictures with empty hands, one gesture over and over, a thing the line says lies or breaks while its
+look stands whole): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
 measures weak); once everything is drawn, the comparison sheets (a row per person, per thing, the places:
 answer per row with the drawing id that differs or "same: <two things you checked>") and the weakest drawings, which
 the tool draws again and shows before and after for you to pick; after the first render, the line sheets (every
