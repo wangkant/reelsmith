@@ -106,11 +106,11 @@ def test_one_picture_over_and_over_gives_every_named_picture_its_own_way_out():
 
 def test_too_little_inner_life_names_lines_by_their_words_and_the_exact_field():
     texts = ["She opens the shop.", "She thinks of her mother.", "She bakes bread.", "Suddenly the oven breaks!",
-             "She sells bread.", "It took 20 years.", "She sweeps.", "She smiles."]
+             "She sells bread.", "Finally it works.", "She sweeps.", "She smiles."]
     lines = [line(n, {"where": "shop", "who": "ann", "does": f"does task {n}"}) for n in range(1, 9)]
     lines[0]["part"] = "hook"
     lines[-1]["pictures"][0]["with"] = {"who": "bob", "does": "nods"}
-    # a surprise and a number on a bare picture of one person: the director marks them itself, nothing is asked
+    # a surprise and a success on a bare picture of one person: the director marks them itself, nothing is asked
     m = B.measure({"cast": cast(), "lines": lines}, spoken(texts))
     assert m.inner_lines == 0 and not [f for f in m.faults if f.kind == "inner"]
     # on one drawing of two it cannot: the lines are named with the exact field
@@ -121,16 +121,6 @@ def test_too_little_inner_life_names_lines_by_their_words_and_the_exact_field():
     assert set(inner) == {2, 4} and m.inner_lines == 0
     assert '"bubble"' in inner[2] and '"mark": "shock"' in inner[4]
     assert "at least 2 here" in next(f.head for f in m.faults if f.kind == "inner")
-
-
-def test_a_number_in_chinese_narration_becomes_its_card():
-    lines = [line(1, {"where": "shop", "who": "ann", "does": "waits"}), line(2, {"who": "ann", "does": "wipes the stone"})]
-    said = spoken(["那块石头没人要。", "一搁就是二十多年。"])
-    assert not [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
-    # the director puts no card on one drawing of two: asked
-    lines[1]["pictures"][0].update({"with": {"who": "bob", "does": "hugs her"}, "touch": True})
-    inner = [f for f in B.measure({"cast": cast(), "lines": lines}, said).faults if f.kind == "inner"]
-    assert '"card": "二十多年"' in inner[0].text
 
 
 def test_an_ending_that_shows_the_opening_again_needs_its_own_picture():

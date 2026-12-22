@@ -43,8 +43,8 @@ THING_ROOM = 0.26               # and never nearer than this (a narrow thing a l
 BUBBLE_W = 0.44                 # a thought bubble's width, of the canvas
 FRAMED_W = 0.3                  # a thing's own picture in a bubble: its longer side; the drawn outline runs round it
 TAG_LATE_S = 6.0                # a name tag moved off its name lands at most this long after it
-# the good film shows a mark, card, bubble or stamp 15 times in 57 s; the tool adds marks and number cards on cue
-# words up to that rate, one a picture at most, none in the first second and at least DEVICE_GAP_S apart
+# the good film shows a mark, card, bubble or stamp 15 times in 57 s; the tool adds marks on cue words up to that
+# rate, one a picture at most, none in the first second and at least DEVICE_GAP_S apart
 DEVICE_RATE = 0.26
 SMALL_HOLD_S = 2.5             # people standing small may be held this long, then the shot cuts in on them
 WIDE_HOLD_S = 1.6              # how long a wide shot of people standing small holds before it cuts in
@@ -54,7 +54,6 @@ HELD_NEAR = 0.6                 # and two with a thing held out between them, it
 PAIR_TOL = 1.15                 # two people of one picture drawn further apart than this in head or height are matched
 PAIR_GROW = 1.15                # someone drawn smaller than the lead grows at most this much to match
 DEVICE_FROM_S = 1.0
-CARD_FROM_S = 3.0               # an added card never comes up in the opening seconds, a mark may
 PLACEHOLDER = re.compile(r"<[^<>]*>|[<>]")
 DEVICE_GAP_S = 1.2
 SPREAD_S = 4.0                  # devices further apart than this are spread enough: the stronger cue goes first
@@ -63,8 +62,8 @@ SAME_MARK_S = 3.0               # one kind of mark again within this long reads 
 MARK_SHARE = 0.25
 DEVICE_PIC_S = 0.8              # a picture shorter than this takes none
 OWN_KINDS = tuple(c.kind for c in C.TABLE if C.own(c.kind))
-INNER = {"shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
-         "resolve", "star"}
+INNER = {"shock", "anger", "sweat", "question", "exclaim", "sparkles", "hearts", "idea", "gloom", "dizzy", "resolve",
+         "star"}
 SIZE_MIN = 0.5                  # the smallest size story.json takes
 SIZE_STEP = 1.3                 # one person in one place changes size at most this much from scene to scene
 GROUP_ASPECT = 1.0              # a group is drawn square (stock.GROUP_SIZE): undrawn, staged as wide as that
@@ -151,8 +150,7 @@ COLOURS = ("red", "orange", "yellow", "green", "blue", "purple", "violet", "pink
 PLACE_PARTS = 4                 # things a place's "what" names, so its plate is drawn full
 SET_ALIKE = 0.45                # two places sharing this much of their words are one place twice
 SFX = {"card": "sfx_ding", "thing": "sfx_pop", "shock": "sfx_thump", "exclaim": "sfx_thump", "anger": "sfx_thump",
-       "question": "sfx_pop", "idea": "sfx_ding", "sparkles": "sfx_ding", "tears": "sfx_tick", "sweat": "sfx_tick",
-       "resolve": "sfx_ding"}
+       "question": "sfx_pop", "idea": "sfx_ding", "sparkles": "sfx_ding", "sweat": "sfx_tick", "resolve": "sfx_ding"}
 # the benchmark's plan, shortened to the fields a picture has: how specific a row must be
 EXAMPLE = [
     {"n": 1, "pictures": [
@@ -251,7 +249,7 @@ class Pic:
     pose: str = ""
     opose: str = ""
     figure: str = ""            # the cast id on stage for one drawing of both
-    auto: tuple | None = None   # a device the tool adds: ("mark", kind, seconds in) or ("card", text, seconds in)
+    auto: tuple | None = None   # a mark the tool adds: (mark, seconds in, whose)
 
     @property
     def place(self) -> str:
@@ -1024,7 +1022,7 @@ class Stager:
         self.closer: set[str] = set()           # scenes of a long stretch of small people: no wide shot unless needed
         self.no_intro: set[int] = set()         # pictures that would show a thing whole only as its first picture
         self.scene_runs: dict[str, list[Pic]] = {}
-        self.no_auto: set[str] = set()          # scenes whose added marks or cards found no room: left out
+        self.no_auto: set[str] = set()          # scenes whose added marks are refused: left out
         self.unseen: set[int] = set()           # pictures whose added mark fell off screen: none there
         self.swap: dict[int, str] = {}          # screenplay marks staged as another kind (a shock on a resolve)
         self.cut_in: dict[str, list[float]] = {}    # scenes cut closer on their person after a long small hold
@@ -1080,8 +1078,8 @@ class Stager:
         return p.other if acts else p.who
 
     def _devices(self) -> None:
-        """Marks and number cards the screenplay left out, on the cue words of the narration (a doubt, a surprise,
-        anger, strain, a success, a determined beat, a number), up to the good film's rate."""
+        """Marks the screenplay left out, on the cue words of the narration (a doubt, a surprise, anger, strain, a
+        success, a determined beat), up to the good film's rate."""
         d, pics = self.d, self.d.pics
         for p in pics:
             p.auto = None
@@ -1101,7 +1099,7 @@ class Stager:
                 self.swap[id(p)] = "resolve"     # a determined beat first is not a start of surprise
             # a drawing of two has no one head to mark; a group is marked by its heads
             if p.mark or p.card or p.bubble or p.stamp or p.figure or p.t0 < DEVICE_FROM_S \
-                    or p.t1 - p.t0 < DEVICE_PIC_S:
+                    or p.t1 - p.t0 < DEVICE_PIC_S or id(p) in self.unseen:
                 continue
             v = d.voice[p.n - 1]
             # on its word, with time left to see it before the picture's end (its line's end for the last one)
@@ -1111,23 +1109,16 @@ class Stager:
             opts = []
             for c in C.find_all(text, OWN_KINDS):
                 late = max(0.0, min(v.at_char(a + c.at) - p.t0, end - p.t0 - DEVICE_PIC_S, S.MAX_OFFSET_S))
-                dev = C.own(c.kind)
-                if dev == "card":
-                    card = C.card_text(c.word)
-                    # the opening screen keeps to the picture, its name tag and the captions
-                    if card and p.t0 + late >= CARD_FROM_S:
-                        opts.append((rank[c.kind], ("card", card, late)))
-                elif dev and id(p) not in self.unseen:
-                    mark = dev.split(":")[1]
-                    opts.append((rank[c.kind], ("mark", mark, late, self.feels(p, mark, v.text[:a + c.at]))))
-            if not opts and not C.find(text, OWN_KINDS):
+                mark = C.own(c.kind)
+                opts.append((rank[c.kind], (mark, late, self.feels(p, mark, v.text[:a + c.at]))))
+            if not opts:
                 # no cue in the narration: the face the picture's own words give it, a moment into the picture
                 got, whom = C.in_does(p.does), p.who
                 if got is None and p.other:
                     got, whom = C.in_does(p.odoes or ""), p.other
-                if got is not None and id(p) not in self.unseen:
+                if got is not None:
                     late = min(0.3, end - p.t0 - DEVICE_PIC_S)
-                    opts.append((len(rank), ("mark", got.device.split(":")[1], max(0.0, late), whom)))
+                    opts.append((len(rank), (got.device.split(":")[1], max(0.0, late), whom)))
             if opts:
                 found.append((p.t0, p, opts))
         # each mark as it is staged (a shock on a determined beat is a resolve) and while it is up
@@ -1138,15 +1129,15 @@ class Stager:
 
         def choice(x) -> tuple | None:
             """The picture's strongest cue whose kind is under the cap, else none."""
-            return next((o for o in x[2] if o[1][0] == "card" or used[o[1][1]] < cap), None)
+            return next((o for o in x[2] if used[o[1][0]] < cap), None)
 
         def gap(x, o) -> float:
-            t = x[1].t0 + o[1][2]
+            t = x[1].t0 + o[1][1]
             return min((abs(t - s) for s in starts), default=film)
 
         def fresh(x, o) -> bool:
-            a, b = x[1].t0 + o[1][2], x[1].t1
-            return not any(k == o[1][1] and max(a, t0) - min(b, t1) < SAME_MARK_S for t0, t1, k in kinds)
+            a, b = x[1].t0 + o[1][1], x[1].t1
+            return not any(k == o[1][0] and max(a, t0) - min(b, t1) < SAME_MARK_S for t0, t1, k in kinds)
         # spread over the film: each pick goes where the film has gone longest without one, a narration cue before a
         # face the picture's words give, so the budget never runs out on the opening lines; the kind used least first
         while want > 0 and found:
@@ -1154,14 +1145,12 @@ class Stager:
             if not free:
                 break
             x, o = max(free, key=lambda xo: (min(gap(*xo), SPREAD_S), xo[1][0] < len(rank),
-                                             -used[xo[1][1][1]] if xo[1][1][0] == "mark" else 0, -xo[1][0],
-                                             -xo[0][0]))
+                                             -used[xo[1][1][0]], -xo[1][0], -xo[0][0]))
             found = [y for y in found if y[1] is not x[1]]
             x[1].auto = o[1]
-            starts.append(x[1].t0 + o[1][2])
-            kinds.append((x[1].t0 + o[1][2], x[1].t1, o[1][1]))
-            if o[1][0] == "mark":
-                used[o[1][1]] += 1
+            starts.append(x[1].t0 + o[1][1])
+            kinds.append((x[1].t0 + o[1][1], x[1].t1, o[1][0]))
+            used[o[1][0]] += 1
             want -= 1
 
     # ---------------------------------------------------------- small people held long
@@ -1988,17 +1977,12 @@ class Stager:
             if p.card:
                 scene["words"].append({"kind": "card", "text": p.card, "on": p.anchor, "until": _end(p)})
                 snd.append({"sound": SFX["card"], "on": p.anchor})
-            if p.auto and sid not in self.no_auto:
-                kind, what, late = p.auto[:3]
+            if p.auto and sid not in self.no_auto and p.who in people:
+                mark, late, of = p.auto
                 on = _anchor(p, late)
-                if kind == "card":
-                    scene["words"].append({"kind": "card", "text": what, "on": on, "until": _end(p)})
-                    snd.append({"sound": SFX["card"], "on": on})
-                elif p.who in people:
-                    of = p.auto[3] if len(p.auto) > 3 and p.auto[3] in people else p.who
-                    scene["marks"].append({"mark": what, "of": of, "on": on, "until": _end(p)})
-                    if what in SFX:
-                        snd.append({"sound": SFX[what], "on": on})
+                scene["marks"].append({"mark": mark, "of": of if of in people else p.who, "on": on, "until": _end(p)})
+                if mark in SFX:
+                    snd.append({"sound": SFX[mark], "on": on})
             things = [t for t in (p.thing, self._bubble(p) if p.bubble else None) if t]
             for tid in [t for t in shown if t not in things]:
                 scene["things"].append({"prop": tid, "do": "leave", "on": p.anchor, "by": "shrink"})
@@ -2127,7 +2111,7 @@ def stage(d) -> None:
             changed = True
         for w in rep.warnings:
             off = re.search(r"scene (l\d+[a-j]?): the \w+ mark of \w+ at ([\d.]+) s lies off screen", w)
-            pic = next((q for q in st.scene_runs.get(off.group(1), []) if q.auto and q.auto[0] == "mark"
+            pic = next((q for q in st.scene_runs.get(off.group(1), []) if q.auto
                         and id(q) not in st.unseen and q.t0 - 0.05 <= float(off.group(2)) < q.t1 + 0.05), None) \
                 if off else None
             if pic is not None:
@@ -2145,8 +2129,8 @@ def stage(d) -> None:
         for e in rep.errors:
             m = re.search(r"scene (l\d+[a-j]?)\b", e)
             if m and m.group(1) not in st.no_auto and any(q.auto for q in st.scene_runs.get(m.group(1), [])) \
-                    and re.search(r"\b(?:card|mark|words?|cover)\b", e):
-                st.no_auto.add(m.group(1))         # a mark or card the tool added found no room: it goes
+                    and re.search(r"\bmark\b", e):
+                st.no_auto.add(m.group(1))         # a mark the tool added is refused: it goes
                 changed = True
                 continue
             tag = re.search(r"the tag of (\w+) has no room", e)

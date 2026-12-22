@@ -93,7 +93,7 @@ MARK_HALF = 0.35              # of a mark's radius: about half the width of a dr
 MARK_CLEAR = 0.24             # of a mark's radius: a drop's or vein's half width and line, kept off the head box
 BESIDE_MARKS = ("sweat", "anger")   # marks drawn beside a head, never over the face
 # what a mark draws round its (x, y), in its radius r, as the renderer draws it: (left, top, right, bottom) and the px
-# it rises (hearts, notes, Zs float up); the rest (tears from the eyes, a ring of shock lines, a flash) is not here
+# it rises (hearts, notes, Zs float up); the rest (a ring of shock lines, a flash) is not here
 MARK_BODY = {"gloom": ((-0.84, -1.0, 0.84, -0.12), 0), "question": ((-0.27, -0.66, 0.27, 0.55), 0),
              "exclaim": ((-0.18, -0.64, 0.18, 0.5), 0), "idea": ((-0.64, -0.78, 0.64, 0.45), 0),
              "sparkles": ((-1.15, -1.15, 1.15, 1.15), 0), "resolve": ((-0.55, -0.55, 0.55, 0.55), 0),
@@ -112,8 +112,8 @@ MARK_LATE = 0.3             # s: a mark that a cut or a new pose would catch thi
 DESIGN = re.compile(r"(?:one original character: |reference model sheet \(|reference group sheet \(|"
                     r"always seen together: )(.+)", re.S)
 LYING_RATIO = 1.4              # a pose wider than this many times its height is lying, sized by its length
-MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom", "dizzy",
-         "zzz", "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus",
+MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "hearts", "idea", "gloom", "dizzy", "zzz",
+         "music", "burst", "star", "dust", "splash", "speed", "poof", "steam", "cracks", "flash", "focus",
          "resolve")
 AREA_MARKS = ("confetti", "rain", "snow", "petals", "bubbles")
 MOVE_S = {"toss": 0.5, "drop": 0.35, "hand": 0.45, "tip": 0.3, "leave": 0.3, "enter": 0.35}

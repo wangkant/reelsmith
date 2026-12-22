@@ -6,7 +6,7 @@ import { Img, random, useCurrentFrame } from "remotion";
 import {
   actAt, AngerVein, assetSrc, Boil, Bubbles, Burst, Confetti, Cracks, DizzyStars, drop, DustPuff, FocusLines, fontFamily,
   Framing, framingAt, GloomLines, Hearts, IdeaBulb, ImpactFlash, in2, isAsset, LineStyle, MusicNotes, out3, Performer, Petals,
-  Poof, popAt, PopMark, prog, Rain, ShockLines, Snow, Sparkles, Splash, SpeedLines, SteamCurls, SweatDrop, Tears, themeColor,
+  Poof, popAt, PopMark, prog, Rain, ShockLines, Snow, Sparkles, Splash, SpeedLines, SteamCurls, SweatDrop, themeColor,
   ToonStar, toss, useClip, useUnit, Walker, walkAt, withAlpha, wob, Zzz,
 } from "@reelsmith/kit";
 import type { ActOptions, AssetRef, Nudge, Pose, Tokens } from "@reelsmith/kit";
@@ -348,7 +348,6 @@ function Mark({ m, sc, c, at }: { m: StoryMark; sc: StoryScene; c: Ctx; at: numb
     case "sparkles": return <Sparkles {...k} r={r} size={r * 0.3} />;
     // a determined beat: one bold glint by the eye, not a start of surprise
     case "resolve": return <Sparkles {...k} n={1} r={r * 0.25} size={r * 0.55} seed={`resolve${at}`} />;
-    case "tears": return <Tears {...k} size={r * 0.26} />;
     case "hearts": return <Hearts {...k} size={r * 0.37} />;
     case "idea": return <IdeaBulb {...k} size={r} />;
     case "gloom": return <GloomLines {...k} size={r * 1.4} reach={m.reach ?? undefined} />;

@@ -74,17 +74,16 @@ This is how specific a picture must be. A picture:
   picture. Hands that meet over a thing handed over are fine without it.
 - `where`: the place, a set of `sets`; later pictures keep it. A new place is a new picture of its own, with its
   floor clear. Give each part of the story its place: one place may hold at most 40 % of the film.
-- `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, tears, hearts, idea,
-  resolve (a glint: a determined beat, never a shock)... Where you leave a picture bare, the director adds a mark of
-  the cue's kind on the cue word of its narration itself (a doubt, a rumour, a surprise, anger, strain, a success, a
-  determined beat) and a card for a number or a span of time; with no cue in the narration, the mark of the face the
-  picture's own `does` gives ("breathing hard" a sweat, a shrug a question, "jaw set" a resolve). It spreads them over
-  the film up to a good film's rate (about one every four seconds, each where the film has gone longest without one,
-  one a picture, never the same mark again within three seconds of the last one going (a shock staged as a resolve
-  counts as a resolve), none in the first second and no card in the first three, none on one drawing of two; a
-  group's above its heads). No one kind of mark goes over a quarter of the film's marks, cards and bubbles, the
-  screenplay's own counted and kept: past that a picture takes the next cue its words have, or stays bare, and the
-  kind used least comes first. A sweat drop or an anger vein stands wholly beside the head, never over the face. In a picture of two, the mark goes to the one the line
+- `mark` (optional): a drawn mark by the head: shock, anger, sweat, question, exclaim, sparkles, hearts, idea, resolve
+  (a glint: a determined beat, never a shock)... Tears are part of the drawing: say in `does` that the person cries.
+  Where you leave a picture bare, the director adds a mark of the cue's kind on the cue word of its narration itself
+  (a doubt, a surprise, anger, strain, a success, a determined beat); with no cue in the narration, the mark of the
+  face the picture's own `does` gives ("breathing hard" a sweat, a shrug a question, "jaw set" a resolve). It spreads
+  them over the film up to a good film's rate (about one every four seconds, each where the film has gone longest
+  without one, one a picture, never the same mark again within three seconds of the last one going (a shock staged as a
+  resolve counts as a resolve), none in the first second, none on one drawing of two; a group's above its heads). No
+  one kind of mark goes over a quarter of the film's marks, cards and bubbles, the screenplay's own counted and kept:
+  past that a picture takes the next cue its words have, or stays bare, and the kind used least comes first. A sweat drop or an anger vein stands wholly beside the head, never over the face. In a picture of two, the mark goes to the one the line
   names before the cue word; else a start (shock, sweat) goes to the other when the acting person does something to
   them, and to the acting person when not.
 - `card` (optional): a number, a date or a sum on a card, at most 6 characters or 3 words. Never the narration's own
@@ -251,11 +250,11 @@ picture as it is now and as it could be after (made from that line, `<...>` wher
   another thing in the hands, another person with them, or another place.
 - **Too little inner life**: fewer than a quarter of the lines carry a `bubble` (a few words of what it shows), a
   feeling `mark`, a `card` or a `stamp` (a good film has one on about half). Lines whose narration has a thought, a
-  rumour, a surprise, a doubt or a number are named with the exact field: `"bubble"`, `"mark": "shock"`,
-  `"mark": "question"`, `"mark": "resolve"`, or the number said, as `"card"`. A mark counts on the picture its word
+  rumour, a surprise or a doubt are named with the exact field: `"bubble"`, `"mark": "shock"`,
+  `"mark": "question"` or `"mark": "resolve"`. A mark counts on the picture its word
   falls in, and of its kind: a shock on a surprise, a question on a doubt, a resolve on a determined beat ("偏要",
-  "认定", "insists"). A line whose cue the director marks or puts on a card by itself (a bare picture of one person
-  where its word falls) counts as showing it and is not named. Where a line says someone thinks, fears, wants, hears
+  "认定", "insists"). A line whose cue the director marks by itself (a bare picture of one person where its
+  word falls) counts as showing it and is not named. Where a line says someone thinks, fears, wants, hears
   or says something about a person of `cast` or a thing with a picture of its own, the bubble asked or offered is that
   id. The storyboard also offers, without asking, a `bubble` or a `stamp` where a line thinks, hears or refuses
   something, since only you can say what it shows.
@@ -542,8 +541,8 @@ A scene:
   or a stamp never lies on a face (a stamp neither on a thing): it slides aside, rises to the top of the safe area or
   drops to just over the captions band, else it is an error. Words never shrink below what a phone reads, and two
   words that would cover each other are an error that says which to move.
-- **marks**: drawn effects by a head or over a thing: shock, anger, sweat, question, exclaim, sparkles, tears, hearts,
-  idea, resolve, dust, splash, speed, burst, star, poof, steam, flash; confetti, rain, snow, petals and bubbles fill the
+- **marks**: drawn effects by a head or over a thing: shock, anger, sweat, question, exclaim, sparkles, hearts, idea,
+  resolve, dust, splash, speed, burst, star, poof, steam, flash; confetti, rain, snow, petals and bubbles fill the
   picture.
 - **sounds**: a sound effect on a word; make one with `sound(p, id, kind, seconds)`.
 - **sets**: every scene happens in a set, so the picture is never empty paper. A set the catalogue lacks needs

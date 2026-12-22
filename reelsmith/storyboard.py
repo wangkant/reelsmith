@@ -26,13 +26,12 @@ EMPTY_TO = 0.45                 # a named finding asks for enough pictures to co
 EMPTY_NAMES = 3                 # at most this many pictures named at once
 EMPTY_FROM = 16                 # pictures a plan needs before the share means much (one picture moves it 6 %)
 THING_BIG = 0.3                 # a thing this wide (of the canvas) is not handed to anyone
-INNER_MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "tears", "hearts", "idea", "gloom",
-               "dizzy", "zzz", "music", "star", "resolve")
+INNER_MARKS = ("shock", "anger", "sweat", "question", "exclaim", "sparkles", "hearts", "idea", "gloom", "dizzy", "zzz",
+               "music", "star", "resolve")
 CHARS_S = 4.5                   # a speaking rate for lines not spoken yet
 SHOWN = ("on", "where", "who", "does", "holds", "by", "with", "touch", "thing", "mark", "bubble", "card", "stamp")
-# the storyboard asks for the kinds a reader feels most first: a thought or rumour, a turn, a doubt, then a number
-RANK = ("a thought", "a rumour", "determination", "a surprise", "a doubt", "anger", "strain", "success", "a number",
-        "a refusal")
+# the storyboard asks for the kinds a reader feels most first: a thought or rumour, a turn, then a doubt
+RANK = ("a thought", "a rumour", "determination", "a surprise", "a doubt", "anger", "strain", "success", "a refusal")
 CUES = tuple((c.kind, c.pattern, c.device) for c in sorted(C.TABLE, key=lambda c: RANK.index(c.kind)))
 # a mark answers a cue only when it is one of these
 MARK_FITS = C.FITS
@@ -494,19 +493,18 @@ def _shows_inner(n: int, mine: list[Pic], said: dict) -> bool:
 
 
 OWN_KINDS = tuple(c.kind for c in C.TABLE if C.own(c.kind))
-OPEN_CARD_S = 3.0               # the director adds no card before this (picplan.CARD_FROM_S)
 
 
 def _tool_adds(n: int, mine: list[Pic], said: dict, groups) -> bool:
-    """The director adds a mark or a number card here itself: on a bare picture, a cue of its narration it can show
-    or a face the picture's own words give it."""
+    """The director adds a mark here itself: on a bare picture, a cue of its narration it can show or a face the
+    picture's own words give it."""
     return any(_added(p, said) for p in mine)
 
 
 def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
     lines = sorted({p.n for p in pics})
     have = {n for n in lines if _shows_inner(n, [p for p in pics if p.n == n], said)}
-    # a line whose cue the director marks or carries on a card by itself shows it without being asked
+    # a line whose cue the director marks by itself shows it without being asked
     auto = {n for n in lines if n not in have and _tool_adds(n, [p for p in pics if p.n == n], said, groups)}
     need = math.ceil(len(lines) * INNER_SHARE)
     short = need - len(have) - len(auto)
@@ -558,9 +556,6 @@ def _inner(data, pics, said, groups) -> tuple[list[Fault], int, int]:
         elif fld == "bubble":
             after["bubble"] = f"<what {p.who} pictures here, drawn small: a person or a thing>"
             add = '"bubble": "<what is thought or said, drawn: a person or a thing>"'
-        elif fld == "card":
-            after["card"] = word
-            add = f'"card": "{word}"'
         elif fld == "stamp":
             after["stamp"] = verdict(word)
             add = f'"stamp": "{after["stamp"]}"'
@@ -702,16 +697,14 @@ def _hands(data, pics, said, groups, taken: set) -> tuple[list[Fault], float]:
 
 # ------------------------------------------------------------------ long stretches with nothing felt
 def _added(p: Pic, said: dict) -> bool:
-    """The director adds a mark or a card on this bare picture itself: a cue of its narration it can show, or a
-    face its own words give it."""
+    """The director adds a mark on this bare picture itself: a cue of its narration it can show, or a face its own
+    words give it."""
     if any(p.get(k) for k in ("mark", "card", "bubble", "stamp")) or (p.other and p.get("touch")) \
             or p.t1 - p.t0 < 0.8 or p.t0 < 1.0:
         return False
     v = said.get(p.n)
-    c = C.find(v.text[p.at:_end_at(p, v)], OWN_KINDS) if v else None
-    if c is not None:
-        return not (C.own(c.kind) == "card" and (not C.card_text(c.word) or p.t0 < OPEN_CARD_S))
-    return bool(C.in_does(str(p.get("does") or "")) or C.in_does(p.odoes))
+    return bool((v and C.find(v.text[p.at:_end_at(p, v)], OWN_KINDS))
+                or C.in_does(str(p.get("does") or "")) or C.in_does(p.odoes))
 
 
 def _end_at(p: Pic, v) -> int:
@@ -1107,7 +1100,7 @@ def _minded(data: dict, text: str, who: str, groups: set[str], shown=()) -> list
 
 def _suggest(data, pics, said, groups, named: set[int]) -> list[str]:
     """A bubble or a stamp where a line thinks, hears or refuses and shows none: what is in it only the screenplay
-    can say, so it is offered, not asked; the tool draws marks and number cards itself."""
+    can say, so it is offered, not asked; the tool draws marks itself."""
     out = []
     shown = _shown_things(data, pics)
     for n in sorted({p.n for p in pics}):

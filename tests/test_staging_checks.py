@@ -26,11 +26,11 @@ def test_a_push_ends_on_a_frame_the_timeline_resolves(demo):  # noqa: F811
 
 def test_cue_words_that_only_look_like_cues_are_not_cues():
     for text in ("他第一次见到这块石头", "有一天他走进作坊", "哪怕再难他也要做", "经验慢慢积累起来", "恐怕没人敢接",
-                 "它一点点变成了人形", "消息传得飞快", "一年后"):
+                 "它一点点变成了人形", "消息传得飞快", "这块石头放了四十多年"):
         assert C.find(text, P.OWN_KINDS) is None, text
     for text, kind in (("他终于成功了！", "success"), ("结果大家都夸他", "success"),
                        ("He finally won, and everyone admired it!", "success"), ("竟然没人要！", "a surprise"),
-                       ("结果石头裂了", "a surprise"), ("这块石头放了四十多年", "a number"), ("累得直不起腰", "strain")):
+                       ("结果石头裂了", "a surprise"), ("累得直不起腰", "strain")):
         assert C.find(text, P.OWN_KINDS).kind == kind, text
 
 
@@ -72,22 +72,6 @@ def test_a_screenplay_shock_staged_as_a_resolve_goes_on_the_one_who_acts():
     # a determined beat first is a resolve; a surprise said before it stays a shock
     assert st.swap.get(id(pics[1])) == "resolve" and st.swap.get(id(pics[2])) == "resolve"
     assert id(pics[3]) not in st.swap
-
-
-def test_no_card_is_added_on_the_opening_screen_but_a_mark_may_be():
-    texts = ["她守了二十多年，没想到它裂了。", "又过了二十多年。"]
-    pics = []
-    for n, (t0, t1) in enumerate(((0.0, 1.4), (1.4, 2.8), (3.0, 5.8)), 1):
-        p = P.Pic(1 if n < 3 else 2, n if n < 3 else 1, "没想到" if n == 2 else None, t0, "ann",
-                  "does something with both hands", None, None, None, None, False, "shop", None, None, None, None)
-        p.t1 = t1
-        pics.append(p)
-    voice = [S.Line(1, texts[0], 0.0, 2.8), S.Line(2, texts[1], 3.0, 5.8)]
-    st = P.Stager(SimpleNamespace(script=SimpleNamespace(cast={"ann": SimpleNamespace(group=0)}), pics=pics,
-                                  voice=voice))
-    st._devices()
-    assert pics[1].auto[:2] == ("mark", "shock") and pics[2].auto[:2] == ("card", "二十多年")
-    assert not any(p.auto and p.auto[0] == "card" and p.t0 + p.auto[2] < P.CARD_FROM_S for p in pics)
 
 
 def test_empty_hands_find_a_thing_when_every_hand_is_empty_and_nobody_holds_it_elsewhere():

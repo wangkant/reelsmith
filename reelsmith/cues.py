@@ -1,32 +1,21 @@
-"""The one table of narration cues: words that say a picture carries a thought, a rumour, a surprise, a doubt, a
-number and the like, and the device that shows each (a mark the tool can draw by itself, a card, or a bubble or stamp
-only the screenplay can fill)."""
+"""The one table of narration cues: words that say a picture carries a thought, a rumour, a surprise, a doubt and the
+like, and the device that shows each (a mark the tool can draw by itself, or a bubble or stamp only the screenplay can
+fill)."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-
-_NUM = r"[0-9零一二两三四五六七八九十百千万亿几]"
-# Han number words with a unit; "几" only after a measure word ("好几年", "几十年"), never alone ("几个人")
-# never an ordinal or a phrase ("第一次", "有一天", "这一年") nor a bare "一" with a unit ("一天", "一次")
-NUMBER = re.compile(r"(?<!第)(?!(?<=[有某这那哪每])一)(?!一个?(?:年|天|次|个月|小时|分钟|倍)(?![0-9零一二两三四五六七八九十百千万]))"
-                    r"(?:好|二?十|几十|几百|几千|上|近|整整)?" + _NUM + r"*" + r"[0-9零一二两三四五六七八九十百千万亿]"
-                    r"多?(?:个)?(?:年|岁|米|吨|天|个月|万|元|斤|公里|倍|世纪|%|小时|分钟|次)(?:多(?=[，。,.]|$))?|"
-                    r"好几(?:年|天|个月|次|十年)|"
-                    r"几十(?:年|万|次)|\b\d[\d,.]*\s*(?:years?|days?|months?|hours?|times|%|percent|tons?|metres?|"
-                    r"meters?|feet|dollars?|pounds?|francs?|lire)?\b")
 
 
 @dataclass(frozen=True)
 class Cue:
     kind: str                   # the storyboard's name for it
     pattern: str
-    device: str                 # "mark:<kind>", "card", "bubble" or "stamp"
+    device: str                 # "mark:<kind>", "bubble" or "stamp"
 
 
 # strongest first; a determined beat is matched before a surprise, so "偏偏要" never reads as shock
 TABLE: tuple[Cue, ...] = (
-    Cue("a number", NUMBER.pattern, "card"),
     Cue("determination", r"偏偏(?=要|不|就|把|拿)|(?<!偏)偏要|非要|硬要|硬是|一心|决心|下定|发誓|坚持|铁了心|咬牙|"
                          r"认准|认定|不肯罢休|动了手|动手干|开工|开干|"
                          r"\b(?:insists?|determined|vows?|swears?|refuses? to give up|stubborn(?:ly)?)\b",
@@ -68,16 +57,12 @@ DOES: tuple[Cue, ...] = (
         "mark:idea"),
 )
 # the marks that answer each kind, when a screenplay already gives a mark there
-FITS = {"a surprise": {"shock", "exclaim", "sweat", "dizzy", "anger", "tears"},
+FITS = {"a surprise": {"shock", "exclaim", "sweat", "dizzy", "anger"},
         "a doubt": {"question", "sweat", "dizzy", "gloom"},
         "determination": {"resolve", "anger", "sweat", "sparkles", "exclaim"},
         "anger": {"anger", "steam", "shock", "exclaim"},
-        "strain": {"sweat", "shock", "dizzy", "gloom", "tears"},
+        "strain": {"sweat", "shock", "dizzy", "gloom"},
         "success": {"sparkles", "star", "hearts", "exclaim", "idea"}}
-# what the tool may add by itself: a mark of the kind or the number on a card (a rumour states no doubt, so it gets
-# no question mark of its own)
-OWN = ("mark", "card")
-AUTO: dict[str, str] = {}
 # a bare exclamation or "结果" only says something follows: any other cue in the same words says what
 WEAK = re.compile(r"^(?:！|!|结果)$")
 
@@ -129,15 +114,6 @@ def in_does(text: str) -> Found | None:
 
 
 def own(kind: str) -> str | None:
-    """The device the tool adds by itself for a kind: "mark:<kind>" or "card", or None when only the screenplay can
-    fill it."""
-    dev = AUTO.get(kind) or KINDS[kind].device
-    return dev if dev.split(":")[0] in OWN else None
-
-
-def card_text(word: str) -> str | None:
-    """A number cue as a card: at most 6 characters or 3 words."""
-    word = word.strip()
-    if re.search(r"[㐀-鿿]", word):
-        return word if len(word) <= 6 else None
-    return word if len(word.split()) <= 3 else None
+    """The mark the tool adds by itself for a kind, or None when only the screenplay can fill it."""
+    device = KINDS[kind].device
+    return device.split(":")[1] if device.startswith("mark:") else None

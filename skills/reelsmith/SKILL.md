@@ -43,7 +43,7 @@ them in order:
 A film directed from a screenplay (`story(project, "direct", script={...})`) also asks you to look harder, and
 each ask says exactly what to answer: before any drawing, the storyboard's two weakest lines (rewrite them or keep
 them with a reason), and every line the tool's measures name (the lead alone too long, one picture over and over,
-no bubble, mark or card where the narration has a thought, surprise or number, an ending that shows the opening
+no bubble or mark where the narration has a thought, a surprise or a doubt, an ending that shows the opening
 again, too many pictures with empty hands, one gesture over and over, a thing the line says lies or breaks while its
 look stands whole): change each as its before/after shows (it is measured again, and "keep" does not answer it while it still
 measures weak); once everything is drawn, the comparison sheets (a row per person, per thing, the places:
@@ -56,7 +56,7 @@ puts one back), draws again, or asks about by name; a pick never undoes a measur
 reads far off the person's size makes render wait: draw it again once with the call the refusal gives, or answer
 `story(project, "looked", answers={"<id>": "keep: <why>"})`. A long comparison comes in
 parts of six sheets. The director also does some things itself, so do not write them by hand: a mark of the
-right kind or a number card on cue words the screenplay left bare, two people framed close as a two-shot, a cut in
+right kind on cue words the screenplay left bare, two people framed close as a two-shot, a cut in
 on someone held small beside a tall thing, and a slow push-in on a long shot. A bubble or a stamp it can only offer:
 the storyboard lists where one would fit.
 

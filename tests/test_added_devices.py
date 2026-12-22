@@ -1,5 +1,5 @@
-"""What the tool does by itself so a picture plan plays like a good film: marks and number cards on cue words, two
-people framed close together, a small person not held long, a held shot that pushes in, and empty hands measured."""
+"""What the tool does by itself so a picture plan plays like a good film: marks on cue words, two people
+framed close together, a small person not held long, a held shot that pushes in, and empty hands measured."""
 from types import SimpleNamespace
 
 from test_direct import stage  # noqa: F401 - the fixture
@@ -16,20 +16,18 @@ def test_a_determined_beat_is_a_resolve_never_a_shock():
     for text in ("米开朗基罗偏偏要了它，搭起架子动了手。", "他这块偏要雕成攥着弹弓的那一下。", "他认定这画该回意大利。",
                  "She insists on carving it."):
         c = C.find(text)
-        assert c.kind == "determination" and C.own(c.kind) == "mark:resolve", text
+        assert c.kind == "determination" and C.own(c.kind) == "resolve", text
     assert C.find("偏偏那天下了雨。").kind == "a surprise"
     assert "resolve" in S.MARKS and "shock" not in C.FITS["determination"]
 
 
-def test_numbers_and_spans_become_cards_and_only_marks_and_cards_are_the_tools_own():
-    assert [C.find(t).word for t in ("一搁就是二十多年。", "围着这块石头，一凿就是好几年。", "藏在屋里两年多。",
-                                     "五百多年前，佛罗伦萨有个雕刻家。")] == ["二十多年", "好几年", "两年多", "五百多年"]
-    assert C.card_text("二十多年") == "二十多年" and C.card_text("一千二百三十四万元") is None
+def test_only_marks_are_the_tools_own_and_a_number_is_no_cue():
+    assert C.find("倒回元丰二年秋天。") is None and C.find("It took 20 years.") is None
     assert C.own("a thought") is None and C.own("a refusal") is None      # only the screenplay can fill them
-    assert C.own("a rumour") is None and C.own("a number") == "card"       # a rumour states no doubt
+    assert C.own("a rumour") is None and C.own("a doubt") == "question"    # a rumour states no doubt
 
 
-# ------------------------------------------------------------------ marks and cards the tool adds
+# ------------------------------------------------------------------ marks the tool adds
 def _pic(n, k, on, t0, t1, who="ann", mark=None, card=None, other=None, bubble=None):
     p = P.Pic(n, k, on, t0, who, "does something with both hands", None, other, "nods" if other else None, None,
               False, "shop", mark, card, bubble, None)
@@ -44,17 +42,17 @@ def _stager(pics, texts, cast=None):
     return P.Stager(d)
 
 
-def test_the_tool_adds_a_mark_of_the_cue_s_kind_on_its_word_and_a_card_for_a_number():
+def test_the_tool_adds_a_mark_of_the_cue_s_kind_on_its_word_and_nothing_for_a_number():
     texts = ["她开了一家小店。", "她偏偏要了那块石头。", "一搁就是二十多年。", "原来钥匙在门口。"]
     pics = [_pic(1, 1, None, 0.0, 2.8), _pic(2, 1, None, 3.0, 5.8), _pic(3, 1, None, 6.0, 8.8),
             _pic(4, 1, None, 9.0, 11.8)]
     st = _stager(pics, texts)
     st._devices()
     assert pics[0].auto is None                                     # no cue, and the first second takes none
-    assert pics[1].auto[:2] == ("mark", "resolve")                 # a determined beat, not a shock
-    assert pics[2].auto[:2] == ("card", "二十多年")
-    assert pics[3].auto[:2] == ("mark", "shock")
-    assert 0 < pics[1].auto[2] < 3.0                               # on its word, a little into the picture
+    assert pics[1].auto[0] == "resolve"                         # a determined beat, not a shock
+    assert pics[2].auto is None
+    assert pics[3].auto[0] == "shock"
+    assert 0 < pics[1].auto[1] < 3.0                               # on its word, a little into the picture
 
 
 def test_one_device_a_picture_a_group_marked_by_its_heads_none_on_a_drawing_of_two_and_a_shock_on_a_resolve():
@@ -66,7 +64,7 @@ def test_one_device_a_picture_a_group_marked_by_its_heads_none_on_a_drawing_of_t
                                "bob": SimpleNamespace(group=0)})
     st._devices()
     assert pics[1].auto is None and st.swap == {id(pics[1]): "resolve"}
-    assert pics[2].auto[:2] == ("mark", "shock") and pics[3].auto is None
+    assert pics[2].auto[0] == "shock" and pics[3].auto is None
 
 
 def test_devices_stop_at_the_good_film_s_rate(monkeypatch):
@@ -250,8 +248,8 @@ def test_a_picture_with_no_cue_takes_the_mark_its_own_does_gives_on_whoever_does
     pics[2].odoes = "scratches his beard, frowning"
     st = _stager(pics, texts, {"ann": _person("Ann"), "bob": _person("Bob")})
     st._devices()
-    assert pics[1].auto[:2] == ("mark", "sweat") and pics[1].auto[3] == "ann"
-    assert pics[2].auto[:2] == ("mark", "question") and pics[2].auto[3] == "bob"
+    assert pics[1].auto[0] == "sweat" and pics[1].auto[2] == "ann"
+    assert pics[2].auto[0] == "question" and pics[2].auto[2] == "bob"
     assert C.in_does("claps a hand over her mouth") is None        # a clap is a cheer only with its hands
 
 
@@ -262,7 +260,7 @@ def test_devices_are_spread_where_the_film_went_longest_without_one(monkeypatch)
     monkeypatch.setattr(P, "MARK_SHARE", 1.0)
     st = _stager(pics, texts)
     st._devices()
-    at = sorted(p.t0 + p.auto[2] for p in pics if p.auto)
+    at = sorted(p.t0 + p.auto[1] for p in pics if p.auto)
     assert len(at) == 3 and min(b - a for a, b in zip(at, at[1:])) >= P.SPREAD_S - 1e-6
 
 
@@ -273,13 +271,13 @@ def test_the_same_mark_never_comes_twice_within_three_seconds(monkeypatch):
     st = _stager(pics, texts)
     st._span = lambda p, nxt: (texts[p.n - 1][4:] if p.k == 2 else texts[p.n - 1], 4 if p.k == 2 else 0)
     st._devices()
-    assert pics[1].auto is None and pics[2].auto[:2] == ("mark", "sparkles")
+    assert pics[1].auto is None and pics[2].auto[0] == "sparkles"
     pics[1].t0, pics[1].t1 = 3.5, 5.5                               # 1.5 s after the first sweat is gone: still not
     st._devices()
     assert pics[1].auto is None
     pics[1].t0, pics[1].t1 = 5.0, 7.0                               # 3 s after it: taken
     st._devices()
-    assert pics[1].auto[:2] == ("mark", "sweat")
+    assert pics[1].auto[0] == "sweat"
 
 
 def test_a_screenplay_shock_staged_as_a_resolve_counts_as_a_resolve(monkeypatch):
@@ -291,7 +289,7 @@ def test_a_screenplay_shock_staged_as_a_resolve_counts_as_a_resolve(monkeypatch)
     assert st.swap == {id(pics[0]): "resolve"} and pics[1].auto is None    # 1 s after a resolve: no second one
     pics[1].t0, pics[1].t1 = 6.5, 8.5
     st._devices()
-    assert pics[1].auto[:2] == ("mark", "resolve")
+    assert pics[1].auto[0] == "resolve"
 
 
 def _person(name, aka=(), role=""):
@@ -463,12 +461,12 @@ def test_no_one_mark_kind_goes_over_its_share_and_the_least_used_kind_comes_firs
     monkeypatch.setattr(P, "DEVICE_RATE", 0.4)
     st = _stager(pics, texts)
     st._devices()
-    kinds = [p.auto[1] for p in pics if p.auto]
+    kinds = [p.auto[0] for p in pics if p.auto]
     total = len(kinds) + 1
     cap = max(2, int(P.MARK_SHARE * round(P.DEVICE_RATE * 29.8)))
     assert kinds.count("sweat") + 1 <= cap and "question" in kinds and pics[0].mark == "sweat"
     assert total < round(P.DEVICE_RATE * 29.8) + 1                  # lines with only a strain left stay bare
-    assert all(p.auto is None for p in pics if p.n % 2 == 0 and p.auto and p.auto[1] != "sweat")
+    assert all(p.auto is None for p in pics if p.n % 2 == 0 and p.auto and p.auto[0] != "sweat")
 
 
 def test_a_thinker_is_never_their_own_bubble_and_a_group_is_no_bubble(stage):  # noqa: F811

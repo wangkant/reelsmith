@@ -686,7 +686,7 @@ def screenplay_ask(root: Path, data: dict, fresh: bool = True) -> str:
     k = _need_lines(data)
     got = measured(root, data)
     faults = got.faults
-    offer = (["Only you can say what a bubble or a stamp shows (the tool adds marks and number cards by itself); "
+    offer = (["Only you can say what a bubble or a stamp shows (the tool adds marks by itself); "
               "these pictures may take one, optional and not asked:", *(f"- {s}" for s in got.suggest)]
              if got.suggest else [])
     before = _state(root).get("screenplay") or {}
