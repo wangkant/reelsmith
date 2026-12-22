@@ -29,6 +29,7 @@ const MODES = ["film", "stills", "inspect"];
 const MAX_FRAMES = 600;
 const MARK = "@@inspect ";
 const TIMEOUT_MS = 120000;
+const CACHE_DAYS = 7;
 const FAKE = process.env.REELSMITH_FAKE_SOCKET_ERROR;
 // stills render on this many pages at once, each with its own local server (renderStill starts one per call)
 const WORKERS = Math.max(1, Math.min(8, Number(process.env.REELSMITH_STILL_WORKERS) ||
@@ -265,6 +266,20 @@ const failure = async (stage, err, bundleDir, extra = {}) => {
   return new Stop(stage, d.text, extra);
 };
 
+// webpack writes a cache folder of some 200 MB per configuration (each set of components is one) and never drops any
+const pruneCaches = (used) => {
+  try {
+    fs.utimesSync(used, new Date(), new Date());
+    const oldest = Date.now() - CACHE_DAYS * 86400000;
+    for (const name of fs.readdirSync(path.dirname(used))) {
+      const dir = path.join(path.dirname(used), name);
+      if (fs.statSync(dir).mtimeMs < oldest) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // another render may be pruning or reading the same folders
+  }
+};
+
 // ------------------------------------------------------------------ main
 
 const main = async (state) => {
@@ -286,6 +301,7 @@ const main = async (state) => {
   state.bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "reelsmith-bundle-"));
   let lastPct = -1;
   let serveUrl;
+  let cacheDir;
   const guardWarnings = [];
   try {
     serveUrl = await bundle({
@@ -323,9 +339,13 @@ const main = async (state) => {
             { dir: path.join(SRC, "presets"), names: used },
             { dir: library, names: used },
           ]),
+          { apply: (compiler) => compiler.hooks.done.tap("reelsmith-cache", () => {
+            cacheDir = compiler.options.cache.cacheLocation;
+          }) },
         ],
       }),
     });
+    pruneCaches(cacheDir);
   } catch (err) {
     const d = await describe(err);
     // the guard's own sentence, without webpack's resolve trace around it
