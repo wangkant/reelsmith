@@ -657,8 +657,9 @@ they only replace it, so the original is never changed), elsewhere it is copied
 once the disk is found to have room for it (with 256 MB to spare); the reply says which. A download goes only to
 public hosts, every redirect included, and is capped by `providers.import.max_mb` (200). `kind` `evidence` takes a
 page screenshot you already have (PNG, JPEG or WebP); its box is the whole picture until `update_asset` sets one.
-A video with an HDR transfer gets the note `probe` gives (section 9.7). A picture or an audio file the renderer has
-no decoder for (`media.PICTURE_CODECS`, `media.SOUND_CODECS`) is refused with the `ffmpeg` command that converts it;
+A video with an HDR transfer gets the note `probe` gives (section 9.7). A video whose picture is not H.264, VP8, VP9
+or AV1 (an iPhone's HEVC is not), or an audio file the renderer has no decoder for (`media.PICTURE_CODECS`,
+`media.SOUND_CODECS`), is refused with the `ffmpeg` command that converts it;
 a video of which only the sound is out of reach is taken with that command as a note, and `check` refuses a clip
 that plays it. With `REELSMITH_ROOT` set, local files must live inside it.
 

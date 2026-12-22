@@ -284,7 +284,7 @@ def import_asset(project, id, source, kind=None, *, opener=None, resolve=None):
             convert = media.convert_command(src or origin, final, picture)
             if picture or final == "audio":
                 return (f"{source}: the renderer cannot decode {picture or sound}. Convert it, then import the new "
-                        f"file: {convert}"), True
+                        f"file: {convert}{_hdr_note(part) if picture else ''}"), True
         w, h = header_size(part) or (0, 0)
         if final == "evidence" and not (w and h):
             return f"{source}: the picture's size cannot be read, so it cannot be evidence", True
@@ -302,8 +302,7 @@ def import_asset(project, id, source, kind=None, *, opener=None, resolve=None):
     facts = ", ".join(x for x in (facts, _human(dest.stat().st_size)) if x)
     if how == "linked":
         facts += "; hard-linked to the original, not copied"
-    hdr = _hdr(dest) if final == "video" else None
-    note = f"\nHDR ({hdr}): {importlib.import_module(f'{__package__}.footage').HDR_NOTE}." if hdr else ""
+    note = _hdr_note(dest) if final == "video" else ""
     if sound:
         note += (f"\nThe renderer cannot decode its {sound} sound. Muted, it plays as it is; to hear it, convert it and "
                  f"import the new file as {asset_id!r}: {convert}")
@@ -314,6 +313,11 @@ def _hdr(path: Path) -> str | None:
     if not shutil.which("ffprobe"):
         return None
     return importlib.import_module(f"{__package__}.footage").hdr_of_file(path)
+
+
+def _hdr_note(path: Path) -> str:
+    hdr = _hdr(path)
+    return f"\nHDR ({hdr}): {importlib.import_module(f'{__package__}.footage').HDR_NOTE}." if hdr else ""
 
 
 def _human(n: int) -> str:

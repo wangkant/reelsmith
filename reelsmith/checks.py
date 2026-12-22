@@ -350,18 +350,17 @@ def _evidence_scale(clip_type: str, w: float, h: float, bw: float, bh: float) ->
     return max(0.0, min(w / (bw + 2 * margin), max(10.0, h) / bh, 2.0))
 
 
-def _evidence_refs(value, key: str = ""):
-    """Evidence asset refs in resolved component props, at any depth."""
+def _asset_refs(value, kind: str, key: str = ""):
+    """Asset refs of one kind in resolved component props, at any depth."""
     if isinstance(value, dict):
-        if value.get("kind") == "evidence" and isinstance(value.get("src"), str) and re.match(r"^(asset|.+_asset)$",
-                                                                                             key or ""):
+        if value.get("kind") == kind and isinstance(value.get("src"), str) and re.match(r"^(asset|.+_asset)$", key or ""):
             yield value
             return
         for k, v in value.items():
-            yield from _evidence_refs(v, str(k))
+            yield from _asset_refs(v, kind, str(k))
     elif isinstance(value, list):
         for v in value:
-            yield from _evidence_refs(v, key)
+            yield from _asset_refs(v, kind, key)
 
 
 def evidence_panel(size, cap, w: float, h: float, line=None, around=None) -> tuple[float, float, float, float]:
@@ -424,7 +423,7 @@ def evidence_issues(resolved: dict, root: Path, profile: Profile | None = None) 
     for c in _visual_clips(resolved):
         content = c.get("content") or {}
         refs = [content] if c.get("type") == "evidence" else \
-            list(_evidence_refs(content.get("props"))) if c.get("type") == "component" else []
+            list(_asset_refs(content.get("props"), "evidence")) if c.get("type") == "component" else []
         box = c.get("box") or {}
         scale = (c.get("style") or {}).get("scale", 1)
         scale = float(scale) if isinstance(scale, (int, float)) and scale > 0 else 1.0
@@ -653,6 +652,8 @@ def _audible(item: dict) -> bool:
 def codec_issues(resolved: dict, root: Path) -> list[Issue]:
     """Clips that need a picture, or a sound that is heard, which the renderer cannot decode."""
     rows = [(c.get("id"), "video", c.get("content") or {}) for c in _screen_clips(resolved) if c.get("type") == "video"]
+    rows += [(c.get("id"), "video", ref) for c in _screen_clips(resolved)
+             for ref in _asset_refs((c.get("content") or {}).get("props"), "video")]
     rows += [(a.get("id"), "audio", a) for a in resolved.get("audio") or []]
     out: list[Issue] = []
     for cid, kind, src in rows:

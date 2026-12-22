@@ -1,6 +1,6 @@
 {
   "name": "reelsmith",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "A video editing harness for AI coding agents: the reelsmith MCP tools (a timeline the agent edits, renders and checks, with every preview shown in the result) and the skill that drives them",
   "author": {
     "name": "Qiankang Wang"

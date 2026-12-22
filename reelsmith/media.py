@@ -195,9 +195,10 @@ def duration(path: Path) -> float | None:
         return None
 
 
-# what the renderer decodes, its own ffmpeg included; the sound of AC-3 and MP2 only in a file without a picture
-PICTURE_CODECS = ("av1", "h263", "h264", "hevc", "mjpeg", "mpeg1video", "mpeg2video", "mpeg4", "png",
-                  "rawvideo", "theora", "vc1", "vp8", "vp9")
+# what the browser page decodes itself: Remotion's fallback for the rest (HEVC, MPEG-4) breaks off, or shows the wrong
+# frame, once free memory runs low
+PICTURE_CODECS = ("av1", "h264", "vp8", "vp9")
+# AC-3 and MP2 play only from a file without a picture
 SOUND_CODECS = ("aac", "flac", "mp3", "opus", "vorbis", "pcm_f", "pcm_s", "pcm_u")
 SOUND_FILE_CODECS = (*SOUND_CODECS, "ac3", "mp2")
 

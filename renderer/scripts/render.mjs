@@ -30,6 +30,8 @@ const MAX_FRAMES = 600;
 const MARK = "@@inspect ";
 const TIMEOUT_MS = 120000;
 const CACHE_DAYS = 7;
+// one webpack cache per set of components, about 250 MB each
+const CACHES_KEPT = 12;
 // not the temp folder: a killed run leaves its link to the project, and a temp cleaner may follow it
 const BUNDLES = path.join(ROOT, "node_modules", ".cache", "reelsmith-bundles");
 const FAKE = process.env.REELSMITH_FAKE_SOCKET_ERROR;
@@ -276,10 +278,11 @@ const pruneCaches = (used) => {
     fs.utimesSync(used, new Date(), new Date());
     const oldest = Date.now() - CACHE_DAYS * 86400000;
     for (const parent of [path.dirname(used), BUNDLES]) {
-      for (const name of fs.readdirSync(parent)) {
-        const dir = path.join(parent, name);
-        if (fs.statSync(dir).mtimeMs < oldest) fs.rmSync(dir, { recursive: true, force: true });
-      }
+      const dirs = fs.readdirSync(parent).map((name) => path.join(parent, name))
+        .map((dir) => ({ dir, at: fs.statSync(dir).mtimeMs })).sort((a, b) => b.at - a.at);
+      dirs.forEach(({ dir, at }, i) => {
+        if (at < oldest || (parent !== BUNDLES && i >= CACHES_KEPT)) fs.rmSync(dir, { recursive: true, force: true });
+      });
     }
   } catch {
     // another render may be pruning or reading the same folders
