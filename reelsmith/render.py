@@ -187,6 +187,9 @@ def _node_once(cmd: list, project: Path, mode: str, timeout: float, on_line=None
                          "too heavy (huge images, many blurred layers)"}
     res = _last_json(stdout)
     if res is None:
+        packages = _mod("doctor").check_renderer(_mod("doctor").system())
+        if not packages.ok:
+            return {"ok": False, "stage": "setup", "error": f"{packages.detail}. Run: {packages.fix}"}
         return {"ok": False, "stage": "node", "error": f"render.mjs exited {rc} without a result:\n"
                                                        f"{media.tail(stdout + chr(10) + stderr, 25, 2500)}"}
     if not res.get("ok") and rc != 0 and stderr.strip():
@@ -228,8 +231,9 @@ def failure_text(res: dict) -> str:
     error = str(res.get("error") or "").strip()
     if res.get("transient"):
         during = f" during {res['during']}" if res.get("during") else ""
+        what = "\n".join(error.splitlines()[:2])[:600]
         return (f"the renderer had a transient problem{during} (its local server or browser, not your project); it "
-                f"was retried once and failed again: {media.tail(error, 4, 600)}\nRun the same call again.")
+                f"was retried once and failed again: {what}\nRun the same call again.")
     if res.get("stage") == "component":
         # render.mjs leads with "component X crashed at File.tsx:N: ..." and the source lines
         return f"{error}\n  (fix the component, typecheck, then preview that moment again)"

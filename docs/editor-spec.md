@@ -233,9 +233,9 @@ motion: "push"|"pull"|"pan_left"|"pan_right"|"rise"|"still"   (image/video short
 Types and their fields:
 
 - `image`: `asset`, `fit` `"cover"|"contain"` (default cover), `focus` `[fx, fy]` 0..1, `motion`
-- `video`: `asset`, `trim_in` s (source seconds skipped), `rate` 1 (source seconds per film second), `loop` false,
-  `fit`, `focus`, `motion`, `volume` 0 (muted), `reverse` false, `hold` (a source second; section 3.4); film second
-  t of the clip shows source second trim_in + (t − start) × rate
+- `video`: `asset`, `trim_in` s (source seconds skipped), `rate` 1 (source seconds per film second; its sound keeps
+  its pitch, below 0.5 only in part), `loop` false, `fit`, `focus`, `motion`, `volume` 0 (muted), `reverse` false,
+  `hold` (a source second; section 3.4); film second t of the clip shows source second trim_in + (t − start) × rate
 - `text`: `text` (markup `**x**` = accent colour), `style`: TextStyle, `reveal`: `{"mode": "chars"|"words"|"lines"|
   "none", "dur": s}` (`lines` reveals the lines as laid out)
 - `shape`: `shape` `"rect"|"ellipse"|"line"|"arrow"|"path"`, `fill`, `stroke`, `stroke_width`, `d` (SVG path in box
@@ -938,9 +938,9 @@ bundle per call:
   `inspect.json`. A call takes at most 600 frames; the stills render on several pages of one browser at once, each
   with its own local server (`REELSMITH_STILL_WORKERS`, default up to 4 by the CPU count), and the result's
   `workers` says how many.
-- The public dir is the project dir. Webpack aliases `@reelsmith/kit` → `renderer/src/kit` and `@library` → the
-  folder in `REELSMITH_LIBRARY` (reelsmith sets it to the workspace's `library/components`; an empty folder when
-  unset). The import guard enforces section 6.
+- The public dir is a link to the project dir (a copy where Windows cannot link: a network folder). Webpack
+  aliases `@reelsmith/kit` → `renderer/src/kit` and `@library` → the folder in `REELSMITH_LIBRARY` (reelsmith sets
+  it to the workspace's `library/components`; an empty folder when unset). The import guard enforces section 6.
 - The last stdout line is JSON: `{"ok": true, ...}` or `{"ok": false, "stage", "error", "browserErrors"}`. Stage
   `component` names a crashed or missing component with its source line; stage `infra` with `"transient": true`
   is a socket, browser or compositor failure that a plain retry may pass (reelsmith retries it once).

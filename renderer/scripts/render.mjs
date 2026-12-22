@@ -3,10 +3,10 @@
 //            --scale=0.1..1 (output size), --range=A-B (frames A to B only)
 //   stills   <out> = a folder; each frame -> <out>/still_<frame>.png (at most 600 frames a call, several at once)
 //   inspect  <out> = a folder; stills as above plus <out>/inspect.json = {"frames": [{"frame", "png", "items"}]}
-// One bundle per call; the public dir is the project dir; @reelsmith/kit -> src/kit, @library -> $REELSMITH_LIBRARY
-// (an empty folder when unset), $REELSMITH_WORKSPACE's node_modules and library/made usable from the library;
-// the import guard enforces contract section 6. Progress lines go to stdout and the
-// last stdout line is JSON: {"ok": true, ..., "bundleMs", "renderMs", "timings", "port"} or
+// One bundle per call; its public dir is a link to the project dir; @reelsmith/kit -> src/kit, @library ->
+// $REELSMITH_LIBRARY (an empty folder when unset), $REELSMITH_WORKSPACE's node_modules and library/made usable
+// from the library; the import guard enforces contract section 6. Progress lines go to stdout and the last
+// stdout line is JSON: {"ok": true, ..., "bundleMs", "renderMs", "timings", "port"} or
 // {"ok": false, "stage", "error", "browserErrors", "timings"}. `timings` is ms per stage (bundle, browser,
 // composition, render, cleanup, total); `port` is the local server port this call used (each call picks a free one).
 // Failure stages of note:
@@ -30,6 +30,8 @@ const MAX_FRAMES = 600;
 const MARK = "@@inspect ";
 const TIMEOUT_MS = 120000;
 const CACHE_DAYS = 7;
+// not the temp folder: a killed run leaves its link to the project, and a temp cleaner may follow it
+const BUNDLES = path.join(ROOT, "node_modules", ".cache", "reelsmith-bundles");
 const FAKE = process.env.REELSMITH_FAKE_SOCKET_ERROR;
 // stills render on this many pages at once, each with its own local server (renderStill starts one per call)
 const WORKERS = Math.max(1, Math.min(8, Number(process.env.REELSMITH_STILL_WORKERS) ||
@@ -193,7 +195,9 @@ const describe = async (err, bundleDir = null) => {
   const lines = (stack.includes(msg) ? stack : `${msg}\n${stack}`)
     .split("\n")
     .filter((l) => l.trim() && l.trim() !== "undefined")
-    .filter((l) => !/^\s*at .*(node_modules|node:|bundle\.js|__puppeteer|render\.mjs)/.test(l));
+    .filter((l) => !/^\s*at .*(node_modules|node:|bundle\.js|__puppeteer|render\.mjs)/.test(l))
+    // the compositor's backtrace
+    .filter((l) => !/^\s*(\d+: |at .*\.rs:\d+)/.test(l));
   const frames = bundleDir ? await sourceFrames((err && err.stackFrame) || [], bundleDir) : [];
   return { text: clip([...lines.slice(0, 12), ...frames.map((f) => f.line)].join("\n")), frames, message: msg };
 };
@@ -271,12 +275,27 @@ const pruneCaches = (used) => {
   try {
     fs.utimesSync(used, new Date(), new Date());
     const oldest = Date.now() - CACHE_DAYS * 86400000;
-    for (const name of fs.readdirSync(path.dirname(used))) {
-      const dir = path.join(path.dirname(used), name);
-      if (fs.statSync(dir).mtimeMs < oldest) fs.rmSync(dir, { recursive: true, force: true });
+    for (const parent of [path.dirname(used), BUNDLES]) {
+      for (const name of fs.readdirSync(parent)) {
+        const dir = path.join(parent, name);
+        if (fs.statSync(dir).mtimeMs < oldest) fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
   } catch {
     // another render may be pruning or reading the same folders
+  }
+};
+
+// The project as the bundle's public dir: the bundler would copy it whole, footage included. False where a link cannot
+// reach it (a network folder on Windows), so it has to be copied.
+const linkProject = (projectDir, link) => {
+  try {
+    fs.symlinkSync(projectDir, link, "junction");
+    fs.statSync(link);
+    return true;
+  } catch {
+    fs.rmSync(link, { force: true });
+    return false;
   }
 };
 
@@ -298,7 +317,9 @@ const main = async (state) => {
   const used = componentNames(resolved);
   const inputProps = { resolved, mode: args.mode };
 
-  state.bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "reelsmith-bundle-"));
+  fs.mkdirSync(BUNDLES, { recursive: true });
+  state.bundleDir = fs.mkdtempSync(path.join(BUNDLES, "bundle-"));
+  const linked = linkProject(args.projectDir, path.join(state.bundleDir, "public"));
   let lastPct = -1;
   let serveUrl;
   let cacheDir;
@@ -308,7 +329,7 @@ const main = async (state) => {
       entryPoint: path.join(SRC, "index.ts"),
       rootDir: ROOT,
       outDir: state.bundleDir,
-      publicDir: args.projectDir,
+      publicDir: linked ? path.join(state.bundleDir, "none") : args.projectDir,
       enableCaching: true,
       onProgress: (p) => {
         const pct = Math.floor(p / 25) * 25;

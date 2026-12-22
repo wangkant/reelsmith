@@ -1,7 +1,7 @@
 // A picture or a clip filling its parent (cover/contain around a focus point), optionally moving (Ken Burns).
 // The image/video clip types use it with no motion (their motion is zoom/pan keyframes on the clip); the kit
 // re-exports it for components.
-import React from "react";
+import React, { useState } from "react";
 import { AnimatedImage, Easing, Freeze, Img, interpolate, Loop, useCurrentFrame } from "remotion";
 import { Video, type VideoObjectFit } from "@remotion/media";
 import { useClip } from "../kit/context";
@@ -81,6 +81,7 @@ const VideoBody: React.FC<{
   keys?: Keyframe[] | null; fadeIn?: number; fadeOut?: number; dur: number; hold: number | null; rateKeys: Keyframe[] | null;
 }> = ({ m, style, trimIn, rate, loop, volume, fps, keys, fadeIn, fadeOut, dur, hold, rateKeys }) => {
   const f = useCurrentFrame();
+  const [fellBack, setFellBack] = useState(false);
   const src = srcUrl(m.src);
   const { objectFit, ...css } = style;
   const fitCss = (objectFit as VideoObjectFit | undefined) ?? "cover";
@@ -111,6 +112,12 @@ const VideoBody: React.FC<{
       src={src}
       trimBefore={trimIn > 0 ? Math.round(trimIn) : undefined}
       playbackRate={rate}
+      // the voice keeps its pitch at any speed; OffthreadVideo's sound keeps it by itself
+      toneFrequency={fellBack ? 1 : Math.min(2, 1 / rate)}
+      onError={() => {
+        setFellBack(true);
+        return "fallback";
+      }}
       muted={!heard}
       volume={level}
       objectFit={fitCss}

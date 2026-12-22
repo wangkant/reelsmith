@@ -7,7 +7,7 @@ export const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t);
 
 export const num = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 
-/** A project-relative asset path to a URL the page can load (the bundle's public dir is the project). */
+/** A project-relative asset path to a URL the page can load (the bundle's public dir links to the project). */
 export const srcUrl = (src: string): string => {
   if (!src) return src;
   if (/^(https?:|data:|blob:)/i.test(src)) return src;
