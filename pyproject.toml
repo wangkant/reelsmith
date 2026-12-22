@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reelsmith"
-version = "0.2.0"
+version = "0.2.1"
 description = "A video editing harness for AI coding agents, packaged as a Claude Code plugin: an NLE timeline the agent edits, renders and checks, for any canvas and language"
 readme = "README.md"
 license = "Apache-2.0"
