@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import string
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -145,6 +146,20 @@ def _decode(raw: bytes, charset: str | None, html: bool) -> str:
 
 
 # ------------------------------------------------------------------ fetching
+def _ascii_url(url: str) -> str:
+    """The URL as a request can carry it: the host in IDNA, other non-ASCII characters percent-encoded."""
+    parts = urllib.parse.urlsplit(url)
+    parts = parts._replace(netloc=parts.netloc.encode("idna").decode("ascii"))
+    return urllib.parse.quote(parts.geturl(), safe=string.punctuation)
+
+
+def _proxied(req: urllib.request.Request, hostport: str) -> urllib.request.Request:
+    # set_proxy replaces req.host, which urllib would otherwise send as the Host header, in an https tunnel too
+    req.add_unredirected_header("Host", req.host)
+    req.set_proxy(hostport, "http")
+    return req
+
+
 class _ThroughGuard(urllib.request.HTTPRedirectHandler):
     """Every redirect hop is checked and sent through the guard proxy, like the first request."""
 
@@ -157,9 +172,7 @@ class _ThroughGuard(urllib.request.HTTPRedirectHandler):
         if why:
             raise FetchError(f"the page redirected to {newurl[:200]}, which is refused: {why}")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None:
-            new.set_proxy(self.hostport, "http")
-        return new
+        return new and _proxied(new, self.hostport)
 
 
 def default_proxy() -> str | None:
@@ -186,9 +199,8 @@ def _open(url: str, upstream: str | None, resolve, trusted, connect, timeout: fl
             # an empty ProxyHandler: no environment or registry proxy may route around the guard
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _ThroughGuard(hostport))
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": ACCEPT, "Accept-Language": language})
-            req.set_proxy(hostport, "http")
             try:
-                with opener.open(req, timeout=timeout) as resp:
+                with opener.open(_proxied(req, hostport), timeout=timeout) as resp:
                     return resp.status, resp.headers, resp.read(MAX_BYTES + 1), resp.geturl()
             except urllib.error.HTTPError as exc:
                 if upstream and gp.upstream_failed:
@@ -230,6 +242,10 @@ def fetch(url: str, max_chars: int = DEFAULT_CHARS, *, proxy: str | None = None,
     why = guard.check_url(url)
     if why:
         return why, True
+    try:
+        url = _ascii_url(url)
+    except UnicodeError:
+        return f"Not a valid URL: {url[:200]}", True
     upstream = default_proxy() if proxy is None else (proxy or None)
     check_resolve = resolve or (netcheck.doh_resolver(upstream) if upstream else None)
     why = netcheck.public_url(url, check_resolve, trusted)
