@@ -452,12 +452,12 @@ def media_duration(path: Path) -> float | None:
 
 
 def header_size(path: Path) -> tuple[int, int] | None:
-    """(w, h) from a PNG, GIF, JPEG or WebP header without decoding; None for anything else."""
+    """(w, h) of a PNG, GIF, JPEG or WebP as a browser shows it, from its header; None for anything else."""
     try:
         with open(path, "rb") as fh:
             head = fh.read(64)
             if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-                return struct.unpack(">II", head[16:24])
+                return _png_size(fh)
             if head[:6] in (b"GIF87a", b"GIF89a"):
                 return struct.unpack("<HH", head[6:10])
             if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
@@ -467,6 +467,29 @@ def header_size(path: Path) -> tuple[int, int] | None:
     except (OSError, struct.error):
         return None
     return None
+
+
+def _quarter_turned(exif: bytes) -> bool:
+    """Exif orientation 5 to 8: the browser turns the picture upright (a JPEG or PNG; it leaves a WebP as stored)."""
+    from PIL import Image
+    data = Image.Exif()
+    try:
+        data.load(exif)
+    except (SyntaxError, struct.error):
+        return False
+    return data.get(0x0112) in (5, 6, 7, 8)
+
+
+def _png_size(fh) -> tuple[int, int]:
+    fh.seek(16)
+    w, h = struct.unpack(">II", fh.read(8))
+    fh.seek(33)
+    while len(chunk := fh.read(8)) == 8 and chunk[4:] != b"IDAT":
+        length = struct.unpack(">I", chunk[:4])[0]
+        if chunk[4:] == b"eXIf":
+            return (h, w) if _quarter_turned(fh.read(length)) else (w, h)
+        fh.seek(length + 4, 1)
+    return w, h
 
 
 def _webp_size(head: bytes) -> tuple[int, int] | None:
@@ -484,6 +507,7 @@ def _webp_size(head: bytes) -> tuple[int, int] | None:
 
 def _jpeg_size(fh) -> tuple[int, int] | None:
     fh.seek(2)
+    turned = False
     while True:
         marker = fh.read(2)
         if len(marker) < 2 or marker[0] != 0xFF:
@@ -497,8 +521,10 @@ def _jpeg_size(fh) -> tuple[int, int] | None:
         if marker[1] in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
             data = fh.read(5)
             h, w = struct.unpack(">HH", data[1:5])
-            return w, h
-        fh.seek(length - 2, 1)
+            return (h, w) if turned else (w, h)
+        data = fh.read(max(0, length - 2))
+        if marker[1] == 0xE1 and data[:6] == b"Exif\0\0":
+            turned = _quarter_turned(data)
 
 
 def image_size(path: Path) -> tuple[int, int]:

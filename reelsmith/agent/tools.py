@@ -163,6 +163,9 @@ def reelsmith_tool(name: str, fn, project: Path, scope: guard.Scope) -> Tool:
             return _fail(why)
         if takes_project:
             args["project"] = str(project)          # the guard saw the same project: "." must not mean our cwd
+        why = rtools.unknown_arguments(fn, args)
+        if why:
+            return _fail(why)
         try:
             kwargs = meta.fn_metadata.validate_arguments(args)
         except ValidationError as exc:

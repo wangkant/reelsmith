@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from .. import netcheck
+from .. import media, netcheck
 from ..workspace import project_file, root_fence
 from .config import (Context, ProviderError, check_id, check_replaceable, context, header_size, number, probe,
                      read_project, register_asset, rel, safe_tool)
@@ -167,6 +167,10 @@ def _copy_capped(read, dst: Path, cap: int) -> int:
 
 def download(url: str, dst: Path, cap: int, opener=None, *, resolve=None, trusted=(), evidence: bool = False) -> str:
     """Fetch url into dst under the cap; the final URL. url and every redirect hop must be public http(s)."""
+    try:
+        url = netcheck.ascii_url(url)
+    except ValueError:
+        raise ProviderError(f"not a valid web address: {url[:120]}") from None
     if resolve is None and opener is None:
         resolve = netcheck.env_resolver(url)      # urllib sends it through the environment's proxy, if any
     why = netcheck.public_url(url, resolve, trusted)
@@ -275,6 +279,12 @@ def import_asset(project, id, source, kind=None, *, opener=None, resolve=None):
         if why:
             return f"{source}: {why}", True
         check_replaceable(ctx, asset_id, final)
+        picture, sound = media.stream_facts(part)[2] if final in ("video", "audio") else ("", "")
+        if picture or sound:
+            convert = media.convert_command(src or origin, final, picture)
+            if picture or final == "audio":
+                return (f"{source}: the renderer cannot decode {picture or sound}. Convert it, then import the new "
+                        f"file: {convert}"), True
         w, h = header_size(part) or (0, 0)
         if final == "evidence" and not (w and h):
             return f"{source}: the picture's size cannot be read, so it cannot be evidence", True
@@ -294,6 +304,9 @@ def import_asset(project, id, source, kind=None, *, opener=None, resolve=None):
         facts += "; hard-linked to the original, not copied"
     hdr = _hdr(dest) if final == "video" else None
     note = f"\nHDR ({hdr}): {importlib.import_module(f'{__package__}.footage').HDR_NOTE}." if hdr else ""
+    if sound:
+        note += (f"\nThe renderer cannot decode its {sound} sound. Muted, it plays as it is; to hear it, convert it and "
+                 f"import the new file as {asset_id!r}: {convert}")
     return f"Imported {asset_id!r}: {rel(ctx, dest)} ({final}, {facts}).{reg}{note}", False
 
 

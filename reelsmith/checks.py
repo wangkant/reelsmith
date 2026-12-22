@@ -313,11 +313,11 @@ def ink_line_px(path: Path, box) -> float | None:
 
 
 def _measure_ink(path: Path, box) -> float | None:
+    from PIL import Image, ImageOps
     try:
-        from PIL import Image
         with Image.open(path) as im:
-            gray = im.convert("L")
-    except OSError:
+            gray = (im if im.format == "WEBP" else ImageOps.exif_transpose(im)).convert("L")    # as header_size
+    except (OSError, Image.DecompressionBombError):
         return None
     x, y, w, h = (float(v) for v in box)
     x0, y0 = max(0, int(x)), max(0, int(y))
@@ -650,6 +650,21 @@ def _audible(item: dict) -> bool:
     return (item.get("volume") or 0) > 0 or any((k.get("v") or 0) > 0 for k in item.get("volumeKeys") or [])
 
 
+def codec_issues(resolved: dict, root: Path) -> list[Issue]:
+    """Clips that need a picture, or a sound that is heard, which the renderer cannot decode."""
+    rows = [(c.get("id"), "video", c.get("content") or {}) for c in _screen_clips(resolved) if c.get("type") == "video"]
+    rows += [(a.get("id"), "audio", a) for a in resolved.get("audio") or []]
+    out: list[Issue] = []
+    for cid, kind, src in rows:
+        path = root / str(src.get("src") or "")
+        picture, sound = media.stream_facts(path)[2]
+        if (kind == "video" and picture) or (sound and _audible(src)):
+            out.append(Issue("error", str(cid), f"the renderer cannot decode the {picture or sound} of {src['src']}: "
+                                                "convert it and import the new file over the same id: "
+                                                f"{media.convert_command(path, kind, picture)}"))
+    return out
+
+
 def sound_issues(resolved: dict, root: Path) -> list[Issue]:
     """Footage with sound in a film where nothing is heard: video clips are muted unless given a volume."""
     videos = [c for c in _screen_clips(resolved) if c.get("type") == "video"]
@@ -733,7 +748,8 @@ def _project_issues(root: Path) -> list[Issue]:
         return sort_issues(issues + [Issue("error", "resolve", f"the project does not resolve: {exc}")])
     issues += duration_issues(resolved, profile) + advice_issues(resolved, rules, profile)
     trims = {c.id: c.trim_in for t in doc.tracks for c in getattr(t, "clips", None) or [] if hasattr(c, "trim_in")}
-    issues += screen_issues(resolved, profile) + overrun_issues(resolved, root, trims) + sound_issues(resolved, root)
+    issues += screen_issues(resolved, profile) + overrun_issues(resolved, root, trims) + sound_issues(resolved, root) + \
+        codec_issues(resolved, root)
     issues += (cover_issues(resolved) if cover_matters(profile, rules) else []) + \
         evidence_issues(resolved, root, profile)
     return sort_issues(issues)

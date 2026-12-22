@@ -75,6 +75,9 @@ def argument_text(name: str, arguments: dict, exc: ValidationError, schema: dict
 
 class Server(MCPServer):
     async def call_tool(self, name, arguments, context=None):
+        why = tools.unknown_arguments(EXPOSED[name], arguments) if name in EXPOSED else ""
+        if why:
+            raise ToolError(why)
         try:
             return await super().call_tool(name, arguments, context)
         except ToolError as exc:

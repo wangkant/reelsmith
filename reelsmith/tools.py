@@ -3,6 +3,7 @@ these. No tool raises: a failure comes back as text that says what to do, with `
 import copy
 import functools
 import importlib
+import inspect
 import json
 import os
 import re
@@ -1506,6 +1507,7 @@ TOOLS = {f.__name__: f for f in (manual, describe, new_project, edit, undo, redo
                                  sound, import_asset, assets, stock, take, keep,
                                  probe, frames, scenes, silences, transcribe, notes, note, typecheck, add_package,
                                  run_script, story)}
+CLIENT_ARGUMENTS = ("wait_for_previous",)      # Gemini CLI offers it on every tool and sends it to the server
 GROUPS = {"story": ("new_project", "manual", "notes", "note", "speak", "stock", "take", "draw_many", "story",
                     "sound", "preview", "render", "check"),
           "all": tuple(TOOLS)}
@@ -1523,6 +1525,14 @@ def group_name(name: str | None = None, ws=None) -> str:
                 raise ValueError(f"tool group {value!r}: one of {', '.join(GROUPS)}")
             return key
     return "all"
+
+
+def unknown_arguments(fn, arguments) -> str:
+    """What to tell a caller that names arguments `fn` does not take: dropped, they would pass for heeded."""
+    takes = inspect.signature(fn).parameters
+    unknown = [a for a in arguments if a not in takes and a not in CLIENT_ARGUMENTS]
+    return (f"{fn.__name__} was not run: it has no argument {', '.join(unknown)}; it takes {', '.join(takes)}."
+            if unknown else "")
 
 
 def tools_for(group: str = "all") -> dict:

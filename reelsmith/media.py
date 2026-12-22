@@ -10,6 +10,7 @@ import signal
 import subprocess
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BLACK_FILTER = "blackdetect=d=0.2:pic_th=0.98:pix_th=0.05"  # 0.10 calls the night ground (#16130F, luma ~33) black
 FREEZE_FILTER = "freezedetect=n=-60dB:d=2"
@@ -194,24 +195,57 @@ def duration(path: Path) -> float | None:
         return None
 
 
-_FACTS: dict[tuple, tuple[float | None, bool]] = {}
+# what the renderer decodes, its own ffmpeg included; the sound of AC-3 and MP2 only in a file without a picture
+PICTURE_CODECS = ("av1", "h263", "h264", "hevc", "mjpeg", "mpeg1video", "mpeg2video", "mpeg4", "png",
+                  "rawvideo", "theora", "vc1", "vp8", "vp9")
+SOUND_CODECS = ("aac", "flac", "mp3", "opus", "vorbis", "pcm_f", "pcm_s", "pcm_u")
+SOUND_FILE_CODECS = (*SOUND_CODECS, "ac3", "mp2")
 
 
-def stream_facts(path: Path) -> tuple[float | None, bool]:
-    """(seconds, has sound) of a video or audio file, kept while its size and mtime stay; (None, False) when it
-    cannot be read."""
+def undecodable(info: dict) -> tuple[str, str]:
+    """(picture codec, sound codec) of the streams the renderer plays, the first of each; "" for one it decodes."""
+    first: dict[str, str] = {}
+    for s in info.get("streams") or []:
+        if not (s.get("disposition") or {}).get("attached_pic"):
+            first.setdefault(s.get("codec_type"), str(s.get("codec_name") or "unknown"))
+    picture, sound = first.get("video", ""), first.get("audio", "")
+    heard = sound.startswith(SOUND_CODECS if picture else SOUND_FILE_CODECS)
+    return "" if picture in PICTURE_CODECS else picture, "" if heard else sound
+
+
+def convert_command(source: Path | str, kind: str, picture: str = "") -> str:
+    """The ffmpeg line that makes a "video" or "audio" file decodable, beside it (an address: in the shell's folder);
+    `picture` is its codec when the picture must be encoded again."""
+    from . import doctor
+    name = source if isinstance(source, Path) else Path(urlsplit(source).path)
+    out = f"{name.stem}-converted{'.mp4' if kind == 'video' else '.m4a'}"
+    # H.264 wants even sides
+    encode = '-vf "crop=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 16 -pix_fmt yuv420p'
+    how = "-vn" if kind == "audio" else encode if picture else "-c:v copy"
+    src, dst = (doctor.quote(x, doctor.system()) for x in (source, name.with_name(out) if name is source else out))
+    return f"ffmpeg -i {src} {how} -c:a aac -b:a 320k {dst}"
+
+
+_FACTS: dict[tuple, tuple[float | None, bool, tuple[str, str]]] = {}
+
+
+def stream_facts(path: Path) -> tuple[float | None, bool, tuple[str, str]]:
+    """(seconds, has sound, undecodable codecs) of a video or audio file, kept while its size and mtime stay;
+    (None, False, ("", "")) when it cannot be read."""
+    unread = None, False, ("", "")
     try:
         st = Path(path).stat()
     except OSError:
-        return None, False
+        return unread
     key = (str(path), st.st_mtime_ns, st.st_size)
     if key not in _FACTS:
         try:
             info = probe(Path(path))
             secs = float(info.get("format", {}).get("duration") or 0) or None
-            _FACTS[key] = secs, any(s.get("codec_type") == "audio" for s in info.get("streams") or [])
+            _FACTS[key] = (secs, any(s.get("codec_type") == "audio" for s in info.get("streams") or []),
+                           undecodable(info))
         except (RuntimeError, ValueError):
-            _FACTS[key] = None, False
+            _FACTS[key] = unread
     return _FACTS[key]
 
 

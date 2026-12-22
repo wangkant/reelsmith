@@ -23,6 +23,7 @@ from . import library, locales
 from . import timeexpr as T
 from .issues import Issue
 from .profiles import fps_label
+from .providers.config import header_size
 from .workspace import WorkspaceError, find_workspace, project_file, project_paths, project_root
 
 PHRASE_MIN = 4
@@ -211,59 +212,13 @@ def _stamp(path: Path) -> tuple | None:
 
 
 def image_size(path: Path) -> tuple[int, int] | None:
-    """(w, h) from a PNG, JPEG, WebP or GIF header; None when unreadable."""
+    """header_size, kept while the file stays as it is."""
     key = _stamp(path)
     if key is None:
         return None
     if key not in _SIZES:
-        _SIZES[key] = _header_size(path)
+        _SIZES[key] = header_size(path)
     return _SIZES[key]
-
-
-def _header_size(path: Path) -> tuple[int, int] | None:
-    try:
-        with open(path, "rb") as f:
-            head = f.read(32)
-            if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-                return struct.unpack(">II", head[16:24])
-            if head[:6] in (b"GIF87a", b"GIF89a"):
-                return struct.unpack("<HH", head[6:10])
-            if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-                return _webp(head)
-            if head[:2] == b"\xff\xd8":
-                return _jpeg(f)
-    except (OSError, struct.error):
-        return None
-    return None
-
-
-def _webp(head: bytes) -> tuple[int, int] | None:
-    chunk = head[12:16]
-    if chunk == b"VP8 ":
-        w, h = struct.unpack("<HH", head[26:30])
-        return w & 0x3FFF, h & 0x3FFF
-    if chunk == b"VP8L":
-        b = head[21:25]
-        return 1 + (((b[1] & 0x3F) << 8) | b[0]), 1 + (((b[3] & 0xF) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6))
-    if chunk == b"VP8X":
-        return 1 + int.from_bytes(head[24:27], "little"), 1 + int.from_bytes(head[27:30], "little")
-    return None
-
-
-def _jpeg(f) -> tuple[int, int] | None:
-    f.seek(2)
-    while True:
-        marker = f.read(2)
-        if len(marker) < 2 or marker[0] != 0xFF:
-            return None
-        if marker[1] in (0xD8, 0x01) or 0xD0 <= marker[1] <= 0xD7:
-            continue
-        size = struct.unpack(">H", f.read(2))[0]
-        if marker[1] in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            f.read(1)
-            h, w = struct.unpack(">HH", f.read(4))
-            return w, h
-        f.seek(size - 2, 1)
 
 
 def image_inset(path: Path) -> tuple[int, int] | None:
@@ -273,14 +228,14 @@ def image_inset(path: Path) -> tuple[int, int] | None:
     if key is None:
         return None
     if key not in _INSETS:
+        from PIL import Image
         _INSETS[key] = None
         try:
-            from PIL import Image
             with Image.open(path) as im:
                 if "A" in im.getbands() or "transparency" in im.info:
                     box = im.convert("RGBA").getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox()
                     _INSETS[key] = (box[1], im.height - box[3]) if box else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, Image.DecompressionBombError):
             pass
     return _INSETS[key]
 
@@ -1794,5 +1749,5 @@ def describe(project, at=None) -> str:
         rows.append(f"issues ({len(issues)}):")
         rows += [f"  {i}" for i in issues[:40]] + ([f"  ... and {len(issues) - 40} more"] if len(issues) > 40 else [])
     else:
-        rows.append("issues: none")
+        rows.append("project file: valid (check says whether it can be delivered)")
     return "\n".join(rows)

@@ -24,7 +24,7 @@ There is no pipeline and no template. Call any tool at any time. A good loop:
 
 Every tool takes `project` = the path of the project folder (the one holding `project.json`). Tools never throw:
 a failure comes back as text that says what to do. From a shell: `reelsmith <tool> <project> ...` (`--help` on
-each); `edit` takes the ops as JSON, `@ops.json` or `-` (stdin).
+each; not `story`, `stock`, `take`, `keep`); `edit` takes the ops as JSON, `@ops.json` or `-` (stdin).
 
 ## The canvas and the platform
 
@@ -203,7 +203,7 @@ clips, `volume` on video and audio clips and `rate` on video clips; the ease sha
 | type | fields |
 |---|---|
 | `image` | `asset`, `fit` `"cover"`/`"contain"`, `focus` `[fx, fy]`, `motion`; an animated GIF, APNG or WebP plays and loops |
-| `video` | `asset`, `trim_in` (source seconds skipped), `rate` (2 = twice as fast), `loop`, `fit`, `focus`, `motion`, `volume` (default 0: muted), `reverse`, `hold` (a source second shown throughout: a freeze frame) |
+| `video` | `asset`, `trim_in` (source seconds skipped), `rate` (2 = twice as fast, same pitch), `loop`, `fit`, `focus`, `motion`, `volume` (default 0: muted), `reverse`, `hold` (a source second to freeze on) |
 | `text` | `text` (`**word**` = accent colour), `style` (TextStyle), `reveal` `{"mode", "dur"}` |
 | `shape` | `shape` `"rect"|"ellipse"|"line"|"arrow"|"path"`, `fill`, `stroke`, `stroke_width`, `d` (SVG path in box pixels), `draw` (the stroke draws on) |
 | `evidence` | `asset` (kind evidence): the capture's box (the proving sentence) scaled to the clip's width (at most 2×), with a little page above and below; the panel hugs that content and cut edges fade out; `highlight` `{"at", "dur", "color"}` sweeps the sentence |
@@ -521,7 +521,7 @@ What you build stays in the workspace for every film; `note` what each piece is 
   language (`"一件T恤，要喝2700升水。"` in a `zh-CN` film).
 - `draw`: `size` an aspect (`9:16`, `2:3`, `3:4`, `4:5`, `1:1`, `4:3`, `3:2`, `16:9`; default nearest the canvas) or
   `"WxH"` (sides 256–4096). A cut-out is never enlarged, is refused without real alpha and comes back at its own
-  size: place it at its real size. `draw_many` runs three at once (read its sheet); a plate and its cut-outs
+  size: place it at its real size. `draw_many` draws them at once (read its sheet); a plate and its cut-outs
   (`match_asset`: camera, light), or a pose and its `twin_of` twins, may share a call: they wait for the new picture.
 - `speak`, `animate` and `transcribe` cost money (transcribe is free with the owner's local model or when repeated
   with the same settings) and `draw` spends limited tries: each estimates first and refuses past the project budget,

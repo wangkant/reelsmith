@@ -10,7 +10,6 @@ import importlib.util
 import json
 import os
 import re
-import string
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -146,13 +145,6 @@ def _decode(raw: bytes, charset: str | None, html: bool) -> str:
 
 
 # ------------------------------------------------------------------ fetching
-def _ascii_url(url: str) -> str:
-    """The URL as a request can carry it: the host in IDNA, other non-ASCII characters percent-encoded."""
-    parts = urllib.parse.urlsplit(url)
-    parts = parts._replace(netloc=parts.netloc.encode("idna").decode("ascii"))
-    return urllib.parse.quote(parts.geturl(), safe=string.punctuation)
-
-
 def _proxied(req: urllib.request.Request, hostport: str) -> urllib.request.Request:
     # set_proxy replaces req.host, which urllib would otherwise send as the Host header, in an https tunnel too
     req.add_unredirected_header("Host", req.host)
@@ -243,7 +235,7 @@ def fetch(url: str, max_chars: int = DEFAULT_CHARS, *, proxy: str | None = None,
     if why:
         return why, True
     try:
-        url = _ascii_url(url)
+        url = netcheck.ascii_url(url)
     except UnicodeError:
         return f"Not a valid URL: {url[:200]}", True
     upstream = default_proxy() if proxy is None else (proxy or None)

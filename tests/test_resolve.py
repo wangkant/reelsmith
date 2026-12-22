@@ -560,6 +560,9 @@ def test_media_duration_tolerates_failure(tmp_path):
 
 
 # ------------------------------------------------------------------ describe
+VALID = "project file: valid (check says whether it can be delivered)"
+
+
 def test_describe_window(demo):
     text = R.describe(demo)
     assert text.startswith("project demo: douyin 1080x1920 30 fps, portrait; safe area x 120-880, y 240-1460 (the "
@@ -572,8 +575,8 @@ def test_describe_window(demo):
     assert "cap (captions) from the voice, 14 phrase(s), max 12 chars; emphasis 成本; 1 override(s)" in text
     assert "  photo image assets/photo.png 270x480 used by open, close" in text
     lines = text.splitlines()
-    assert lines.index("tracks, bottom to top:") < lines.index("assets (4):") < lines.index("issues: none")
-    assert lines[-1] == "issues: none"
+    assert lines.index("tracks, bottom to top:") < lines.index("assets (4):") < len(lines) - 1
+    assert lines[-1] == VALID
 
 
 def test_describe_at_a_moment(demo):
@@ -626,7 +629,7 @@ def test_numbers_inside_a_clip_count_from_its_start(demo):
     assert rclip(r, "proof")["keyframes"]["x"] == [{"f": 15, "v": 60, "ease": "linear"},     # a numeric string too
                                                    {"f": 30, "v": 80, "ease": "linear"}]     # Time string: absolute
     assert rclip(r, "verdict")["content"]["props"]["at"] == 9
-    assert R.describe(demo).endswith("issues: none")
+    assert R.describe(demo).endswith(VALID)
 
 
 def test_time_of_reads_every_time_against_the_project(demo):

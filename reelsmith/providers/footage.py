@@ -430,8 +430,8 @@ def silences(project, asset, min_s=0.5, noise_db=-35):
             f"{sum(r['dur'] for r in quiet):.2f} s in all, source seconds:"] + listed(quiet)
     rows += [f"sound between them: {len(sound)} range(s), {sum(r['dur'] for r in sound):.2f} s:"] + listed(sound)
     rows.append('On the timeline, source second S of clip C plays at "src:C@S": a jump cut is ripple_delete '
-                '{"start": "src:C@<silence start + 0.1>", "end": "src:C@<silence end - 0.1>"} (cut from the last '
-                "silence back, so the earlier times stay put).")
+                '{"start": "src:C@<silence start + 0.1>", "end": "src:C@<silence end - 0.1>"} (all in one batch, '
+                "in any order).")
     rows.append("JSON: " + json.dumps({"path": m.rel, "duration_s": dur, "min_s": least, "noise_db": floor,
                                        "silences": quiet, "sound": sound}))
     return "\n".join(rows), False

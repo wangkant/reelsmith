@@ -272,9 +272,9 @@ def _fps(ctx, fps) -> float:
 
 def _still(path: Path, asset_id: str, what: str, tool: str, fix: str) -> tuple[int, int]:
     """(w, h) of an opaque picture this tool can read; else a sentence saying what to do."""
-    from PIL import Image
+    from PIL import Image, ImageOps
     try:
-        with Image.open(path) as im:
+        with ImageOps.exif_transpose(Image.open(path)) as im:
             im.load()
             size = im.size
             alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
@@ -300,8 +300,8 @@ def _out_size(ctx, w: int, h: int) -> tuple[int, int]:
 
 def _load(path: Path, size: tuple[int, int]):
     import numpy as np
-    from PIL import Image
-    im = Image.open(path).convert("RGB")
+    from PIL import Image, ImageOps
+    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     if im.size != size:
         im = im.resize(size, Image.LANCZOS)
     return np.asarray(im, dtype=np.float32) / 255
@@ -724,7 +724,7 @@ def parallax(project, id, asset, seconds, move, fps=0, *, estimate_depth=None, p
     started = time.monotonic()
     _need("parallax", ("numpy",) if estimate_depth else ("numpy", "onnxruntime", "py7zr"))
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageOps
     ctx = context(project)
     asset_id = check_id(id)
     path = _image_asset(ctx, asset, "asset")
@@ -736,7 +736,7 @@ def parallax(project, id, asset, seconds, move, fps=0, *, estimate_depth=None, p
     rate = _fps(ctx, fps)
     _still(path, asset, "asset", "parallax", "draw the picture on its full background without cutout, or use a "
            "Photo for the cut-out")
-    with Image.open(path) as im:
+    with ImageOps.exif_transpose(Image.open(path)) as im:
         full = np.asarray(im.convert("RGB"), dtype=np.float32) / 255
     fh, fw = full.shape[:2]
     w, h = _out_size(ctx, fw, fh)

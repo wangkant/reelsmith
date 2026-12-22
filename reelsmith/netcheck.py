@@ -11,6 +11,7 @@ import ipaddress
 import json
 import re
 import socket
+import string
 import threading
 import urllib.parse
 import urllib.request
@@ -144,6 +145,14 @@ def env_resolver(url: str) -> Resolver | None:
     if not proxy or not parts.hostname or urllib.request.proxy_bypass(parts.hostname):
         return None
     return doh_resolver(proxy)
+
+
+def ascii_url(url: str) -> str:
+    """The URL as a request can carry it: the host in IDNA, other non-ASCII characters percent-encoded. ValueError for
+    a host no request can name."""
+    parts = urlsplit(url)
+    parts = parts._replace(netloc=parts.netloc.encode("idna").decode("ascii"))
+    return urllib.parse.quote(parts.geturl(), safe=string.punctuation)
 
 
 def public_url(url, resolve: Resolver | None = None, trusted: Iterable[str] = ()) -> str:
