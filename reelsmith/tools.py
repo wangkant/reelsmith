@@ -1339,6 +1339,9 @@ def story(project: str, action: str = "read", story: dict | str | None = None, s
     if action == "script_schema":
         return json.dumps(_mod("direct").schema(), ensure_ascii=False, indent=1)
     if action == "direct":
+        if story is not None and script is None:
+            raise ToolInputError('"direct" takes the screenplay in script={...}; story= is the whole story.json, for '
+                                 '"write"')
         return _story_direct(root, script, _story_obj(answers, "answers") if answers is not None else None)
     if action in ("looked", "seen"):
         given = _story_obj(answers, "answers") if answers is not None else None
