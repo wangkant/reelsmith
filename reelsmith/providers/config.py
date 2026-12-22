@@ -35,7 +35,7 @@ DEFAULT_PROVIDERS: dict = {
     # model and voice None: the provider's defaults, the voice by the locale (tts.default_model, tts.default_voice)
     "tts": {"provider": "openrouter", "model": None, "voice": None,
             "instructions": "", "speed_scale": 1.0, "usd_per_1k_chars": 0.02, "line_lufs": -12.0},
-    "image": {"provider": "codex", "max_draws": 30, "timeout_s": 360, "effort": "low"},
+    "image": {"provider": "codex", "max_draws": 30, "timeout_s": 240, "effort": "low"},
     "video": {"provider": "openrouter", "model": "bytedance/seedance-1-5-pro", "resolution": "720p",
               "usd_per_s": None, "timeout_s": 360},
     "capture": {"proxy": None},

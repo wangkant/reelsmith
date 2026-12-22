@@ -1003,7 +1003,7 @@ def _plan_prompts(root: Path) -> dict[str, dict]:
 
 @tool
 def draw_many(project: str, pictures: list[dict]) -> str:
-    """Draw 1-8 pictures at once (3 at a time): each item {"id", "prompt", "size"?, "cutout"?, "style_ref_asset"?,
+    """Draw 1-8 pictures at once: each item {"id", "prompt", "size"?, "cutout"?, "style_ref_asset"?,
     "match_asset"?, "twin_of"?, "hold_asset"?, "near_asset"?} with draw's meanings (hold_asset: a thing's picture, shown
     beside the model sheet in style_ref_asset, that the person is drawn holding; near_asset: a thing drawn with them),
     each counted, checked and registered as draw does. A drawing story.json plans may be given by its id alone ({"id"}, plus "fix": what was wrong with its last

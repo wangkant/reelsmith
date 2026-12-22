@@ -26,7 +26,6 @@ from .config import (Context, ProviderError, check_id, check_replaceable, contex
                      image_size, project_profile, register_asset, run_tree, safe_tool, tail)
 from .ledger import utc_now
 
-TIMEOUT_S = 6 * 60
 MIN_IMAGE_SIDE = 512
 MAX_PROMPT_CHARS = 3200
 BLOCK_S = 10 * 60               # after a logged-out or out-of-quota answer, no tries for a while
@@ -82,7 +81,7 @@ CLEAR_MIN = 0.05                # under this share of see-through pixels the alp
 CUT_PAD = 0.02                  # trim pad, as a share of the longer side
 FEET_BAND = 0.04                # the bottom share of a figure's height that its feet span
 BATCH_MAX = 8                   # pictures in one draw_many
-BATCH_THREADS = 3               # draws running at once in a draw_many
+BATCH_THREADS = 6               # draws running at once in a draw_many
 BATCH_KEYS = {"id", "prompt", "size", "cutout", "style_ref_asset", "match_asset", "twin_of", "hold_asset",
               "near_asset"}
 HOLD_NOTE = ("The attached image has two parts. On the left is the character's model sheet: draw that same character "
@@ -1161,11 +1160,15 @@ def tries_left(project) -> tuple[int, int] | None:
     try:
         ctx = context(project)
         cap = int(ctx.providers["image"].get("max_draws") or 30)
-        used = sum(1 for rows in ctx.ledger().calls(ctx.project_key, "draw").values()
-                   if rows[-1].get("status") != "refused")
+        return _tries_used(ctx.ledger(), ctx.project_key), cap
     except Exception:  # noqa: BLE001 - only a count for a message
         return None
-    return used, cap
+
+
+def _tries_used(ledger, project: str) -> int:
+    """The project's drawing tries: a refused one and one that timed out drew nothing and are not counted."""
+    return sum(1 for rows in ledger.calls(project, "draw").values()
+               if rows[-1].get("status") not in ("refused", "timeout"))
 
 
 def _style_ref(ctx: Context, ref_id, what: str = "style_ref_asset",
@@ -1197,9 +1200,7 @@ def _take_try(ctx: Context, provider: str, asset_id: str, max_draws: int) -> str
     parallel draws cannot pass the limit together."""
     ledger = ctx.ledger()
     with ledger.locked():
-        used = sum(1 for rows in ledger.calls(ctx.project_key, "draw").values()
-                   if rows[-1].get("status") != "refused")
-        if used >= max_draws:
+        if _tries_used(ledger, ctx.project_key) >= max_draws:
             return None
         call = uuid.uuid4().hex[:16]
         ledger.append({"id": call, "project": ctx.project_key, "tool": "draw", "provider": provider, "est_usd": 0.0,
@@ -1307,7 +1308,7 @@ def _draw(ctx, provider, id, prompt, style_ref_asset, size, cutout, match_asset,
     check_replaceable(ctx, asset_id, "image")
     cfg = ctx.providers["image"]
     max_draws = int(cfg.get("max_draws") or 30)
-    timeout = float(cfg.get("timeout_s") or TIMEOUT_S)
+    timeout = float(cfg["timeout_s"])
     asked = f"{prompt}\n\n{CUTOUT_NOTE}" if cutout else prompt
     # a set plate (<set>_plate) that comes back blank is drawn once more with a stronger instruction
     rule = plate_rule(ctx.project) if asset_id.lower().endswith("_plate") and not cutout and twin_base is None \

@@ -632,8 +632,8 @@ with the Codex desktop app on Windows, else `codex` on PATH. A logged-out or out
 10 minutes; a provider that cannot be reached pauses it for 2, then 10 if it is still unreachable, and a picture
 that comes out lifts that pause. An `HTTPS_PROXY` in the environment takes precedence over the system proxy.
 
-`providers.image`: `provider` `"codex"`, `max_draws` 30 (tries per project, counted in the ledger), `timeout_s`
-360, `effort` `"low"` (`minimal`, `low`, `medium`, `high`).
+`providers.image`: `provider` `"codex"`, `max_draws` 30 (tries per project, counted in the ledger; one that
+timed out is not counted), `timeout_s` 240, `effort` `"low"` (`minimal`, `low`, `medium`, `high`).
 
 ### 9.4 animate
 
